@@ -189,6 +189,7 @@ An attempt is closed only once the gateway has confirmed the close — a 支付�
 Money that arrives after its order was cancelled is never booked against the order and never lost: however many deliveries of the callback arrive, it is recorded as one `payment_exceptions` row and one automatic refund effect, the order stays cancelled, and the refund is sent once however many effect dispatchers run.
 
 - `packages/core/src/payment/payment.concurrency.int.test.ts::PAY-011 — a late callback after the payment was closed > records one exception and one automatic refund, and leaves the order cancelled`
+- `packages/core/src/payment/payment.concurrency.int.test.ts::PAY-011 — a late callback after the payment was closed > books nothing when the order was cancelled while its attempt was still open`
 - `packages/core/src/payment/payment.concurrency.int.test.ts::PAY-011 — a late callback after the payment was closed > sends the money back once when the effect ledger runs`
 
 ### PAY-012
