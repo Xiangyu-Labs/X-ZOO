@@ -554,6 +554,29 @@ describe('PAY-011 — a late callback after the payment was closed', () => {
     expect(await effectRows('payment.exception.refund')).toHaveLength(1);
   });
 
+  it('books nothing when the order was cancelled while its attempt was still open', async () => {
+    const started = await startedPayment();
+    await harness.ctx.db
+      .update(orders)
+      .set({ status: 'cancelled', cancelledAt: new Date(NOW), cancelReason: '买家取消' })
+      .where(eq(orders.id, started.orderId));
+    expect((await attemptRows(started.orderId))[0]!.status).not.toBe('closed');
+
+    gateway.setTradeState(started.outTradeNo, 'SUCCESS');
+    const result = await notify(
+      gateway.signTransactionNotification({ outTradeNo: started.outTradeNo }),
+    );
+    expect(result.status).toBe(200);
+
+    const exceptions = await exceptionRows();
+    expect(exceptions).toHaveLength(1);
+    expect(exceptions[0]!.reason).toBe('cancelled_order_payment');
+    const row = await orderRow(started.orderId);
+    expect(row.status).toBe('cancelled');
+    expect(row.paidAt).toBeNull();
+    expect(await flowRows('order_payment')).toEqual([]);
+  });
+
   it('sends the money back once when the effect ledger runs', async () => {
     const started = await startedPayment();
     await cancelOrder(racer(started.userId), started.orderId);
