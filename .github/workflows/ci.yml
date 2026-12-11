@@ -322,8 +322,24 @@ jobs:
       # Chromium only: these are assertions about the admin's own behaviour —
       # an authorisation boundary, an audit row, a masked secret — not about
       # browser compatibility.
+      # The download and the apt step both go over the network, and a hosted
+      # runner's network fails now and then (the 10 December nightly lost a
+      # storefront shard this way in 48 seconds, before a single test ran).
+      # The cache skips the download; the retries cover the rest.
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
       - name: Install the browser
-        run: corepack pnpm --filter @shop/e2e-admin exec playwright install --with-deps chromium
+        run: |
+          for attempt in 1 2 3; do
+            corepack pnpm --filter @shop/e2e-admin exec playwright install --with-deps chromium && exit 0
+            echo "::warning::playwright install failed (attempt $attempt of 3), retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Pre-pull the service images
         run: |
@@ -376,8 +392,24 @@ jobs:
             !apps/web/.next/cache
           key: next-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/web/app/**', 'apps/web/src/**', 'apps/web/public/**', 'apps/web/*.ts', 'apps/web/*.mjs', 'apps/web/*.json', 'packages/*/src/**', 'packages/*/package.json', 'packages/storefront-blocks/scripts/**') }}
 
+      # The download and the apt step both go over the network, and a hosted
+      # runner's network fails now and then (the 10 December nightly lost a
+      # storefront shard this way in 48 seconds, before a single test ran).
+      # The cache skips the download; the retries cover the rest.
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
       - name: Install the browser
-        run: corepack pnpm --filter @shop/e2e-storefront exec playwright install --with-deps chromium
+        run: |
+          for attempt in 1 2 3; do
+            corepack pnpm --filter @shop/e2e-storefront exec playwright install --with-deps chromium && exit 0
+            echo "::warning::playwright install failed (attempt $attempt of 3), retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Pre-pull the service images
         run: |
