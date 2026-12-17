@@ -9,28 +9,31 @@ import { buildReplyXml, dedupeKey } from './wechat-oa.webhook.service';
  */
 
 describe('dedupeKey', () => {
-  it('uses MsgId when the callback carries one', () => {
-    expect(dedupeKey({ MsgId: '24000000000000001', FromUserName: 'oABC' })).toBe(
-      'wechat-oa:msg:24000000000000001',
-    );
+  it('uses a stable, account-scoped digest rather than raw identity keys', () => {
+    const msg = { MsgId: '24000000000000001', FromUserName: 'oABC' };
+    const key = dedupeKey(msg, 'oa');
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(dedupeKey({ ...msg, CreateTime: '1' }, 'oa')).toBe(key);
+    expect(dedupeKey(msg, 'other')).not.toBe(key);
   });
-
-  it('falls back to sender + time + event, because events carry no MsgId', () => {
-    expect(dedupeKey({ FromUserName: 'oABC', CreateTime: '1767668400', Event: 'subscribe' })).toBe(
-      'wechat-oa:evt:oABC:1767668400:subscribe',
-    );
+  it('keeps two event keys distinct and normalises click whitespace', () => {
+    const event = { FromUserName: 'oABC', CreateTime: '1767668400', Event: 'CLICK' };
+    const key = (EventKey: string) => dedupeKey({ ...event, EventKey }, 'oa');
+    expect(key('a')).not.toBe(key('b'));
+    expect(key(' a ')).toBe(key('a'));
   });
-
   it('keeps a follow and the scan that caused it apart', () => {
     // They arrive a second apart and are genuinely two events; a key without the
     // event name would swallow the second one.
     const at = { FromUserName: 'oABC', CreateTime: '1767668400' };
-    expect(dedupeKey({ ...at, Event: 'subscribe' })).not.toBe(dedupeKey({ ...at, Event: 'SCAN' }));
+    expect(dedupeKey({ ...at, Event: 'subscribe' }, 'oa')).not.toBe(
+      dedupeKey({ ...at, Event: 'SCAN' }, 'oa'),
+    );
   });
 
   it('distinguishes two senders at the same second', () => {
-    expect(dedupeKey({ FromUserName: 'oA', CreateTime: '1', Event: 'subscribe' })).not.toBe(
-      dedupeKey({ FromUserName: 'oB', CreateTime: '1', Event: 'subscribe' }),
+    expect(dedupeKey({ FromUserName: 'oA', CreateTime: '1', Event: 'subscribe' }, 'oa')).not.toBe(
+      dedupeKey({ FromUserName: 'oB', CreateTime: '1', Event: 'subscribe' }, 'oa'),
     );
   });
 });

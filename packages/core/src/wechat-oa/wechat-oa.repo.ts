@@ -3,6 +3,7 @@ import { attachments } from '@shop/db/schema/storage';
 import { users } from '@shop/db/schema/user';
 import {
   wechatAutoReplies,
+  wechatOaDeliveryReceipts as deliveries,
   wechatIdentities,
   wechatMedia,
   wechatOaMenus,
@@ -1000,6 +1001,43 @@ export async function bumpQrcodeCounters(
     .where(eq(wechatQrcodes.id, id));
 }
 
+export async function beginDelivery(tx: Tx, eventHash: string, now: Date, expiresAt: Date) {
+  // Bounded opportunistic cleanup; the expiry index keeps historical events
+  // off this hot path. No raw sender identifiers or reply bodies are stored.
+  await tx.execute(sql`delete from ${deliveries} where ${deliveries.eventHash} in (
+ select ${deliveries.eventHash} from ${deliveries} where ${deliveries.expiresAt}<=${now}
+ order by ${deliveries.expiresAt} limit 32 for update skip locked)`);
+  const [row] = await tx
+    .insert(deliveries)
+    .values({ eventHash, expiresAt })
+    .onConflictDoNothing()
+    .returning({ key: deliveries.eventHash });
+  return Boolean(row);
+}
+
+export async function firstScanInWindow(
+  tx: Tx,
+  id: number,
+  openid: string,
+  windowMs: number,
+  now: Date,
+) {
+  if (windowMs <= 0 || !openid) return true;
+  const key = JSON.stringify([id, openid]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key},1705))`);
+  const [recent] = await tx
+    .select({ id: wechatQrcodeScans.id })
+    .from(wechatQrcodeScans)
+    .where(
+      and(
+        eq(wechatQrcodeScans.qrcodeId, id),
+        eq(wechatQrcodeScans.openid, openid),
+        sql`${wechatQrcodeScans.createdAt}>${new Date(now.getTime() - windowMs)}`,
+      ),
+    )
+    .limit(1);
+  return !recent;
+}
 export async function insertScan(db: DbOrTx, values: NewWechatQrcodeScan): Promise<void> {
   await db.insert(wechatQrcodeScans).values(values);
 }

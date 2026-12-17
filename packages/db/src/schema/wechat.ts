@@ -293,6 +293,18 @@ export const wechatQrcodes = pgTable(
 export type WechatQrcode = typeof wechatQrcodes.$inferSelect;
 export type NewWechatQrcode = typeof wechatQrcodes.$inferInsert;
 
+// Only a digest is retained during the delivery retry window. This receipt
+// commits atomically with subscription and QR side effects, independently
+// of the short-lived Redis reply cache.
+export const wechatOaDeliveryReceipts = pgTable(
+  'wechat_oa_delivery_receipts',
+  {
+    eventHash: varchar({ length: 64 }).primaryKey(),
+    expiresAt: instant().notNull(),
+  },
+  (t) => [index('wechat_oa_delivery_expiry_idx').on(t.expiresAt)],
+);
+
 export const wechatQrcodeScans = pgTable(
   'wechat_qrcode_scans',
   {
@@ -309,6 +321,7 @@ export const wechatQrcodeScans = pgTable(
   },
   (t) => [
     index('wechat_qrcode_scans_qrcode_idx').on(t.qrcodeId, t.createdAt),
+    index('wechat_qrcode_scans_window_idx').on(t.qrcodeId, t.openid, t.createdAt),
     index('wechat_qrcode_scans_user_idx').on(t.userId),
   ],
 );

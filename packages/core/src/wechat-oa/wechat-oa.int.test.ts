@@ -1,3 +1,4 @@
+import * as eventRepo from './wechat-oa.repo';
 import { randomUUID } from 'node:crypto';
 import { attachments } from '@shop/db/schema/storage';
 import { users } from '@shop/db/schema/user';
@@ -9,7 +10,7 @@ import {
 } from '@shop/db/schema/wechat';
 import { createTestCtx, flushTestRedis, type TestCtx } from '@shop/testing';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor, Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { wechatOaConfig } from '../system';
@@ -231,6 +232,64 @@ describe('a bad signature is rejected before any parsing side effect', () => {
 });
 
 describe('a replay replies once', () => {
+  it('answers distinct same-second clicks separately and reuses only the matching outcome', async () => {
+    await seedKeywordReply('A', '售后入口');
+    await seedKeywordReply('B', '商品入口');
+    const lookup = vi.spyOn(eventRepo, 'findKeywordReplies');
+    const click = (key: string) =>
+      handleEvent(harness.ctx, { query: plainQuery(), body: eventMessage('CLICK', key) });
+    try {
+      const first = await click(' A ');
+      const second = await click('B');
+      expect(first.body).toContain('售后入口');
+      expect(second.body).toContain('商品入口');
+      expect((await click('A')).body).toBe(first.body);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+  it('retries a failed lookup and never acknowledges a still-running one as an empty reply', async () => {
+    await seedKeywordReply('A', '可见回复');
+    const lookup = vi.spyOn(eventRepo, 'findKeywordReplies');
+    const delivery = { query: plainQuery(), body: eventMessage('CLICK', 'A') };
+    let started!: () => void;
+    let resume!: () => void;
+    const inProgress = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pause = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    lookup.mockImplementationOnce(async () => {
+      started();
+      await pause;
+      throw new Error('temporary lookup error');
+    });
+    try {
+      const first = handleEvent(harness.ctx, delivery);
+      await inProgress;
+      expect((await handleEvent(harness.ctx, delivery)).status).toBe(503);
+      resume();
+      expect((await first).status).toBe(503);
+      expect((await handleEvent(harness.ctx, delivery)).body).toContain('可见回复');
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      resume();
+      lookup.mockRestore();
+    }
+  });
+  it('caches an intentional no-reply as a completed click', async () => {
+    const lookup = vi.spyOn(eventRepo, 'findKeywordReplies');
+    const delivery = { query: plainQuery(), body: eventMessage('CLICK', 'empty') };
+    try {
+      expect((await handleEvent(harness.ctx, delivery)).body).toBe('success');
+      expect((await handleEvent(harness.ctx, delivery)).body).toBe('success');
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
   it('answers the same reply twice but counts one scan', async () => {
     await seedKeywordReply('优惠券', '点击领取优惠券');
 
@@ -251,9 +310,11 @@ describe('a replay replies once', () => {
       scene: 'CH_REPLAY',
       expireSeconds: 0,
     });
+    await harness.ctx.config.set(wechatOaRuntimeConfig, { scanDedupeSeconds: 0 });
     const delivery = { query: plainQuery(), body: eventMessage('subscribe', 'qrscene_CH_REPLAY') };
 
     for (let i = 0; i < 4; i += 1) {
+      if (i === 2) await flushTestRedis(harness.redis);
       const result = await handleEvent(harness.ctx, delivery);
       expect(result.status).toBe(200);
     }
@@ -835,8 +896,8 @@ describe('channel QR codes', () => {
       query: plainQuery(),
       body: eventMessage('SCAN', 'CH_WINDOW', '1767668400'),
     });
-    // Redis holds the window, so expiring it is how time passes here.
-    await harness.redis.del(`wechat-oa:scan:${Number(code.id)}:${OPENID}`);
+    // The injected clock controls the transactional scan window.
+    harness.clock.advance(300_000);
     await handleEvent(harness.ctx, {
       query: plainQuery(),
       body: eventMessage('SCAN', 'CH_WINDOW', '1767668999'),

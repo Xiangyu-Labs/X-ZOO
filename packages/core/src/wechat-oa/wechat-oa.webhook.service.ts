@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { WechatReplyPayload, WechatReplyType } from '@shop/contracts/wechat-oa/schemas';
 import type { Ctx } from '../kernel/context';
 import { wechatOaRuntimeConfig } from './wechat-oa.config';
@@ -46,14 +46,12 @@ import * as repo from './wechat-oa.repo';
  * 2. **Decrypt** (safe and compatible modes), with the appid inside the
  *    envelope checked against ours.
  * 3. **Deduplicate.** WeChat re-delivers on its own timeout, so the same event
- *    arrives up to four times. The key is `MsgId` when there is one and
- *    `FromUserName:CreateTime:Event` when there is not, held for 15 minutes —
- *    comfortably longer than WeChat's retry schedule.
- * 4. **Answer, inside the budget.** The work races a timer; if the work loses,
- *    the callback still answers `success` and the side effects finish in the
- *    background. A customer waiting on a keyword reply would rather see nothing
- *    than see 该公众号暂时无法提供服务 — and WeChat's retry would run the same
- *    work again.
+ *    arrives up to four times. The key is an account-scoped digest of MsgId
+ *    or stable event parameters. A short processing lease and a completed
+ *    reply (including an intentional no-reply) are distinct states.
+ * 4. **Answer, inside the budget.** Retries while processing must not be
+ *    acknowledged as completed. A timed-out handler still finishes the cache;
+ *    mutation receipts commit atomically with their effects.
  */
 
 export interface OaWebhookResult {
@@ -109,7 +107,10 @@ async function unavailableOnFailure(
   try {
     return await run();
   } catch (error) {
-    ctx.logger.error({ err: error }, 'oa webhook failed');
+    ctx.logger.error(
+      { failure: error instanceof Error ? error.name : 'unknown' },
+      'oa webhook failed',
+    );
     return UNAVAILABLE;
   }
 }
@@ -187,7 +188,8 @@ async function handleSignedEvent(ctx: Ctx, req: OaWebhookRequest): Promise<OaWeb
       ctx.logger.warn({}, 'oa webhook: bad message signature');
       return FORBIDDEN;
     }
-    if (!(await spendTriple(ctx, { timestamp, nonce, body: req.body }))) return FORBIDDEN;
+    if (!(await spendTriple(ctx, { appId: credentials.appId, timestamp, nonce, body: req.body })))
+      return FORBIDDEN;
     try {
       plain = decryptMessage({
         encodingAesKey: credentials.encodingAesKey,
@@ -210,7 +212,8 @@ async function handleSignedEvent(ctx: Ctx, req: OaWebhookRequest): Promise<OaWeb
       ctx.logger.warn({}, 'oa webhook: bad signature');
       return FORBIDDEN;
     }
-    if (!(await spendTriple(ctx, { timestamp, nonce, body: req.body }))) return FORBIDDEN;
+    if (!(await spendTriple(ctx, { appId: credentials.appId, timestamp, nonce, body: req.body })))
+      return FORBIDDEN;
     plain = req.body;
   }
 
@@ -220,49 +223,52 @@ async function handleSignedEvent(ctx: Ctx, req: OaWebhookRequest): Promise<OaWeb
   if (fromUser === '') return OK;
 
   // ---- 3: deduplicate ------------------------------------------------------
-  const key = dedupeKey(message);
-  const first = await claim(ctx, key);
-  if (!first) {
-    // A replay answers with whatever the first delivery answered, so a customer
-    // whose keyword reply was lost to a WeChat timeout still gets it.
-    const cached = await recallReply(ctx, key);
-    return { status: 200, body: cached ?? 'success' };
+  const digest = dedupeKey(message, credentials.appId);
+  const key = 'wechat-oa:delivery:' + digest;
+  const owner = 'working:' + randomUUID();
+  if ((await ctx.redis.set(key, owner, 'EX', 15, 'NX')) !== 'OK') {
+    const state = await ctx.redis.get(key);
+    return state?.startsWith('done:') ? { status: 200, body: state.slice(5) } : UNAVAILABLE;
   }
-
-  // ---- 4: work, inside the budget -----------------------------------------
-  const work = (async () => {
-    const reply = await respond(ctx, message, credentials.appId);
-    if (reply === null) return 'success';
-    return sealReply(credentials, { reply, toUser, fromUser, timestamp, nonce, encrypted, ctx });
+  const work = (async (): Promise<OaWebhookResult> => {
+    try {
+      const reply = await respond(ctx, message, credentials.appId, digest);
+      const body =
+        reply === null
+          ? 'success'
+          : sealReply(credentials, { reply, toUser, fromUser, timestamp, nonce, encrypted, ctx });
+      const committed = await ctx.redis.eval(
+        FINISH,
+        1,
+        key,
+        owner,
+        'done:' + body,
+        String(DEDUPE_TTL_SECONDS),
+      );
+      return committed === 1 ? { status: 200, body } : UNAVAILABLE;
+    } catch {
+      // Release only this worker's lease. Durable effects have a separate receipt;
+      // ordinary clicks are read-only and can immediately retry their lookup.
+      await ctx.redis.eval(RELEASE, 1, key, owner).catch(() => undefined);
+      ctx.logger.warn({}, 'oa webhook processing needs retry');
+      return UNAVAILABLE;
+    }
   })();
-
-  const body = await withBudget(ctx, work);
-  if (body !== 'success') await rememberReply(ctx, key, body);
-  return { status: 200, body };
-}
-
-/**
- * Returns `success` when the work outruns the budget — and lets the work carry
- * on.
- *
- * Cancelling it would be worse: the follow has already happened and the row
- * that records it is the shop's only trace. The unhandled-rejection guard is
- * there because a promise nobody awaits still crashes the process in Node.
- */
-async function withBudget(ctx: Ctx, work: Promise<string>): Promise<string> {
   let timer: NodeJS.Timeout | undefined;
-  const budget = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve('success'), BUDGET_MS);
-  });
-  work.catch((error: unknown) => {
-    ctx.logger.error({ err: error }, 'oa webhook handler failed');
-  });
   try {
+    const budget = new Promise<OaWebhookResult>((resolve) => {
+      timer = setTimeout(() => resolve(UNAVAILABLE), BUDGET_MS);
+    });
     return await Promise.race([work, budget]);
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
+
+const FINISH = `if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3])
+return 1`;
+const RELEASE = `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0`;
 
 // ---------------------------------------------------------------------------
 // mode, freshness, single use
@@ -312,16 +318,14 @@ function isFresh(ctx: Ctx, timestamp: string): boolean {
  * from the dedupe cache in step 3 — which is where re-deliveries have always
  * been handled.
  *
- * Redis down: the triple is let through, as the dedupe claim is. The freshness
- * window still holds, so what is lost for the length of an outage is the
- * single use inside five minutes, not the protection against last month's log.
+ * Redis down is a retryable failure, not a reason to forget the binding.
  */
 async function spendTriple(
   ctx: Ctx,
-  args: { timestamp: string; nonce: string; body: string },
+  args: { appId: string; timestamp: string; nonce: string; body: string },
 ): Promise<boolean> {
   if (!isFresh(ctx, args.timestamp)) return false;
-  const key = `wechat-oa:nonce:${args.nonce}:${args.timestamp}`;
+  const key = 'wechat-oa:nonce:' + hashParts([args.appId, args.nonce, args.timestamp]);
   const digest = createHash('sha256').update(args.body).digest('hex');
   try {
     if ((await ctx.redis.set(key, digest, 'EX', NONCE_TTL_SECONDS, 'NX')) === 'OK') return true;
@@ -329,8 +333,8 @@ async function spendTriple(
     ctx.logger.warn({}, 'oa webhook: a spent signature triple was reused for another body');
     return false;
   } catch (error) {
-    ctx.logger.warn({ err: error }, 'oa webhook nonce store unavailable');
-    return true;
+    ctx.logger.warn({}, 'oa webhook nonce store unavailable');
+    throw error;
   }
 }
 
@@ -338,48 +342,23 @@ async function spendTriple(
 // deduplication
 // ---------------------------------------------------------------------------
 
-/**
- * `MsgId` for a message, `FromUserName:CreateTime:Event` for an event.
- *
- * Events carry no `MsgId` at all, which is why the second form exists; the
- * event name is in the key because a follow and the scan that caused it arrive
- * as two callbacks one second apart and are genuinely two events.
- */
-export function dedupeKey(message: Record<string, string>): string {
-  const msgId = message['MsgId'] ?? '';
-  if (msgId !== '') return `wechat-oa:msg:${msgId}`;
-  const from = message['FromUserName'] ?? '';
-  const at = message['CreateTime'] ?? '';
-  const event = message['Event'] ?? message['MsgType'] ?? '';
-  return `wechat-oa:evt:${from}:${at}:${event}`;
+function hashParts(parts: string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-async function claim(ctx: Ctx, key: string): Promise<boolean> {
-  try {
-    return (await ctx.redis.set(key, '1', 'EX', DEDUPE_TTL_SECONDS, 'NX')) === 'OK';
-  } catch (error) {
-    // Redis down: process it. A duplicated follow is a second row in
-    // `wechat_qrcode_scans`; a dropped follow is a customer who never got the
-    // greeting and no record that they arrived.
-    ctx.logger.warn({ err: error }, 'oa webhook dedupe unavailable');
-    return true;
-  }
-}
-
-async function rememberReply(ctx: Ctx, key: string, body: string): Promise<void> {
-  try {
-    await ctx.redis.set(`${key}:reply`, body, 'EX', DEDUPE_TTL_SECONDS);
-  } catch {
-    // The replay then answers `success`, which is a lost auto-reply, not a lost event.
-  }
-}
-
-async function recallReply(ctx: Ctx, key: string): Promise<string | null> {
-  try {
-    return await ctx.redis.get(`${key}:reply`);
-  } catch {
-    return null;
-  }
+export function dedupeKey(message: Record<string, string>, appId: string): string {
+  const account = [appId, message['ToUserName'] ?? '', message['FromUserName'] ?? ''];
+  const msgId = message['MsgId'];
+  if (msgId) return hashParts(['msg', ...account, msgId]);
+  const event = (message['Event'] ?? message['MsgType'] ?? '').toLowerCase();
+  const key = message['EventKey'] ?? '';
+  return hashParts([
+    'evt',
+    ...account,
+    message['CreateTime'] ?? '',
+    event,
+    event === 'click' ? key.trim() : key,
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -395,9 +374,10 @@ async function respond(
   ctx: Ctx,
   message: Record<string, string>,
   appId: string,
+  digest: string,
 ): Promise<Reply | null> {
   const type = message['MsgType'] ?? '';
-  if (type === 'event') return onEvent(ctx, message, appId);
+  if (type === 'event') return onEvent(ctx, message, appId, digest);
   if (type === 'text') return matchKeyword(ctx, (message['Content'] ?? '').trim());
   // Images, voice, location and the rest fall through to the default reply,
   // which is the one thing a customer sending a photo to a shop expects.
@@ -408,105 +388,55 @@ async function onEvent(
   ctx: Ctx,
   message: Record<string, string>,
   appId: string,
+  digest: string,
 ): Promise<Reply | null> {
   const event = (message['Event'] ?? '').toLowerCase();
   const openid = message['FromUserName'] ?? '';
   const eventKey = message['EventKey'] ?? '';
+  if (event === 'click') return matchKeyword(ctx, eventKey.trim());
+  if (event !== 'subscribe' && event !== 'unsubscribe' && event !== 'scan') return null;
+  const scene =
+    event === 'scan'
+      ? eventKey
+      : event === 'subscribe' && eventKey.startsWith('qrscene_')
+        ? eventKey.slice('qrscene_'.length)
+        : '';
+  const window = scene ? (await ctx.config.get(wechatOaRuntimeConfig)).scanDedupeSeconds * 1000 : 0;
   const now = ctx.clock.now();
-
-  switch (event) {
-    case 'subscribe': {
-      if (appId) await repo.setSubscribed(ctx.db, { appId, openid, subscribed: true, now });
-      // A follow that came from a channel poster carries `qrscene_<scene>`.
-      const scene = eventKey.startsWith('qrscene_') ? eventKey.slice('qrscene_'.length) : '';
-      const scanned =
-        scene === '' ? null : await recordScan(ctx, { appId, scene, openid, isNew: true });
-      return scanned ?? (await subscribeReply(ctx));
-    }
-    case 'unsubscribe':
-      if (appId) await repo.setSubscribed(ctx.db, { appId, openid, subscribed: false, now });
-      // WeChat ignores any reply to an unsubscribe: the conversation is over.
-      return null;
-    case 'scan': {
-      const scanned = await recordScan(ctx, { appId, scene: eventKey, openid, isNew: false });
-      return scanned ?? (await fallbackReply(ctx));
-    }
-    case 'click':
-      // A menu button's key is matched against the keyword rules, so an
-      // operator configures 联系客服 once instead of twice.
-      return matchKeyword(ctx, eventKey.trim());
-    default:
-      return null;
-  }
-}
-
-/**
- * Records one scan and returns the channel code's own reply, if it has one.
- *
- * Returns `null` when the scene belongs to no QR code of ours — which happens,
- * because a scene string can be left over from a poster printed before a code
- * was deleted, and inventing a row for it would corrupt the channel report.
- */
-async function recordScan(
-  ctx: Ctx,
-  args: { appId: string; scene: string; openid: string; isNew: boolean },
-): Promise<Reply | null> {
-  const qrcode = await repo.findQrcodeByScene(ctx.db, args.scene);
-  if (!qrcode) return null;
-
-  const fresh = await notRecentlyScanned(ctx, qrcode.id, args.openid);
-  if (fresh) {
-    const identity = args.appId
-      ? await repo.findIdentityByOpenid(ctx.db, args.openid, args.appId)
-      : undefined;
-    const now = ctx.clock.now();
-    await ctx.withTx(async (tx) => {
+  const scanReply = await ctx.withTx(async (tx) => {
+    const fresh = await repo.beginDelivery(
+      tx,
+      digest,
+      now,
+      new Date(now.getTime() + DEDUPE_TTL_SECONDS * 1000),
+    );
+    if (fresh && appId && event !== 'scan')
+      await repo.setSubscribed(tx, { appId, openid, subscribed: event === 'subscribe', now });
+    if (!scene) return null;
+    const qrcode = await repo.findQrcodeByScene(tx, scene);
+    if (!qrcode) return null;
+    if (fresh && (await repo.firstScanInWindow(tx, qrcode.id, openid, window, now))) {
+      const identity = appId ? await repo.findIdentityByOpenid(tx, openid, appId) : undefined;
+      const isNew = event === 'subscribe';
       await repo.insertScan(tx, {
         qrcodeId: qrcode.id,
         ...(identity ? { userId: identity.userId } : {}),
-        openid: args.openid,
-        isNewFollower: args.isNew,
-        // The injected clock, not the column's `now()` default: the daily
-        // channel report buckets on this column, and a row timed by the database
-        // while the counter next to it is timed by `ctx.clock` makes the two
-        // disagree — visibly so under a fake clock, invisibly so when the
-        // database and the app are in different timezones.
+        openid,
+        isNewFollower: isNew,
         createdAt: now,
       });
-      await repo.bumpQrcodeCounters(tx, qrcode.id, { scan: true, follow: args.isNew, now });
-    });
-  }
-
-  if (qrcode.status !== 'active' || qrcode.replyType === null) return null;
-  return {
-    replyType: qrcode.replyType,
-    payload: (qrcode.replyPayload ?? {}) as WechatReplyPayload,
-  };
-}
-
-/**
- * The scan-counting window.
- *
- * A poster gets photographed and re-scanned by the same phone all afternoon,
- * and WeChat re-delivers on every retry. Without this the counter measures
- * patience rather than reach. Configurable, and `0` turns it off for a shop
- * that wants the raw number.
- */
-async function notRecentlyScanned(ctx: Ctx, qrcodeId: number, openid: string): Promise<boolean> {
-  const { scanDedupeSeconds } = await ctx.config.get(wechatOaRuntimeConfig);
-  if (scanDedupeSeconds <= 0 || openid === '') return true;
-  try {
-    const won = await ctx.redis.set(
-      `wechat-oa:scan:${qrcodeId}:${openid}`,
-      '1',
-      'EX',
-      scanDedupeSeconds,
-      'NX',
-    );
-    return won === 'OK';
-  } catch {
-    return true;
-  }
+      await repo.bumpQrcodeCounters(tx, qrcode.id, { scan: true, follow: isNew, now });
+    }
+    if (qrcode.status !== 'active' || qrcode.replyType === null) return null;
+    return {
+      replyType: qrcode.replyType,
+      payload: (qrcode.replyPayload ?? {}) as WechatReplyPayload,
+    };
+  });
+  if (event === 'unsubscribe') return null;
+  return (
+    scanReply ?? (event === 'subscribe' ? await subscribeReply(ctx) : await fallbackReply(ctx))
+  );
 }
 
 async function matchKeyword(ctx: Ctx, text: string): Promise<Reply | null> {
