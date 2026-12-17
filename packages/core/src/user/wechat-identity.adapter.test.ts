@@ -100,7 +100,25 @@ describe('wechatIdentityAdapter', () => {
     });
   });
 
-  it('says any other phone refusal in Chinese with the errcode, and logs the errmsg', async () => {
+  it('preserves SMS recovery for transient phone provider failures only', async () => {
+    for (const reply of [{ errcode: -1 }, { errcode: 45009 }, { errcode: 45011 }, { errcode: 0 }]) {
+      client.call.mockResolvedValueOnce(reply);
+      await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).rejects.toMatchObject({
+        code: 'AUTH_WECHAT_UNAVAILABLE',
+      });
+    }
+    client.call.mockRejectedValueOnce(
+      new DomainError('INTERNAL', { details: { wechatUnavailable: true } }),
+    );
+    await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).rejects.toMatchObject({
+      code: 'AUTH_WECHAT_UNAVAILABLE',
+    });
+    client.call.mockRejectedValueOnce(new DomainError('INTERNAL'));
+    await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).rejects.toMatchObject({
+      code: 'INTERNAL',
+    });
+  });
+  it('keeps configuration incidents distinct without raw diagnostics', async () => {
     client.call.mockResolvedValue({ errcode: 40125, errmsg: 'invalid appsecret, rid: 1' });
     const error = await wechatIdentityAdapter.miniPhoneNumber(ctx, 'p').then(
       () => null,
@@ -111,10 +129,7 @@ describe('wechatIdentityAdapter', () => {
       message: '获取微信手机号失败：AppSecret 不正确（错误码 40125）',
       details: { errcode: 40125 },
     });
-    expect(warn).toHaveBeenCalledWith(
-      { errcode: 40125, errmsg: 'invalid appsecret, rid: 1' },
-      'wechat getuserphonenumber refused',
-    );
+    expect(warn).toHaveBeenCalledWith({ errcode: 40125 }, 'wechat getuserphonenumber refused');
   });
 
   it('fetches the profile only when the OA scope granted it', async () => {

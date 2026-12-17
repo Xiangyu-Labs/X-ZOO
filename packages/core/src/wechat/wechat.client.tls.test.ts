@@ -50,7 +50,11 @@ function ctxWith(options: { cachedToken?: string } = {}): Ctx {
     apiBaseUrl: server.url,
   });
   const redis = {
-    get: async () => options.cachedToken ?? null,
+    mget: async () => [
+      options.cachedToken ?? null,
+      options.cachedToken ? 'fixture-generation' : null,
+    ],
+    eval: async () => 1,
     set: async () => 'OK',
     del: async () => 1,
   };

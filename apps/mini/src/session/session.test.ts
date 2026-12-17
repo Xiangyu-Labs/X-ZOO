@@ -98,6 +98,37 @@ describe('session', () => {
     });
   });
 
+  it('allows SMS on the same parked session after a temporary phone provider failure', async () => {
+    const { bindPhone, bindPhoneWithSms, serveApi, startSession, useSession } = await load();
+    const seen = serveApi({
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
+        status: 502,
+        body: { code: 'AUTH_WECHAT_UNAVAILABLE', message: '微信服务暂不可用' },
+      }),
+      'POST /api/v1/auth/sessions/wechat-oa/phone': () => ({ body: signedIn('sms') }),
+    });
+    await startSession();
+    await expect(bindPhone('code')).rejects.toThrow('微信服务暂不可用');
+    await bindPhoneWithSms('13800138000', '123456');
+    expect(seen).toHaveLength(3);
+    expect(seen[2]?.body).toMatchObject({ bindToken: 'bind-1' });
+    expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'sms' });
+  });
+  it('does not retry a permanent configuration failure', async () => {
+    const { bindPhone, serveApi, startSession, useSession } = await load();
+    const seen = serveApi({
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
+        status: 500,
+        body: { code: 'INTERNAL', message: '服务异常' },
+      }),
+    });
+    await startSession();
+    await bindPhone('code');
+    expect(seen).toHaveLength(2);
+    expect(useSession.getState().session.status).toBe('failed');
+  });
   it('starts over with a new wx.login when the bindToken expired', async () => {
     const { bindPhone, serveApi, startSession, useSession } = await load();
     let logins = 0;

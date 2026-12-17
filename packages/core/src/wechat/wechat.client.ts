@@ -250,9 +250,9 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
         : req.body === undefined
           ? {}
           : { body: JSON.stringify(req.body) }),
-    });
+    }).catch(transportFailure);
 
-    const text = await response.text();
+    const text = await response.text().catch(transportFailure);
     let parsed: unknown;
     try {
       parsed = text.length > 0 ? JSON.parse(text) : {};
@@ -309,14 +309,34 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
   }
 
   /** A transport failure: thrown, so the ledger retries it. The path is for the log. */
+  function transportFailure(error: unknown): never {
+    if (
+      (error instanceof TypeError &&
+        /^(?:ECONNRESET|ECONNREFUSED|ENETUNREACH|EAI_AGAIN|ETIMEDOUT|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT))$/.test(
+          String((error.cause as { code?: unknown } | undefined)?.code),
+        )) ||
+      (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))
+    )
+      throw new DomainError('INTERNAL', {
+        message: '微信接口暂时不可用',
+        details: { wechatUnavailable: true },
+      });
+    throw error;
+  }
   function unavailable(path: string, status: number): DomainError {
     ctx.logger.warn({ path, status }, 'wechat api answered a non-2xx status');
-    return new DomainError('INTERNAL', { message: `微信接口暂时不可用（HTTP ${status}）` });
+    return new DomainError('INTERNAL', {
+      message: `微信接口暂时不可用（HTTP ${status}）`,
+      details: { wechatUnavailable: status === 429 || status === 408 || status >= 500 },
+    });
   }
 
   function unreadable(path: string, status: number): DomainError {
     ctx.logger.warn({ path, status }, 'wechat api answered something that is not JSON');
-    return new DomainError('INTERNAL', { message: '微信接口返回的内容无法识别' });
+    return new DomainError('INTERNAL', {
+      message: '微信接口返回的内容无法识别',
+      details: { wechatUnavailable: true },
+    });
   }
 
   /**

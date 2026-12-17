@@ -72,6 +72,16 @@ describe('what the WeChat client says when WeChat says no', () => {
     await expect(client.sendTemplateMessage(message)).rejects.toBeInstanceOf(DomainError);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+  it('classifies only transport interruptions, not unrelated errors, for sign-in recovery', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    fetch.mockRejectedValueOnce(new TypeError('disconnected', { cause: { code: 'ECONNRESET' } }));
+    const client = createWechatClient(ctxWith());
+    await expect(client.miniCode2Session('c')).rejects.toMatchObject({
+      details: { wechatUnavailable: true },
+    });
+    fetch.mockRejectedValueOnce(new TypeError('wrong option'));
+    await expect(client.miniCode2Session('c')).rejects.toThrow('wrong option');
+  });
   it('a refused token refresh names the cause and the errcode, and omits raw provider diagnostics', async () => {
     answer(JSON.stringify({ errcode: 40125, errmsg: 'invalid appsecret, rid: 66f1' }));
     const error = await thrown(createWechatClient(ctxWith()).accessToken('oa'));

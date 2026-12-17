@@ -11,8 +11,8 @@ import type { WechatIdentityPort } from './wechat-identity.port';
  * The client reports a failed exchange as `DomainError('INTERNAL')` carrying
  * WeChat's `errcode` in `details`; the sign-in service must never see a number,
  * so the codes that mean "this code is spent or forged" become
- * `AUTH_WECHAT_CODE_INVALID` here and everything else stays what it was — a
- * misconfigured secret or a WeChat outage is an incident, not a login refusal.
+ * `AUTH_WECHAT_CODE_INVALID`. Only transient transport/provider errors become
+ * `AUTH_WECHAT_UNAVAILABLE`. A misconfigured secret is still an incident.
  *
  * `miniPhoneNumber` has no method on the client; it goes through the generic
  * `call('mini', …)`, which injects the mini-program access token.
@@ -20,10 +20,20 @@ import type { WechatIdentityPort } from './wechat-identity.port';
 
 /** 40029 invalid code · 40163 code been used · 41008 missing code · 40226 high-risk user. */
 const CODE_INVALID = new Set([40029, 40163, 41008, 40226]);
+// Busy, quota exhausted, per-minute throttling: preserve the same SMS fallback.
+// A permanent configuration refusal is not retryable by the shopper.
+const TEMPORARY = new Set([-1, 45009, 45011]);
 
 function asCodeRefusal(error: unknown): never {
   if (error instanceof DomainError) {
     const errcode = (error.details as { errcode?: unknown } | undefined)?.errcode;
+    if (
+      error.code === 'INTERNAL' &&
+      ((error.details as { wechatUnavailable?: boolean } | undefined)?.wechatUnavailable === true ||
+        (typeof errcode === 'number' && TEMPORARY.has(errcode)))
+    )
+      throw new DomainError('AUTH_WECHAT_UNAVAILABLE', { cause: error });
+
     if (typeof errcode === 'number' && CODE_INVALID.has(errcode)) {
       throw new DomainError('AUTH_WECHAT_CODE_INVALID', { cause: error });
     }
@@ -60,12 +70,9 @@ export const wechatIdentityAdapter: WechatIdentityPort = {
     const phone = info?.purePhoneNumber ?? info?.phoneNumber;
     if ((body.errcode ?? 0) !== 0 || !phone) {
       if (CODE_INVALID.has(body.errcode ?? 0)) throw new DomainError('AUTH_WECHAT_CODE_INVALID');
-      // WeChat's errmsg is for the log (AGENTS rule 1); the message says what
-      // failed, and the errcode.
-      ctx.logger.warn(
-        { errcode: body.errcode, errmsg: body.errmsg },
-        'wechat getuserphonenumber refused',
-      );
+      ctx.logger.warn({ errcode: body.errcode }, 'wechat getuserphonenumber refused');
+      if (TEMPORARY.has(body.errcode ?? 0) || !(body.errcode ?? 0))
+        throw new DomainError('AUTH_WECHAT_UNAVAILABLE');
       throw new DomainError('INTERNAL', {
         message: wechatRefusal('获取微信手机号失败', body.errcode),
         details: { errcode: body.errcode ?? null },
