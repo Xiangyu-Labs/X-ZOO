@@ -363,7 +363,19 @@ async function handlePaid(tx: Tx, ctx: Ctx, event: { orderId: number; at: Date }
         to: 'cancelled',
         now: event.at,
       });
-      await releaseStock(tx, ctx, { orderId: event.orderId, at: event.at, committed: false });
+      // The product sale was recorded at payment. Only the campaign rejected it;
+      // physical stock is still held until the refund receipt arrives.
+      await repo.markLedgerCommitted(tx, {
+        orderId: event.orderId,
+        quantity: reservation.quantity,
+        campaignSold: false,
+      });
+      await releaseStock(tx, ctx, {
+        orderId: event.orderId,
+        at: event.at,
+        committed: false,
+        inventoryHandledSeparately: true,
+      });
       await requestAutoRefund(tx, ctx, {
         orderId: event.orderId,
         activityId: presale.activityId,
@@ -435,11 +447,27 @@ async function handleCancelled(
 async function handleRefunded(
   tx: Tx,
   ctx: Ctx,
-  event: { orderId: number; at: Date; partial: boolean },
+  event: {
+    orderId: number;
+    at: Date;
+    partial: boolean;
+    refundId: number;
+    restocked?: readonly { skuId: number; quantity: number }[] | undefined;
+  },
 ): Promise<void> {
-  if (event.partial) return;
   const presale = await repo.findPresaleOrder(tx, event.orderId);
   if (!presale) return;
+  const returned = new Map<number, number>();
+  for (const line of event.restocked ?? [])
+    returned.set(line.skuId, (returned.get(line.skuId) ?? 0) + line.quantity);
+  for (const [skuId, quantity] of returned)
+    await repo.recordRestock(tx, {
+      orderId: event.orderId,
+      refundId: event.refundId,
+      skuId,
+      quantity,
+    });
+  if (event.partial) return;
 
   const committed = presale.stage === 'final_paid';
   await repo.setStage(tx, {
@@ -448,7 +476,12 @@ async function handleRefunded(
     to: 'cancelled',
     now: event.at,
   });
-  await releaseStock(tx, ctx, { orderId: event.orderId, at: event.at, committed });
+  await releaseStock(tx, ctx, {
+    orderId: event.orderId,
+    at: event.at,
+    committed,
+    inventoryHandledSeparately: true,
+  });
 }
 
 /**
@@ -462,7 +495,7 @@ async function handleRefunded(
 async function releaseStock(
   tx: Tx,
   ctx: Ctx,
-  args: { orderId: number; at: Date; committed: boolean },
+  args: { orderId: number; at: Date; committed: boolean; inventoryHandledSeparately?: boolean },
 ): Promise<void> {
   const rows = await repo.listStockLedger(tx, args.orderId);
   const reservation = rows.find((row) => row.reason === 'reserve');
@@ -475,6 +508,7 @@ async function releaseStock(
     orderId: args.orderId,
     quantity: reservation.quantity,
     ...releaseDeltas(reservation.quantity, args.committed),
+    ...(args.inventoryHandledSeparately ? { productStockDelta: 0, productSalesDelta: 0 } : {}),
   });
   if (!claimed) return;
 

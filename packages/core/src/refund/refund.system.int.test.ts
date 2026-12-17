@@ -21,7 +21,12 @@ import { resetEffectHandlers } from '../effects';
 import { Money } from '../kernel/money';
 import type { Actor, Ctx } from '../kernel/context';
 import { installFulfilmentHooks } from '../order';
-import { registerStockPort, resetOrderPorts, type StockLine } from '../order/ports';
+import {
+  registerStockPort,
+  registerOrderKindHandler,
+  resetOrderPorts,
+  type StockLine,
+} from '../order/ports';
 import { handleTransactionNotify, paymentConfig, startPayment } from '../payment';
 import { wechatConfig } from '../wechat';
 import * as admin from './refund.admin';
@@ -67,6 +72,19 @@ beforeEach(async () => {
   resetEffectHandlers();
   resetOrderPorts();
   installFulfilmentHooks();
+  // This suite supplies a synthetic group with no team row. Give the payment
+  // adapter its explicit acceptance deadline; real seats are covered by groupbuy.
+  registerOrderKindHandler({
+    kind: 'groupbuy',
+    async paymentDeadline() {
+      return new Date(Date.parse(NOW) + 30 * 60_000);
+    },
+    async beforeCreate() {
+      return {};
+    },
+    async afterCreate() {},
+  });
+
   releases = [];
   registerStockPort({
     async reserve() {

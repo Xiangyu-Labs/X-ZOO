@@ -1,0 +1,1 @@
+ALTER TABLE "presale_stock_ledger" ADD COLUMN "product_refunds" jsonb;

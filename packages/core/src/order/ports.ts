@@ -127,6 +127,10 @@ export interface OrderCancelledEvent extends OrderEvent {
 }
 
 export interface OrderRefundedEvent extends OrderEvent {
+  /** Authoritative units returned by the stock port in this transaction.
+   * Missing on legacy events: never infer physical returns from a seat count. */
+  restocked?: readonly { skuId: number; quantity: number }[] | undefined;
+
   refundId: number;
   /** The 退款单号 a shopper sees; what 退款到账提醒 names (NOTIF-007). */
   refundNo?: string | undefined;

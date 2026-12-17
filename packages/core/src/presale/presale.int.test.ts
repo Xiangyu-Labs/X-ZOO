@@ -363,19 +363,30 @@ async function cancel(orderId: number, moveOrder = true): Promise<void> {
  * insists a `refunded` order has a `paid_at`, so a refund callback for an
  * unpaid order is a hook firing over a row that stays where it is.
  */
-async function refund(orderId: number, partial = false): Promise<void> {
+async function refund(
+  orderId: number,
+  partial = false,
+  restock?: number,
+  refundId = 1,
+): Promise<void> {
   const at = harness.clock.now();
   await withTx(harness.ctx.db, async (tx) => {
     const [before] = await tx.select().from(orders).where(eq(orders.id, orderId));
     if (!partial && before!.paidAt !== null) {
       await tx.update(orders).set({ status: 'refunded' }).where(eq(orders.id, orderId));
     }
+    const [reservation] = await repo.listStockLedger(tx, orderId);
+    const count = restock ?? (partial ? 1 : (reservation?.quantity ?? 0));
     await onOrderRefunded.dispatch(tx, harness.ctx, {
       orderId,
       orderNo: before!.orderNo,
       userId: before!.userId,
       at,
-      refundId: 1,
+      refundId,
+      restocked:
+        reservation && before!.paidAt && count > 0
+          ? [{ skuId: reservation.skuId, quantity: count }]
+          : [],
       refundedAmount: Money.parse(before!.payableAmount),
       partial,
     });
@@ -751,11 +762,11 @@ describe('paying', () => {
       expect(await effectsFor(String(second), 'presale.paid')).toHaveLength(0);
       expect(await effectsFor(String(first), 'presale.refund')).toHaveLength(0);
 
-      // REFUND-002 on the loser: reservation and release cancel out exactly,
-      // and `sales` never moved on either row.
+      // The campaign is restored, not the merchandise: the refund has not settled yet.
       const ledger = await repo.listStockLedger(harness.ctx.db, second);
       expect(ledger).toHaveLength(2);
-      expect(isBalanced(ledger)).toBe(true);
+      expect(isBalanced(ledger)).toBe(false);
+      expect(ledger[1]).toMatchObject({ productStockDelta: 0, productSalesDelta: 0 });
       expect(ledger.map((row) => row.activitySalesDelta)).toEqual([0, 0]);
     });
 
@@ -799,6 +810,8 @@ describe('paying', () => {
 
       expect(await effectsFor(String(second), 'presale.refund')).toHaveLength(1);
       expect((await readCounters(fixture)).activity).toEqual({ stock: 9, sales: 1 });
+      expect(isBalanced(await repo.listStockLedger(harness.ctx.db, second))).toBe(false);
+      await refund(second);
       expect(isBalanced(await repo.listStockLedger(harness.ctx.db, second))).toBe(true);
     });
   });
@@ -869,13 +882,13 @@ describe('refunding', () => {
       reason: 'release',
       activityStockDelta: 2,
       activitySalesDelta: -2,
-      productStockDelta: 2,
-      productSalesDelta: -2,
+      productStockDelta: 0,
+      productSalesDelta: 0,
     });
     expect(isBalanced(ledger)).toBe(true);
   });
 
-  it('leaves everything alone on a partial refund', async () => {
+  it('records an actual partial product return without releasing the campaign', async () => {
     const fixture = await makeActivity({ stock: 10 });
     const userId = await makeUser();
     const orderId = await placeOrder({ userId, fixture, quantity: 2, amount: '59.00' });
@@ -886,6 +899,35 @@ describe('refunding', () => {
     expect((await readCounters(fixture)).activity).toEqual({ stock: 8, sales: 2 });
     expect((await readPresaleOrder(orderId))?.stage).toBe('final_paid');
     expect(await repo.listStockLedger(harness.ctx.db, orderId)).toHaveLength(1);
+  });
+
+  it('distinguishes a mixed refund from an unshipped return, once per receipt', async () => {
+    const fixture = await makeActivity({ stock: 10 });
+    const orderId = await placeOrder({
+      userId: await makeUser(),
+      fixture,
+      quantity: 2,
+      amount: '59.00',
+    });
+    await pay(orderId);
+    await refund(orderId, true, 1, 44);
+    await refund(orderId, true, 1, 44);
+    const [hold] = await repo.listStockLedger(harness.ctx.db, orderId);
+    expect(hold).toMatchObject({
+      productStockDelta: -1,
+      productSalesDelta: 1,
+      activityStockDelta: -2,
+      productRefunds: { '44': 1 },
+    });
+    await refund(orderId, false, 0, 45);
+    const [reserve, release] = await repo.listStockLedger(harness.ctx.db, orderId);
+    expect(reserve?.productStockDelta).toBe(-1);
+    expect(release).toMatchObject({
+      activityStockDelta: 2,
+      activitySalesDelta: -2,
+      productStockDelta: 0,
+      productSalesDelta: 0,
+    });
   });
 
   it('restores once however often the refund callback arrives', async () => {
@@ -909,7 +951,8 @@ describe('refunding', () => {
     await refund(orderId);
 
     expect((await readCounters(fixture)).activity).toEqual({ stock: 10, sales: 0 });
-    expect(isBalanced(await repo.listStockLedger(harness.ctx.db, orderId))).toBe(true);
+    // There was no stock receipt in this synthetic event.
+    expect(isBalanced(await repo.listStockLedger(harness.ctx.db, orderId))).toBe(false);
   });
 });
 

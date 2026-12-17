@@ -967,7 +967,7 @@ export async function settleRefundSucceeded(
   for (const item of lines) {
     await repo.addItemRefundedAmount(tx, item.orderItemId, item.amount);
   }
-  await restock(tx, ctx, { orderId: row.orderId, refundId, lines });
+  const restocked = await restock(tx, ctx, { orderId: row.orderId, refundId, lines });
 
   // A zero refund moved no money, so the ledger has nothing to record (and
   // `capital_flows_amount_positive` would refuse the row).
@@ -1017,6 +1017,7 @@ export async function settleRefundSucceeded(
 
   await resumeSystemRefund(tx, ctx, row.orderId, refundId);
   await onOrderRefunded.dispatch(tx, ctx, {
+    restocked,
     orderId: row.orderId,
     orderNo: order.orderNo,
     userId: row.userId,
@@ -1066,7 +1067,7 @@ async function restock(
   tx: Tx,
   ctx: Ctx,
   input: { orderId: number; refundId: number; lines: readonly repo.RefundItemRow[] },
-): Promise<void> {
+) {
   const items = new Map(
     (await repo.listOrderItems(tx, input.orderId)).map((item) => [item.id, item] as const),
   );
@@ -1077,7 +1078,7 @@ async function restock(
     const quantity = line.unshippedQuantity ?? (item.shippedQuantity === 0 ? line.quantity : 0);
     return quantity > 0 ? [{ skuId: item.skuId, quantity }] : [];
   });
-  if (stockLines.length === 0) return;
+  if (stockLines.length === 0) return [];
 
   await resolveStockPort().release(tx, input.orderId, stockLines, {
     committed: true,
@@ -1087,6 +1088,7 @@ async function restock(
     { orderId: input.orderId, refundId: input.refundId, lines: stockLines.length },
     'refund restocked the unshipped lines',
   );
+  return stockLines;
 }
 
 async function failRefund(

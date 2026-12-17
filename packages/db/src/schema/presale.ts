@@ -258,6 +258,11 @@ export const presaleStockLedger = pgTable(
     activitySalesDelta: integer().notNull(),
     productStockDelta: integer().notNull(),
     productSalesDelta: integer().notNull(),
+    /** Refund id → physically restocked units for this reservation's SKU.
+     * Null on pre-migration rows. Product deltas on the reserve row are net
+     * of these returns. Releasing the campaign alone never restocks goods. */
+    productRefunds: jsonb().$type<Record<string, number>>(),
+
     createdAt: createdAt(),
   },
   (t) => [

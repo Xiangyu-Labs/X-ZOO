@@ -651,15 +651,44 @@ export async function claimStockLedger(
  */
 export async function markLedgerCommitted(
   tx: Tx,
-  args: { orderId: number; quantity: number },
+  args: { orderId: number; quantity: number; campaignSold?: boolean },
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, presaleStockLedger, {
     where: and(
       eq(presaleStockLedger.orderId, args.orderId),
       eq(presaleStockLedger.reason, 'reserve'),
     ),
-    set: { activitySalesDelta: args.quantity, productSalesDelta: args.quantity },
+    set: {
+      activitySalesDelta: args.campaignSold === false ? 0 : args.quantity,
+      productSalesDelta: args.quantity,
+    },
   });
+}
+
+/** Only a receipt emitted by the actual stock operation changes the product
+ * counters. The key makes a replay a no-op without suppressing later partials. */
+export async function recordRestock(
+  tx: Tx,
+  args: { orderId: number; refundId: number; skuId: number; quantity: number },
+) {
+  if (args.quantity <= 0) return;
+  const ledger = presaleStockLedger;
+  const key = String(args.refundId);
+  await tx
+    .update(ledger)
+    .set({
+      productRefunds: sql`coalesce(${ledger.productRefunds},'{}'::jsonb)||jsonb_build_object(${key}::text,${args.quantity}::int)`,
+      productStockDelta: sql`${ledger.productStockDelta}+${args.quantity}`,
+      productSalesDelta: sql`${ledger.productSalesDelta}-${args.quantity}`,
+    })
+    .where(
+      and(
+        eq(ledger.orderId, args.orderId),
+        eq(ledger.reason, 'reserve'),
+        eq(ledger.skuId, args.skuId),
+        sql`not (coalesce(${ledger.productRefunds},'{}'::jsonb) ? ${key}::text)`,
+      ),
+    );
 }
 
 export async function listStockLedger(

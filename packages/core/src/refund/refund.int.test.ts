@@ -23,6 +23,8 @@ import { registerNotificationDomain } from '../notification';
 import {
   registerAftersalePolicy,
   registerStockPort,
+  onOrderRefunded,
+  type OrderRefundedEvent,
   resetOrderPorts,
   type StockLine,
 } from '../order/ports';
@@ -55,6 +57,7 @@ const NOW = '2026-06-01T00:00:00.000Z';
 /** `StockPort.release` calls the settlement made, and an optional sabotage. */
 let releases: Array<{ orderId: number; lines: StockLine[] }> = [];
 let releaseFails = false;
+let receipts: OrderRefundedEvent[] = [];
 
 beforeAll(async () => {
   harness = await createTestCtx({ now: NOW });
@@ -77,6 +80,11 @@ beforeEach(async () => {
   // the event — which is the right behaviour for an unregistered code, and
   // would also let the assertions below pass while proving nothing.
   registerNotificationDomain();
+  receipts = [];
+  onOrderRefunded.register('test:receipt', async (_tx, _ctx, event) => {
+    receipts.push(event);
+  });
+
   releases = [];
   releaseFails = false;
   registerStockPort({
@@ -576,6 +584,7 @@ describe('a refund that goes the way it should', () => {
     // Unshipped units go back to stock, once.
     expect(releases).toHaveLength(1);
     expect(releases[0]!.lines[0]!.quantity).toBe(1);
+    expect(receipts.map((r) => r.restocked)).toEqual([releases[0]!.lines]);
 
     expect(gateway.refunds.size).toBe(1);
   });
@@ -1356,6 +1365,7 @@ describe('商家发起售后', () => {
     expect(after.refundStatus).toBe('refunded');
     expect(after.status).toBe('refunded');
     // The goods were delivered: nothing goes back into stock.
+    expect(receipts.map((r) => r.restocked)).toEqual([[]]);
     expect(releases.flatMap((r) => r.lines).filter((l) => l.quantity > 0)).toEqual([]);
 
     // A fully refunded order takes no more.

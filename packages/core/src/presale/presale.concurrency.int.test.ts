@@ -366,6 +366,7 @@ async function refund(ctx: Ctx, orderId: number, refundId: number): Promise<void
     const lines = await repo.orderLines(tx, orderId);
     await getStockPort().release(tx, orderId, lines, { committed: true, refundId });
     await onOrderRefunded.dispatch(tx, ctx, {
+      restocked: lines,
       orderId,
       orderNo: before!.orderNo,
       userId: before!.userId,

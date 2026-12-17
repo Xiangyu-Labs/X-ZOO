@@ -195,11 +195,9 @@ export function releaseDeltas(quantity: number, committed: boolean): StockDeltas
 }
 
 /**
- * A reservation and its release must cancel out exactly, on all four columns.
- *
- * This is REFUND-002 written as arithmetic; the integration tests read the two
- * ledger rows back and assert it, and the `sum` is what an operator's
- * reconciliation would compute.
+ * The four columns balance after cancellation or a complete stock return.
+ * A non-zero product balance is expected for merchandise awaiting inspection;
+ * restoring the campaign or settling the money is not an inbound receipt.
  */
 export function ledgerBalance(rows: readonly StockDeltas[]): StockDeltas {
   return rows.reduce<StockDeltas>(
