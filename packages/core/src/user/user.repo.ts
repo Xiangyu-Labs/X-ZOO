@@ -880,16 +880,32 @@ export async function softDeleteInvoiceTitle(
 }
 
 /**
- * Soft-delete every live title of a customer — the cancellation approval, so an
+ * Erase saved titles (including already soft-deleted entries) so an
  * anonymised account keeps no company name, 税号 or bank account behind it.
  */
-export async function softDeleteInvoiceTitlesOf(
+export async function anonymiseInvoiceTitlesOf(
   tx: Tx,
   args: { userId: number; now: Date },
 ): Promise<number> {
+  // Operational address book only. Issued invoices retain their independent
+  // immutable snapshots; this runs only on explicit cancellation approval.
   const result = await conditionalUpdate(tx, userInvoiceProfiles, {
-    where: and(eq(userInvoiceProfiles.userId, args.userId), isNull(userInvoiceProfiles.deletedAt)),
-    set: { isDefault: false, deletedAt: args.now, updatedAt: args.now },
+    where: eq(userInvoiceProfiles.userId, args.userId),
+    set: {
+      headerType: 'personal',
+      invoiceType: 'plain',
+      name: '已注销',
+      dutyNumber: null,
+      drawerPhone: null,
+      email: null,
+      registeredTel: null,
+      registeredAddress: null,
+      bankName: null,
+      bankAccount: null,
+      isDefault: false,
+      deletedAt: sql`coalesce(${userInvoiceProfiles.deletedAt},${args.now.toISOString()})`,
+      updatedAt: args.now,
+    },
   });
   return result.affected;
 }

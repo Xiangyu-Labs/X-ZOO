@@ -1,3 +1,4 @@
+import { lockActiveProfile } from './profile-lock';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type { InvoiceTitle, InvoiceTitleForm } from '@shop/contracts/user/schemas';
 import { requireUserId, type Ctx } from '../kernel/context';
@@ -21,7 +22,7 @@ import * as repo from './user.repo';
  * title that is somebody else's is indistinguishable from one that does not
  * exist.
  *
- * Every write takes `repo.lockInvoiceTitleBook` first. That is what makes the
+ * Each write locks the active owner, then the invoice-title book. That is what makes the
  * cap and the single default hold when the same customer taps 保存 twice or
  * promotes two titles at once (USER-016): the writers queue on the lock and
  * each one sees the last one's result, instead of both counting 19 or both
@@ -63,6 +64,7 @@ export async function invoiceTitleCreate(ctx: Ctx, body: InvoiceTitleForm): Prom
   const values = titleValues(body);
   await screenTitleName(ctx, userId, values.name, null);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockInvoiceTitleBook(tx, userId);
     const existing = await repo.countInvoiceTitles(tx, userId);
     if (existing >= INVOICE_TITLE_LIMIT) {
@@ -90,6 +92,7 @@ export async function invoiceTitleUpdate(
   const existing = await repo.findInvoiceTitle(ctx.db, { id, userId });
   await screenTitleName(ctx, userId, values.name, existing?.name ?? null);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockInvoiceTitleBook(tx, userId);
     const now = ctx.clock.now();
     const current = await repo.findInvoiceTitle(tx, { id, userId });
@@ -115,6 +118,7 @@ export async function invoiceTitleDelete(ctx: Ctx, params: { id: string }): Prom
   const userId = requireUserId(ctx);
   const id = fromId(params.id);
   await ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockInvoiceTitleBook(tx, userId);
     const result = await repo.softDeleteInvoiceTitle(tx, { id, userId, now: ctx.clock.now() });
     if (!result.won) throw new DomainError('USER_INVOICE_TITLE_NOT_FOUND');
@@ -128,6 +132,7 @@ export async function invoiceTitleSetDefault(
   const userId = requireUserId(ctx);
   const id = fromId(params.id);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockInvoiceTitleBook(tx, userId);
     const now = ctx.clock.now();
     const current = await repo.findInvoiceTitle(tx, { id, userId });

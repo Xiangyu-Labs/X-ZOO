@@ -493,6 +493,9 @@ export async function adminApproveCancellation(
   const userId = await ctx.withTx(async (tx) => {
     const request = await repo.findCancellation(tx, id);
     if (!request) throw new DomainError('USER_CANCELLATION_NOT_FOUND');
+    // The user first, then their books: the same order as an in-flight edit.
+    const current = await repo.lockForIdentity(tx, request.userId);
+    if (!current) throw new DomainError('USER_NOT_FOUND');
     const decided = await repo.decideCancellation(tx, {
       id,
       status: 'approved',
@@ -508,7 +511,7 @@ export async function adminApproveCancellation(
     });
     // A company name, 税号 and bank account are not the customer's to keep
     // after 注销; issued invoices keep their own frozen copy.
-    await repo.softDeleteInvoiceTitlesOf(tx, { userId: request.userId, now: ctx.clock.now() });
+    await repo.anonymiseInvoiceTitlesOf(tx, { userId: request.userId, now: ctx.clock.now() });
     // The openid must be free to register afresh, and the addresses are the
     // customer's personal data.
     await repo.releaseIdentitiesAndAddresses(tx, request.userId);

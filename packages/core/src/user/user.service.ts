@@ -1,3 +1,4 @@
+import { lockActiveProfile } from './profile-lock';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type {
   CancellationRequest,
@@ -67,6 +68,7 @@ export async function updateProfile(ctx: Ctx, body: UserProfileForm): Promise<Us
       ? avatarUrl
       : null;
   await ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     const result = await repo.updateProfile(tx, {
       id: userId,
       ...(nickname === undefined ? {} : { nickname }),
@@ -186,6 +188,7 @@ export async function addressCreate(ctx: Ctx, body: UserAddressForm): Promise<Us
   const userId = requireUserId(ctx);
   const config = await ctx.config.get(storefrontAuthConfig);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockAddressBook(tx, userId);
     const existing = await repo.countAddresses(tx, userId);
     if (existing >= config.addressLimit) {
@@ -217,6 +220,7 @@ export async function addressUpdate(
   const userId = requireUserId(ctx);
   const id = fromId(params.id);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockAddressBook(tx, userId);
     const now = ctx.clock.now();
     const current = await repo.findAddress(tx, { id, userId });
@@ -255,6 +259,7 @@ export async function addressDelete(ctx: Ctx, params: { id: string }): Promise<v
   const id = fromId(params.id);
   await ctx.withTx(async (tx) => {
     const now = ctx.clock.now();
+    await lockActiveProfile(tx, userId);
     await repo.lockAddressBook(tx, userId);
     const current = await repo.findAddress(tx, { id, userId });
     const result = await repo.softDeleteAddress(tx, { id, userId, now });
@@ -270,6 +275,7 @@ export async function addressSetDefault(ctx: Ctx, params: { id: string }): Promi
   const userId = requireUserId(ctx);
   const id = fromId(params.id);
   return ctx.withTx(async (tx) => {
+    await lockActiveProfile(tx, userId);
     await repo.lockAddressBook(tx, userId);
     const now = ctx.clock.now();
     await repo.clearDefaultAddress(tx, { userId, exceptId: id, now });
@@ -342,7 +348,7 @@ export async function requestCancellation(
 ): Promise<CancellationRequest> {
   const userId = requireUserId(ctx);
   return ctx.withTx(async (tx) => {
-    const user = await repo.findById(tx, userId);
+    const user = await lockActiveProfile(tx, userId);
     if (!user || user.deletedAt !== null) throw new DomainError('USER_NOT_FOUND');
     const row = await repo.insertCancellation(tx, {
       userId,

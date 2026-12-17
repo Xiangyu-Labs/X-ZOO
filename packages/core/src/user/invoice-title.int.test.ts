@@ -318,6 +318,12 @@ describe('invoice titles', () => {
 
   it('wipes the book when a 注销 is approved', async () => {
     const user = await makeUser();
+    const previous = await titles.invoiceTitleCreate(
+      asUser(user.id),
+      special({ email: 'test@example.test' }),
+    );
+    await titles.invoiceTitleDelete(asUser(user.id), { id: previous.id });
+
     await titles.invoiceTitleCreate(asUser(user.id), special());
     const request = await service.requestCancellation(asUser(user.id), {});
     await admin.adminApproveCancellation(
@@ -330,6 +336,26 @@ describe('invoice titles', () => {
       .from(userInvoiceProfiles)
       .where(and(eq(userInvoiceProfiles.userId, user.id), isNull(userInvoiceProfiles.deletedAt)));
     expect(live).toEqual([]);
+    const saved = await harness.ctx.db
+      .select()
+      .from(userInvoiceProfiles)
+      .where(eq(userInvoiceProfiles.userId, user.id));
+    expect(saved).toHaveLength(2);
+    for (const row of saved)
+      expect(row).toMatchObject({
+        name: '已注销',
+        dutyNumber: null,
+        drawerPhone: null,
+        email: null,
+        registeredTel: null,
+        registeredAddress: null,
+        bankName: null,
+        bankAccount: null,
+        isDefault: false,
+      });
+    await expect(titles.invoiceTitleCreate(asUser(user.id), special())).rejects.toMatchObject({
+      code: 'USER_DISABLED',
+    });
   });
 });
 

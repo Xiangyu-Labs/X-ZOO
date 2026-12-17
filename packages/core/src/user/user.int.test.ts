@@ -579,6 +579,24 @@ describe('addresses', () => {
 // ---------------------------------------------------------------------------
 
 describe('account cancellation', () => {
+  it('orders closure against an in-flight address addition and denies later writes', async () => {
+    const user = await makeUser();
+    const ctx = asUser(user.id);
+    const request = await service.requestCancellation(ctx, {});
+    const [closed, write] = await Promise.allSettled([
+      admin.adminApproveCancellation(asAdmin(), { id: request.id }, {}),
+      service.addressCreate(ctx, addressForm()),
+    ]);
+    expect(closed.status).toBe('fulfilled');
+    if (write.status === 'rejected') expect(write.reason).toMatchObject({ code: 'USER_DISABLED' });
+    expect(
+      await harness.ctx.db.select().from(userAddresses).where(eq(userAddresses.userId, user.id)),
+    ).toEqual([]);
+    await expect(service.addressCreate(ctx, addressForm())).rejects.toMatchObject({
+      code: 'USER_DISABLED',
+    });
+  });
+
   it('allows only one open request per customer', async () => {
     const user = await makeUser();
     await service.requestCancellation(asUser(user.id), { reason: '不再使用了' });
