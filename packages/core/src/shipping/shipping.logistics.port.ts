@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { configSnapshot } from '../kernel/config-registry';
 import type { Ctx } from '../kernel/context';
 import {
   registerLogisticsPort,
@@ -17,7 +20,7 @@ import { ALIYUN_SHUNFENG, aliyunExpressType } from './shipping.aliyun-codes';
  *    names an outbound host is a way to exfiltrate the app code. Only the
  *    credential and the cache window are configurable (the `system` domain's
  *    `logisticsConfig`; shipping adds no second group).
- *  - **every call is cached in Redis** for `cacheMinutes` (default 30). The
+ *  - **successful feeds are cached** for `cacheMinutes` (default 30). The
  *    carriers rate-limit hard and the console polls: uncached, the tracking tab
  *    goes blank under load.
  *  - **a failure is never an exception.** A refused credential, a timeout or a
@@ -51,31 +54,79 @@ export function resetTrackingFetch(): void {
   fetchImpl = (url, init) => globalThis.fetch(url, init);
 }
 
+type TrackingInput = Parameters<LogisticsPort['track']>[1];
+const inflight = new WeakMap<Ctx['redis'], Map<string, Promise<TrackingResult>>>();
+const BACKOFF_SECONDS = 10;
+const requestFailure = (): TrackingResult => ({ ...empty(), unavailable: 'temporary' });
+
 export const logisticsPort: LogisticsPort = {
-  async track(ctx, input): Promise<TrackingResult> {
-    const config = await ctx.config.get(logisticsConfig);
-    if (config.provider !== 'aliyun-market' || config.appCode === '') return empty();
-
-    // The phone tail is part of what is asked for 顺丰 (`callAliyun`): without
-    // it in the key, a lookup made before the phone was known — answered with
-    // nothing — would be served for the whole cache window to the one with it.
-    const tail = phoneTailFor(input);
-    const cacheKey = `shipping:tracking:${input.companyCode}:${input.trackingNo}${tail === '' ? '' : `:${tail}`}`;
-    const cached = await readCache(ctx, cacheKey);
-    if (cached !== null) return cached;
-
-    const result = await callAliyun(ctx, config.appCode, input);
-    // A result nobody could parse is still worth caching briefly: a carrier
-    // that does not know the number yet will not know it a second later either.
+  async track(ctx, input) {
+    // Read the comparison token together with the settings. Never put credentials into cache keys.
+    const { values: config, updatedAt } = await configSnapshot(ctx.db, logisticsConfig);
+    if (config.provider !== 'aliyun-market' || !config.appCode.trim())
+      return { ...empty(), unavailable: 'disabled' };
+    const parcel = createHash('sha256')
+      .update(JSON.stringify([input.companyCode, input.trackingNo, phoneTailFor(input)]))
+      .digest('hex');
+    const key = `shipping:tracking:v2:${updatedAt ?? 'defaults'}:${parcel}`;
+    const requests = inflight.get(ctx.redis) ?? new Map<string, Promise<TrackingResult>>();
+    inflight.set(ctx.redis, requests);
+    const pending = requests.get(key);
+    if (pending) return pending;
+    const query = lookup(ctx, key, input, config.appCode.trim(), config.cacheMinutes * 60);
+    requests.set(key, query);
     try {
-      await ctx.redis.set(cacheKey, JSON.stringify(result), 'EX', config.cacheMinutes * 60);
-    } catch (error) {
-      // The cache is an optimisation: Redis down must not blank the tracking tab.
-      ctx.logger.warn({ err: error }, '物流查询缓存写入失败');
+      return await query;
+    } finally {
+      requests.delete(key);
     }
-    return result;
   },
 };
+
+async function lookup(
+  ctx: Ctx,
+  key: string,
+  input: TrackingInput,
+  appCode: string,
+  seconds: number,
+): Promise<TrackingResult> {
+  const hit = await readCache(ctx, key);
+  if (hit) return hit;
+  try {
+    // A short lease also coalesces misses across instances; it expires before the shortest result.
+    const leader = await ctx.redis.set(key + ':lookup', '1', 'PX', TIMEOUT_MS + 1000, 'NX');
+    if (!leader) {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        await delay(Math.min(100 + attempt * 50, 400));
+        const latest = await readCache(ctx, key);
+        if (latest) return latest;
+      }
+      return requestFailure();
+    }
+  } catch {
+    ctx.logger.warn({}, '物流查询缓存暂不可用');
+  }
+  const reply = await probeAliyunTracking(ctx, appCode, { ...input, phone: phoneTailFor(input) });
+  if (reply.reached && reply.status !== '0')
+    ctx.logger.warn({ status: reply.status }, '物流查询没有结果');
+  if (!reply.reached) ctx.logger.warn({}, '物流服务暂时不可用');
+  const result: TrackingResult = {
+    ...(reply.reached ? reply.result : requestFailure()),
+    queriedAt: ctx.clock.now().toISOString(),
+  };
+  const negative = Boolean(result.unavailable);
+  const waiting = !negative && result.traces.length === 0;
+  const suffix = negative ? ':retry' : waiting ? ':empty' : '';
+  const ttl = negative ? BACKOFF_SECONDS : waiting ? Math.min(120, seconds) : seconds;
+  try {
+    // Failure/empty responses may never overwrite a concurrent successful feed.
+    await ctx.redis.set(key + suffix, JSON.stringify(result), 'EX', ttl);
+    if (negative || waiting) return (await readCache(ctx, key)) ?? result;
+  } catch {
+    ctx.logger.warn({}, '物流查询缓存写入失败');
+  }
+  return result;
+}
 
 /** Idempotent; called from `index.ts` and safe to call again from a test. */
 export function registerShippingLogisticsPort(): void {
@@ -85,44 +136,6 @@ export function registerShippingLogisticsPort(): void {
 // ---------------------------------------------------------------------------
 // the client
 // ---------------------------------------------------------------------------
-
-async function callAliyun(
-  ctx: Ctx,
-  appCode: string,
-  input: { companyCode: string; trackingNo: string; phone?: string },
-): Promise<TrackingResult> {
-  const type = aliyunExpressType(input.companyCode);
-  const query = aliyunQuery({ trackingNo: input.trackingNo, type, phone: phoneTailFor(input) });
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const response = await fetchImpl(`${ALIYUN_HOST}?${query.toString()}`, {
-      method: 'GET',
-      headers: { Authorization: `APPCODE ${appCode}` },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      ctx.logger.warn({ status: response.status }, '物流查询接口返回了非 200');
-      return empty();
-    }
-    const payload = (await response.json()) as { status?: unknown; msg?: unknown };
-    // The vendor's errors come with a 200. Without this line a wrong carrier
-    // code and a parcel not yet scanned look the same: an empty tab, no trace.
-    if (String(payload.status ?? '') !== '0') {
-      ctx.logger.warn(
-        { status: payload.status, msg: payload.msg, companyCode: input.companyCode, type },
-        '物流查询没有结果',
-      );
-    }
-    return parseAliyun(payload);
-  } catch (error) {
-    ctx.logger.warn({ err: error }, '物流查询失败');
-    return empty();
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * The phone digits sent with the number: 顺丰's requirement only; another
@@ -169,7 +182,8 @@ export function parseAliyun(payload: unknown): TrackingResult {
       const trace = entry as { time?: unknown; status?: unknown };
       const at = vendorTime(String(trace.time ?? ''));
       if (at === null) continue;
-      traces.push({ at, context: String(trace.status ?? '') });
+      if (typeof trace.status === 'string' && trace.status.trim())
+        traces.push({ at, context: trace.status });
     }
   }
   // Newest first, which is the order the console renders and the opposite of
@@ -209,25 +223,36 @@ function stateOf(code: string): TrackingResult['state'] {
 }
 
 async function readCache(ctx: Ctx, key: string): Promise<TrackingResult | null> {
-  let raw: string | null;
   try {
-    raw = await ctx.redis.get(key);
-  } catch (error) {
-    ctx.logger.warn({ err: error }, '物流查询缓存读取失败');
-    return null;
-  }
-  if (raw === null) return null;
-  try {
-    const parsed = JSON.parse(raw) as { state?: unknown; traces?: unknown };
-    const traces = Array.isArray(parsed.traces) ? parsed.traces : [];
+    const [feed, waiting, retry] = await ctx.redis.mget(key, key + ':empty', key + ':retry');
+    const raw = feed ?? waiting ?? retry;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TrackingResult;
+    if (
+      !parsed.queriedAt ||
+      !Number.isFinite(Date.parse(parsed.queriedAt)) ||
+      !Array.isArray(parsed.traces) ||
+      !['unknown', 'in_transit', 'delivering', 'delivered', 'exception'].includes(parsed.state)
+    )
+      return null;
+    const traces = parsed.traces.map((entry) => ({
+      at: new Date(entry.at),
+      context: entry.context,
+    }));
+    if (
+      traces.some(
+        (trace) => !Number.isFinite(trace.at.getTime()) || typeof trace.context !== 'string',
+      )
+    )
+      return null;
     return {
-      state: (parsed.state ?? 'unknown') as TrackingResult['state'],
-      traces: traces.map((trace) => {
-        const entry = trace as { at?: unknown; context?: unknown };
-        return { at: new Date(String(entry.at ?? '')), context: String(entry.context ?? '') };
-      }),
+      state: parsed.state,
+      traces,
+      queriedAt: parsed.queriedAt,
+      ...(parsed.unavailable ? { unavailable: parsed.unavailable } : {}),
     };
   } catch {
+    ctx.logger.warn({}, '物流查询缓存读取失败');
     return null;
   }
 }
@@ -241,13 +266,32 @@ function empty(): TrackingResult {
 // ---------------------------------------------------------------------------
 
 export type TrackingProbe =
-  | { reached: false; reason: string }
-  | { reached: true; status: string; message: string; result: TrackingResult };
+  { reached: false; reason: string } | { reached: true; status: string; result: TrackingResult };
+
+function decodeReply(payload: unknown): TrackingProbe {
+  const unknown = {
+    reached: false as const,
+    reason: '接口已连接，但无法确认密钥或轨迹，请检查服务商返回格式',
+  };
+  if (typeof payload !== 'object' || !payload) return unknown;
+  const body = payload as { status?: unknown; result?: unknown };
+  if (typeof body.status !== 'string' && typeof body.status !== 'number') return unknown;
+  const status = String(body.status);
+  if (['201', '204', '205'].includes(status)) return { reached: true, status, result: empty() };
+  if (status !== '0' || !body.result || typeof body.result !== 'object') return unknown;
+  const data = body.result as { list?: unknown; deliverystatus?: unknown };
+  if (!Array.isArray(data.list)) return unknown;
+  if (data.deliverystatus !== undefined && !/^[0-6]$/.test(String(data.deliverystatus)))
+    return unknown;
+  const result = parseAliyun(payload);
+  if (data.list.length && !result.traces.some((trace) => trace.context.trim())) return unknown;
+  return { reached: true, status, result };
+}
 
 /**
  * One uncached lookup, for 物流设置 → 「测试查询」.
  *
- * `track` hides every failure as an empty result, because an order page has no
+ * `track` distinguishes unavailable feeds but omits provider details; the page has no
  * use for the reason. The test is only asking for the reason, so this returns
  * it. `reached` means the credential was accepted, even when the carrier has
  * never heard of the number. An empty or unknown `companyCode` lets the vendor
@@ -272,21 +316,20 @@ export async function probeAliyunTracking(
       method: 'GET',
       headers: { Authorization: `APPCODE ${appCode}` },
       signal: controller.signal,
+      redirect: 'error',
     });
     if (response.status === 401) return { reached: false, reason: 'AppCode 无效' };
     if (response.status === 403) {
       return { reached: false, reason: '没有可用的调用次数：云市场套餐未购买或已用完' };
     }
     if (!response.ok) return { reached: false, reason: `接口返回 HTTP ${response.status}` };
-    const payload = (await response.json()) as { status?: unknown; msg?: unknown };
-    return {
-      reached: true,
-      status: String(payload.status ?? ''),
-      message: String(payload.msg ?? ''),
-      result: parseAliyun(payload),
-    };
-  } catch (error) {
-    ctx.logger.warn({ err: error }, '物流测试查询失败');
+    try {
+      return decodeReply(await response.json());
+    } catch {
+      return { reached: false, reason: '接口已连接，但无法确认密钥或轨迹，请检查服务商返回格式' };
+    }
+  } catch {
+    ctx.logger.warn({}, '物流查询失败');
     return {
       reached: false,
       reason: controller.signal.aborted

@@ -75,10 +75,7 @@ export function registerShippingConfigTest(): void {
         const { state, traces } = probe.result;
         if (traces.length === 0) {
           const why = NO_RESULT[probe.status];
-          if (why === undefined) {
-            ctx.logger.warn({ status: probe.status, msg: probe.message }, '物流测试查询没有结果');
-            return '密钥可用，但这个单号没有查到轨迹';
-          }
+          if (why === undefined) throw new Error('接口已连接，但无法确认密钥或轨迹');
           return `密钥可用，但这个单号没有查到轨迹：${why}`;
         }
         const latest = traces[0]!;

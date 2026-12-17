@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { fixedClock } from '../kernel/clock';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigGroupDef } from '../kernel/config-registry';
 import type { Ctx } from '../kernel/context';
 import {
@@ -12,6 +13,14 @@ import {
  * The vendor's body, parsed. No network: the client is exercised against a fake
  * `fetch` in the integration test, and the mapping is pure and belongs here.
  */
+
+vi.mock('../kernel/config-registry', async (load) => ({
+  ...(await load<Record<string, unknown>>()),
+  configSnapshot: async (_db: unknown, def: ConfigGroupDef) => ({
+    values: def.schema.parse({ provider: 'aliyun-market', appCode: 'code' }),
+    updatedAt: null,
+  }),
+}));
 
 const body = (result: unknown, status = '0') => ({ status, msg: 'ok', result });
 
@@ -83,7 +92,9 @@ describe('logisticsPort.track', () => {
   const warnings: { fields: Record<string, unknown>; message: string }[] = [];
 
   /** Tracking on, nothing cached (unless `redis` says otherwise), and every warning kept. */
-  function ctx(redis: unknown = { get: async () => null, set: async () => 'OK' }): Ctx {
+  function ctx(
+    redis: unknown = { mget: async () => [null, null, null], set: async () => 'OK' },
+  ): Ctx {
     warnings.length = 0;
     return {
       logger: {
@@ -92,10 +103,7 @@ describe('logisticsPort.track', () => {
         },
       },
       redis,
-      config: {
-        get: async (def: ConfigGroupDef) =>
-          def.schema.parse({ provider: 'aliyun-market', appCode: 'code' }),
-      },
+      clock: fixedClock('2026-09-24T10:00:00Z'),
     } as unknown as Ctx;
   }
 
@@ -136,7 +144,7 @@ describe('logisticsPort.track', () => {
   it('keeps a 顺丰 lookup without the phone apart from one with it in the cache', async () => {
     const store = new Map<string, string>();
     const redis = {
-      get: async (key: string) => store.get(key) ?? null,
+      mget: async (...keys: string[]) => keys.map((key) => store.get(key) ?? null),
       set: async (key: string, value: string) => {
         store.set(key, value);
         return 'OK';
@@ -165,7 +173,7 @@ describe('logisticsPort.track', () => {
     const down = async () => {
       throw new Error('ECONNREFUSED');
     };
-    const result = await logisticsPort.track(ctx({ get: down, set: down }), {
+    const result = await logisticsPort.track(ctx({ mget: down, set: down }), {
       companyCode: 'yuantong',
       trackingNo: 'YT1',
     });
@@ -173,6 +181,7 @@ describe('logisticsPort.track', () => {
     expect(urls).toHaveLength(1);
     expect(warnings.map((warning) => warning.message)).toEqual([
       '物流查询缓存读取失败',
+      '物流查询缓存暂不可用',
       '物流查询缓存写入失败',
     ]);
   });
@@ -183,17 +192,17 @@ describe('logisticsPort.track', () => {
     expect(urls[0]?.searchParams.has('type')).toBe(false);
   });
 
-  it('logs the vendor’s reason when it answers a 200 with no result', async () => {
+  it('logs the vendor’s status without free text when it answers a 200 with no result', async () => {
     capture({ status: '204', msg: '快递公司识别失败' });
     const context = ctx();
     const result = await logisticsPort.track(context, {
       companyCode: 'yuantong',
       trackingNo: 'YT1',
     });
-    expect(result).toEqual({ state: 'unknown', traces: [] });
+    expect(result).toEqual({ state: 'unknown', traces: [], queriedAt: '2026-09-24T10:00:00.000Z' });
     expect(warnings).toEqual([
       {
-        fields: { status: '204', msg: '快递公司识别失败', companyCode: 'yuantong', type: 'YTO' },
+        fields: { status: '204' },
         message: '物流查询没有结果',
       },
     ]);

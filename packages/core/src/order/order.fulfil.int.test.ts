@@ -650,6 +650,31 @@ describe('tracking', () => {
     expect(tracking.traces).toEqual([{ at: NOW, context: '已揽收' }]);
   });
 
+  it.each(['disabled', 'temporary', undefined] as const)(
+    'maps provider state %s to the actual storefront and admin responses',
+    async (reason) => {
+      const { shipmentId, adminId, userId } = await express();
+      const queriedAt = '2026-04-01T00:00:00.000Z';
+      registerLogisticsPort({
+        track: async () => ({
+          state: 'unknown',
+          traces: [],
+          queriedAt,
+          ...(reason ? { unavailable: reason } : {}),
+        }),
+      });
+      const [own, admin] = await Promise.all([
+        order.myShipmentTracking(as(userId), { id: shipmentId }),
+        order.adminTrackShipment(asAdmin(adminId), { id: shipmentId }),
+      ]);
+      for (const reply of [own, admin]) {
+        expect(reply.available).toBe(!reason);
+        expect(reply.unavailable).toBe(reason);
+        expect(reply.queriedAt).toBe(queriedAt);
+        expect(reply.traces).toEqual([]);
+      }
+    },
+  );
   it('does not let a courier API outage take the order page down', async () => {
     const { shipmentId, adminId } = await express();
     registerLogisticsPort({

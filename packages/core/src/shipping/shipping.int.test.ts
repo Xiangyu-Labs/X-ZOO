@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { ShippingTemplateForm } from '@shop/contracts/shipping/schemas';
@@ -761,7 +762,7 @@ describe('LogisticsPort.track', () => {
 
   it('answers unknown while no provider is configured — never an exception', async () => {
     const result = await logisticsPort.track(harness.ctx, { companyCode: 'SF', trackingNo: 'SF1' });
-    expect(result).toEqual({ state: 'unknown', traces: [] });
+    expect(result).toEqual({ state: 'unknown', traces: [], unavailable: 'disabled' });
   });
 
   it('offers 阿里云云市场 as the only provider', async () => {
@@ -778,6 +779,66 @@ describe('LogisticsPort.track', () => {
     expect(logisticsConfig.schema.shape.provider.safeParse('kuaidi100').success).toBe(false);
     expect(logisticsConfig.schema.shape.provider.safeParse('aliyun-market').success).toBe(true);
     expect(Object.keys(logisticsConfig.schema.shape)).not.toContain('customer');
+  });
+
+  it('shares parallel lookups, expires temporary failures early and rotates cache with the configuration', async () => {
+    const input = { companyCode: 'shunfeng', trackingNo: 'DEMO', phone: '1234' };
+    const config = { provider: 'aliyun-market' as const, appCode: 'fixture', cacheMinutes: 30 };
+    await harness.ctx.config.set(logisticsConfig, config);
+    let calls = 0;
+    setTrackingFetch(async () => {
+      calls++;
+      return new Response('{}');
+    });
+    const batch = await Promise.all(
+      Array.from({ length: 6 }, () => logisticsPort.track(harness.ctx, input)),
+    );
+    expect(calls).toBe(1);
+    expect(batch.every((result) => result.unavailable === 'temporary')).toBe(true);
+    const retry = await harness.ctx.redis.keys('shipping:tracking:v2:*:retry');
+    expect(retry).toHaveLength(1);
+    expect(await harness.ctx.redis.ttl(retry[0]!)).toBeLessThanOrEqual(10);
+    expect(retry[0]).not.toContain('fixture');
+    expect(retry[0]).not.toContain('DEMO');
+    await harness.ctx.config.set(logisticsConfig, { ...config, appCode: 'corrected' });
+    const seen: { url: string; init: RequestInit }[] = [];
+    setTrackingFetch(fakeFetch(seen));
+    const result = await Promise.all(
+      Array.from({ length: 5 }, () => logisticsPort.track(harness.ctx, input)),
+    );
+    expect(result.every((item) => item.state === 'delivered' && item.queriedAt !== undefined)).toBe(
+      true,
+    );
+    expect(seen).toHaveLength(1);
+    await logisticsPort.track(harness.ctx, { ...input, phone: '5678' });
+    expect(seen).toHaveLength(2);
+  });
+  it('keeps a valid empty feed separate from malformed replies even with cache unavailable', async () => {
+    await harness.ctx.config.set(logisticsConfig, {
+      provider: 'aliyun-market',
+      appCode: 'fixture',
+      cacheMinutes: 30,
+    });
+    const unavailable = async () => {
+      throw new Error('offline');
+    };
+    const ctx = {
+      ...harness.ctx,
+      redis: { mget: unavailable, set: unavailable } as unknown as typeof harness.ctx.redis,
+    };
+    let calls = 0;
+    setTrackingFetch(async () => {
+      calls++;
+      await delay(100);
+      return new Response(JSON.stringify({ status: 205 }));
+    });
+    const result = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        logisticsPort.track(ctx, { companyCode: 'SF', trackingNo: 'DEMO' }),
+      ),
+    );
+    expect(result.every((item) => !item.unavailable && item.traces.length === 0)).toBe(true);
+    expect(calls).toBe(1);
   });
 
   it('calls the market API once and serves the second look-up from Redis', async () => {
@@ -825,6 +886,6 @@ describe('LogisticsPort.track', () => {
       companyCode: 'SF',
       trackingNo: 'SF-403',
     });
-    expect(result).toEqual({ state: 'unknown', traces: [] });
+    expect(result).toMatchObject({ state: 'unknown', traces: [], unavailable: 'temporary' });
   });
 });

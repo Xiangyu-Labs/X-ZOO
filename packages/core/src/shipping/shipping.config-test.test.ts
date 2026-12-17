@@ -31,6 +31,29 @@ afterEach(() => resetTrackingFetch());
 describe('logistics 「测试查询」', () => {
   const on = () => logisticsConfig.schema.parse({ provider: 'aliyun-market', appCode: 'code' });
 
+  it.each([
+    {},
+    { status: 999, msg: 'not confirmed' },
+    { status: 0 },
+    { status: 0, result: { list: 'changed' } },
+    { status: 0, result: { list: [], deliverystatus: 'other' } },
+  ])('does not infer valid credentials from ambiguous replies: %j', async (payload) => {
+    setTrackingFetch(async () => json(payload));
+    const result = await getConfigTest('logistics')!.run(ctxWith(), on(), {
+      trackingNo: 'YT0000000000',
+    });
+    expect(result.ok).toBe(false);
+    expect(result.steps.at(-1)?.detail).toContain('无法确认');
+  });
+  it('recognises a well-formed empty carrier feed', async () => {
+    setTrackingFetch(async () => json({ status: 0, result: { list: [] } }));
+    const result = await getConfigTest('logistics')!.run(ctxWith(), on(), {
+      trackingNo: 'YT0000000000',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.steps.at(-1)?.detail).toContain('没有查到轨迹');
+  });
+
   it('says the key is refused on a 401', async () => {
     setTrackingFetch(async () => new Response('', { status: 401 }));
     const result = await getConfigTest('logistics')!.run(ctxWith(), on(), {

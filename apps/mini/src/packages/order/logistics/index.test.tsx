@@ -8,6 +8,23 @@ import { taroFake } from '@/test/taro-fake/taro';
 import LogisticsPage from './index';
 
 describe('物流信息', () => {
+  it.each([
+    ['temporary', '物流查询暂不可用'],
+    ['disabled', '未接入物流查询'],
+  ] as const)(
+    'distinguishes the provider state %s from waiting for a first scan',
+    async (unavailable, label) => {
+      serveApi({
+        'GET /api/v1/orders/9001/shipments': () => ({ body: { items: [shipment('4001')] } }),
+        'GET /api/v1/shipments/4001/tracking': () => ({
+          body: tracking('4001', { available: false, traces: [], state: 'unknown', unavailable }),
+        }),
+      });
+      await renderPage(<LogisticsPage />);
+      expect(await screen.findByText(new RegExp(label))).toBeTruthy();
+    },
+  );
+
   beforeEach(() => {
     useSession.setState({ session: { status: 'signed-in', token: 't' } });
     taroFake.routerParams = { orderId: '9001' };

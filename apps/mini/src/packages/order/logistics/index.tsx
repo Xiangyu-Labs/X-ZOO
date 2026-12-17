@@ -206,7 +206,12 @@ function ExpressTrail({ parcel }: { parcel: Shipment }) {
         ) : (
           <Text className="logistics__empty">
             {parcel.dispatchedAt ? `${formatDateTime(parcel.dispatchedAt)} 已发货。` : ''}
-            暂无物流轨迹，可复制运单号到快递公司查询
+            {data?.unavailable === 'temporary'
+              ? '物流查询暂不可用'
+              : data?.unavailable === 'disabled'
+                ? '未接入物流查询'
+                : '暂无物流轨迹'}
+            ，可复制运单号到快递公司查询
           </Text>
         )}
       </Card>

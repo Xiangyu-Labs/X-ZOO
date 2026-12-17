@@ -804,7 +804,13 @@ export async function trackShipment(
   };
 
   if (!port || !company || row.trackingNo === null) {
-    return { ...base, available: false, state: 'unknown' as const, traces: [] };
+    return {
+      ...base,
+      available: false,
+      unavailable: 'disabled',
+      state: 'unknown' as const,
+      traces: [],
+    };
   }
 
   try {
@@ -814,8 +820,19 @@ export async function trackShipment(
       // 顺丰 answers nothing without the receiver's phone tail.
       ...(owner ? { phone: owner.receiverPhone } : {}),
     });
+    const queriedAt = result.queriedAt ?? base.queriedAt;
+    if (result.unavailable)
+      return {
+        ...base,
+        queriedAt,
+        unavailable: result.unavailable,
+        available: false,
+        state: 'unknown',
+        traces: [],
+      };
     return {
       ...base,
+      queriedAt,
       available: true,
       state: result.state,
       traces: result.traces.map((trace) => ({
@@ -823,11 +840,17 @@ export async function trackShipment(
         context: trace.context,
       })),
     };
-  } catch (error) {
+  } catch {
     // A courier API being down is not an error the operator can act on, and it
     // must not take the order detail page down with it.
-    ctx.logger.warn({ err: error, shipmentId }, 'logistics lookup failed');
-    return { ...base, available: false, state: 'unknown' as const, traces: [] };
+    ctx.logger.warn({ shipmentId }, 'logistics lookup failed');
+    return {
+      ...base,
+      available: false,
+      unavailable: 'temporary',
+      state: 'unknown' as const,
+      traces: [],
+    };
   }
 }
 

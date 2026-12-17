@@ -21,6 +21,9 @@ export interface TrackingTrace {
 }
 
 export interface TrackingResult {
+  /** Unset on legacy adapters that returned success. A provider failure is not a valid empty feed. */
+  unavailable?: 'disabled' | 'temporary';
+  queriedAt?: string;
   state: 'unknown' | 'in_transit' | 'delivering' | 'delivered' | 'exception';
   traces: TrackingTrace[];
 }

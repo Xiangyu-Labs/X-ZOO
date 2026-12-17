@@ -225,6 +225,8 @@ export const shipmentTracking = z.object({
   trackingNo: z.string().nullable(),
   /** `available: false` means no provider answered; `traces` is then empty. */
   available: z.boolean(),
+  /** Additive: old clients still suppress traces via available. */
+  unavailable: z.enum(['disabled', 'temporary']).optional(),
   state: z.enum(['unknown', 'in_transit', 'delivering', 'delivered', 'exception']),
   traces: z.array(shipmentTrace),
   queriedAt: instant,

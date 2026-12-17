@@ -536,6 +536,20 @@ function TrackingLink({ shipmentId }: { shipmentId: string }) {
     return <LoadFailure error={tracking.error} onRetry={() => tracking.refetch()} />;
   }
   if (!tracking.data?.available) {
+    if (tracking.data?.unavailable === 'temporary')
+      return (
+        <Space direction="vertical" size={2}>
+          <Typography.Text type="secondary">物流查询暂不可用，请稍后刷新</Typography.Text>
+          <Button
+            type="link"
+            size="small"
+            loading={tracking.isFetching}
+            onClick={() => tracking.refetch()}
+          >
+            刷新物流
+          </Button>
+        </Space>
+      );
     return <Typography.Text type="secondary">未接入物流查询</Typography.Text>;
   }
   if (tracking.data.traces.length === 0) {

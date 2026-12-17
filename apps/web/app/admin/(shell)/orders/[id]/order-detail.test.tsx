@@ -38,7 +38,7 @@ const staff = {
 
 function stubApi(
   order: AdminOrderDetail | 'missing' = adminOrderDetailExample,
-  { timelineFails = false, trackingFails = false } = {},
+  { timelineFails = false, trackingFails = false, temporary = false } = {},
 ): StubCall[] {
   return stubRoutes([
     on(orderAdminDetail, () =>
@@ -56,7 +56,13 @@ function stubApi(
     on(orderAdminShipmentTracking, () =>
       trackingFails
         ? respondWithError(404, { code: 'ORDER_SHIPMENT_NOT_FOUND', message: '发货单不存在' })
-        : { ...shipmentTrackingExample, available: false, state: 'unknown' as const, traces: [] },
+        : {
+            ...shipmentTrackingExample,
+            available: false,
+            state: 'unknown' as const,
+            traces: [],
+            ...(temporary ? { unavailable: 'temporary' as const } : {}),
+          },
     ),
     on(orderAdminUpdateShipment, shipmentExample),
     on(orderAdminUpdateAddress, order === 'missing' ? adminOrderDetailExample : order),
@@ -121,6 +127,21 @@ describe('订单详情', () => {
     expect(await screen.findByText('发货单不存在')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: zhName('重试') })).toBeInTheDocument();
     expect(screen.queryByText('未接入物流查询')).toBeNull();
+  });
+
+  it('distinguishes a temporarily unavailable courier feed from missing configuration', async () => {
+    const calls = stubApi(
+      { ...adminOrderDetailExample, status: 'shipped', shipments: [shipmentExample] },
+      { temporary: true },
+    );
+    renderAdmin(<OrderDetailPage id="9001" />, { identity: staff });
+    await userEvent.click(await screen.findByRole('button', { name: '查物流' }));
+    expect(await screen.findByText('物流查询暂不可用，请稍后刷新')).toBeInTheDocument();
+    expect(screen.queryByText('未接入物流查询')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '刷新物流' }));
+    await waitFor(() =>
+      expect(calls.filter((r) => r.routeId === orderAdminShipmentTracking.id)).toHaveLength(2),
+    );
   });
 
   it('names the tab after the order and links what the viewer may open', async () => {
