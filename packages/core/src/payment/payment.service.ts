@@ -13,7 +13,7 @@ import { generateOrderNo, generateOutTradeNo, toId } from '../kernel/ids';
 import { Money } from '../kernel/money';
 import { notify } from '../notification';
 import { requireOrderRef } from '../order';
-import { onOrderPaid } from '../order/ports';
+import { onOrderPaid, paymentWindow } from '../order/ports';
 import {
   createWechatPayClient,
   findOpenid,
@@ -170,6 +170,9 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
       if (order.payExpiresAt !== null && order.payExpiresAt.getTime() <= now.getTime()) {
         throw new DomainError('PAYMENT_ORDER_EXPIRED');
       }
+      const window = await paymentWindow(tx, order, ctx.clock.now());
+      if (!window.allowed) throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
+      order.payExpiresAt = window.expiresAt;
       if (Money.parse(order.payableAmount).isZero()) {
         // Checkout settles these itself; one placed before it did lands here.
         // There is no attempt to hand back, so it answers like any paid order.
@@ -328,6 +331,8 @@ async function finishSubmission(
       throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
     if (order.payExpiresAt !== null && order.payExpiresAt <= ctx.clock.now())
       throw new DomainError('PAYMENT_ORDER_EXPIRED');
+    if (!(await paymentWindow(tx, order, ctx.clock.now())).allowed)
+      throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
     const result = await repo.markAttemptSubmitted(tx, attempt.id, {
       prepayId,
       lastResult: prepayId ? 'jsapi created' : 'h5 created',

@@ -57,7 +57,8 @@ export function orderActions(order: OrderShape): OrderAction[] {
     (order.refundStatus === 'none' || order.refundStatus === 'partially_refunded');
   switch (order.status) {
     case 'pending_payment':
-      keys.push('cancel', 'pay');
+      keys.push('cancel');
+      if (order.kind !== 'groupbuy' || order.groupbuyTeam?.status === 'forming') keys.push('pay');
       break;
     case 'paid':
       if (refundable) keys.push('aftersale');

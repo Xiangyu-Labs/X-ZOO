@@ -309,6 +309,19 @@ describe('an all-digit setting survives the round trip through `config_values`',
 // PAY-004 / CLIENT-001 — the ordinary successful payment
 // ---------------------------------------------------------------------------
 
+it('does not issue a payment attempt for a team order without a live seat', async () => {
+  const order = await makePendingOrder();
+  await harness.ctx.db.update(orders).set({ kind: 'groupbuy' }).where(eq(orders.id, order.orderId));
+  await expect(
+    service.startPayment(racer(order.userId), {
+      orderId: order.orderId,
+      channel: 'wechat_mini',
+      openid: 'oFakeOpenid',
+    }),
+  ).rejects.toMatchObject({ code: 'PAYMENT_ORDER_NOT_PAYABLE' });
+  expect(await attemptRows(order.orderId)).toEqual([]);
+});
+
 describe('PAY-004 — a valid notification settles the order exactly once', () => {
   it('pays the order, books the flow and records the hand-off effect', async () => {
     const paid = await paidAtGateway();

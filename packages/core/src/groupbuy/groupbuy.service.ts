@@ -1,3 +1,4 @@
+import { queueUnpaidClosures } from './groupbuy.order';
 import {
   guardProductPromotionWrite,
   associateProductPromotion,
@@ -374,6 +375,7 @@ export async function adminGroupComplete(
     }
     const filled = await repo.virtuallyFillAndSucceed(tx, { groupId: id, now: ctx.clock.now() });
     if (!filled.won) throw new DomainError('GROUPBUY_GROUP_NOT_COMPLETABLE');
+    await queueUnpaidClosures(tx, ctx, id);
     // The same effect the expiry path records for the same update, so 拼团成功
     // reaches a team an operator completed. `manual` lets the notification word
     // it differently; nothing reads it yet.
@@ -657,6 +659,7 @@ export async function withdraw(ctx: Ctx, input: { id: string }): Promise<Groupbu
     assertWithdrawable(group, userId, now);
     const cancelled = await repo.cancelEmptyGroup(tx, { groupId: id, now });
     if (!cancelled.won) throw new DomainError('GROUPBUY_GROUP_NOT_WITHDRAWABLE');
+    await queueUnpaidClosures(tx, ctx, id);
   });
 
   const unpaid = (await repo.listMembers(ctx.db, id)).filter(

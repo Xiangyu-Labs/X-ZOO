@@ -1,3 +1,4 @@
+import { paymentWindow } from '../order/ports';
 import { PER_ORDER_UNLIMITED } from '@shop/contracts/catalog/per-order';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -1238,6 +1239,40 @@ describe('the system refund for a failed team', () => {
 
   const refundsFor = (orderId: number) =>
     harness.ctx.db.select().from(refunds).where(eq(refunds.orderId, orderId));
+
+  it('closes the payment window and queues each pending order on team expiry', async () => {
+    registerCatalogDomain();
+    const fixture = await makeActivity({ ttlSeconds: 3600 });
+    const lead = await placeOrder({ userId: await makeUser(), fixture });
+    const payWindow = () =>
+      paymentWindow(
+        harness.ctx.db,
+        { id: lead.orderId, kind: 'groupbuy', payExpiresAt: null },
+        harness.ctx.clock.now(),
+      );
+    expect((await payWindow()).allowed).toBe(true);
+    harness.clock.set('2026-06-01T02:00:00.000Z');
+    expect((await payWindow()).allowed).toBe(false);
+    await settleExpiredGroups(harness.ctx);
+    const jobs = await harness.ctx.db
+      .select()
+      .from(effects)
+      .where(eq(effects.eventType, 'groupbuy.close-unpaid'));
+    expect(jobs).toHaveLength(1);
+    const row = jobs[0]!;
+    const handler = getEffectHandler('order', row.eventType)!;
+    for (let i = 0; i < 2; i++)
+      await handler(harness.ctx, {
+        id: row.id,
+        scope: 'order',
+        scopeId: row.scopeId,
+        eventType: row.eventType,
+        payload: row.payload,
+        attempts: 1,
+      });
+    const [order] = await harness.ctx.db.select().from(orders).where(eq(orders.id, lead.orderId));
+    expect(order?.status).toBe('cancelled');
+  });
 
   it('gives every paid member exactly one refund, however many sweeps run', async () => {
     const fixture = await makeActivity({ ttlSeconds: 3_600 });

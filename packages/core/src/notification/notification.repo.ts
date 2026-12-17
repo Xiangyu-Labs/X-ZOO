@@ -46,6 +46,7 @@ export type { NotificationChannels };
 export async function reminderState(db: DbOrTx, id: number, userId: number) {
   const [row] = await db
     .select({
+      kind: orders.kind,
       orderNo: orders.orderNo,
       amount: orders.payableAmount,
       expiresAt: orders.payExpiresAt,

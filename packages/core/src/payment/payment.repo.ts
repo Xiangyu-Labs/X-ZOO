@@ -894,6 +894,7 @@ export async function summariseCapitalFlows(
 // ---------------------------------------------------------------------------
 
 export interface OrderPaymentRow {
+  kind: string;
   id: number;
   orderNo: string;
   userId: number;
@@ -908,6 +909,7 @@ export interface OrderPaymentRow {
 }
 
 const orderColumns = {
+  kind: orders.kind,
   id: orders.id,
   orderNo: orders.orderNo,
   userId: orders.userId,

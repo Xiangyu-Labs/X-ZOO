@@ -1,3 +1,4 @@
+import { paymentWindow } from './ports';
 import type { Ctx } from '../kernel/context';
 import { formatShopTime, notify } from '../notification';
 import * as repo from './order.repo';
@@ -28,6 +29,8 @@ export async function remindUnpaid(
     ) {
       return { sent: false };
     }
+    const window = await paymentWindow(tx, order, now);
+    if (!window.allowed || !window.expiresAt) return { sent: false };
     await notify(tx, ctx, {
       event: 'order_unpaid_reminder',
       subject: { scope: 'order', id: order.id },
@@ -36,7 +39,7 @@ export async function remindUnpaid(
         orderId: order.id,
         orderNo: order.orderNo,
         amount: order.payableAmount,
-        expiresAt: formatShopTime(order.payExpiresAt, 'minute'),
+        expiresAt: formatShopTime(window.expiresAt, 'minute'),
       },
     });
     return { sent: true };

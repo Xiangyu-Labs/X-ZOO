@@ -270,6 +270,15 @@ export const groupbuyKindHandler: OrderKindHandler = {
     return { groupbuyTeamId: member?.groupId ?? null };
   },
 
+  async paymentDeadline(db, orderId, now) {
+    const [row] = await repo.listTeamsByOrders(db, [orderId]);
+    if (!row || row.memberStatus !== 'joined') return null;
+    const team = row.group;
+    return team.status === 'forming' && team.seatsTaken < team.seatsTotal && team.expiresAt > now
+      ? team.expiresAt
+      : null;
+  },
+
   /**
    * RISK-D-011: nothing ships — by hand or by auto-delivery — until the team succeeded. A
    * team that fails refunds every member, and goods already on the road would be lost.
@@ -458,6 +467,7 @@ async function handlePaid(
   // there first this is a no-op rather than a CHECK violation.
   const completed = await repo.succeedGroup(tx, { groupId: member.groupId, now });
   if (completed.won) {
+    await queueUnpaidClosures(tx, ctx, member.groupId);
     await recordEffect(tx, ctx, {
       scope: 'groupbuy',
       scopeId: String(member.groupId),
@@ -626,6 +636,7 @@ async function settleDeparture(
     seatsHeld === 0
       ? await repo.cancelEmptyGroup(tx, { groupId: args.member.groupId, now: args.now })
       : await repo.failGroup(tx, { groupId: args.member.groupId, now: args.now });
+  if (closed.won) await queueUnpaidClosures(tx, ctx, args.member.groupId);
   if (closed.won && seatsHeld > 0) {
     await recordEffect(tx, ctx, {
       scope: 'groupbuy',
@@ -729,4 +740,18 @@ export function registerGroupbuyOrderSeams(): void {
   onOrderRefunded.register('groupbuy:refund-seat', (tx, ctx, event) =>
     handleRefunded(tx, ctx, event),
   );
+}
+
+/** Freeze the candidate order ids under the same lock as the terminal team
+ * change. Gateway close and resource release happen per order after commit. */
+export async function queueUnpaidClosures(tx: Tx, ctx: Ctx, groupId: number) {
+  for (const seat of await repo.listMembers(tx, groupId)) {
+    if (seat.status !== 'joined' || seat.orderStatus !== 'pending_payment') continue;
+    await recordEffect(tx, ctx, {
+      scope: 'order',
+      scopeId: String(seat.orderId),
+      eventType: 'groupbuy.close-unpaid',
+      payload: { groupId: String(groupId), orderId: String(seat.orderId) },
+    });
+  }
 }

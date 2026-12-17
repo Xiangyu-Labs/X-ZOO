@@ -50,6 +50,26 @@ const toResult = {
 };
 
 describe('收银台', () => {
+  it('stops a payment after a different member has filled the team', async () => {
+    const seen = await renderCashier(false, {
+      'GET /api/v1/orders/9': () => ({
+        body: orderFixture({
+          kind: 'groupbuy',
+          groupbuyTeam: {
+            id: '2',
+            role: 'member',
+            status: 'succeeded',
+            seatsTotal: 2,
+            seatsTaken: 2,
+            expiresAt: '2099-01-01T00:00:00Z',
+          },
+        }),
+      }),
+    });
+    expect(await screen.findByText('拼团已结束')).toBeTruthy();
+    expect(seen.some((r) => r.key === 'POST /api/v1/orders/9/payments')).toBe(false);
+  });
+
   beforeEach(() => {
     taroFake.routerParams = { orderId: '9' };
     useSession.setState({ session: { status: 'signed-in', token: 't' } });

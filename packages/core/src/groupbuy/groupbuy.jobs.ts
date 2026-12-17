@@ -2,7 +2,7 @@ import type { Tx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
 import { recordEffect } from '../effects/index';
 import { groupbuyConfig } from './groupbuy.config';
-import { requestAutoRefund } from './groupbuy.order';
+import { requestAutoRefund, queueUnpaidClosures } from './groupbuy.order';
 import * as repo from './groupbuy.repo';
 
 /**
@@ -57,6 +57,7 @@ export async function settleGroup(ctx: Ctx, groupId: number): Promise<SettleResu
     // Nobody ever paid: there is nothing to refund.
     if (group.seatsTaken === 0) {
       const cancelled = await repo.cancelEmptyGroup(tx, { groupId, now });
+      if (cancelled.won) await queueUnpaidClosures(tx, ctx, groupId);
       return {
         groupId,
         outcome: cancelled.won ? ('cancelled' as const) : ('unchanged' as const),
@@ -70,6 +71,7 @@ export async function settleGroup(ctx: Ctx, groupId: number): Promise<SettleResu
     // The members stay `joined` and their stock stays committed: the ledgers
     // move back when the refund actually lands, through `onOrderRefunded`.
     // Marking them refunded here would claim money had moved when it had not.
+    await queueUnpaidClosures(tx, ctx, groupId);
     const refunds = await requestRefundsFor(tx, ctx, groupId);
     await recordEffect(tx, ctx, {
       scope: 'groupbuy',

@@ -423,6 +423,9 @@ export interface PricingContributor {
  * transition.
  */
 export interface OrderKindHandler {
+  /** A team can stop accepting payments before the order itself expires. */
+  paymentDeadline?(db: DbOrTx, orderId: number, now: Date): Promise<Date | null>;
+
   kind: string;
   /** Vetoes or annotates creation; throws a `DomainError` to refuse. */
   beforeCreate(ctx: Ctx, tx: Tx, draft: PricingDraft): Promise<Record<string, unknown>>;
@@ -630,6 +633,22 @@ export function registerOrderKindHandler(handler: OrderKindHandler): void {
 
 export function getOrderKindHandler(kind: string): OrderKindHandler | undefined {
   return kindHandlers.get(kind);
+}
+
+/** A missing group-buy handler must not silently make an inactive seat payable. */
+export async function paymentWindow(
+  db: DbOrTx,
+  order: { id: number; kind: string; payExpiresAt: Date | null },
+  now: Date,
+) {
+  const deadline = getOrderKindHandler(order.kind)?.paymentDeadline;
+  if (!deadline) return { allowed: order.kind !== 'groupbuy', expiresAt: order.payExpiresAt };
+  const end = await deadline(db, order.id, now);
+  if (!end || end <= now) return { allowed: false, expiresAt: null };
+  return {
+    allowed: true,
+    expiresAt: order.payExpiresAt && order.payExpiresAt < end ? order.payExpiresAt : end,
+  };
 }
 
 /** One batched `orderStates` read per kind on the page. */

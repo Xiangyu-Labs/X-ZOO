@@ -1,3 +1,4 @@
+import { cancelOrder } from '../order';
 import type { Tx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
 import { SummarizedError } from '../kernel/error-summary';
@@ -85,6 +86,18 @@ interface RefundPayload {
   orderId: string;
   groupId: string;
   reason: string;
+}
+
+async function closeUnpaid(ctx: Ctx, effect: Effect) {
+  const payload = effect.payload as { orderId: string; groupId: string };
+  const groupId = Number(payload.groupId);
+  const orderId = Number(payload.orderId);
+  const group = await repo.findGroup(ctx.db, groupId);
+  if (!group || group.status === 'forming') return;
+  const member = (await repo.listMembers(ctx.db, groupId)).find((row) => row.orderId === orderId);
+  if (!member || member.status !== 'joined' || member.orderStatus !== 'pending_payment') return;
+  // cancelOrder reconciles any payment already in flight before returning stock.
+  await cancelOrder(ctx, { orderId, reason: 'timeout', message: '拼团已结束，未付款订单自动关闭' });
 }
 
 /**
@@ -304,6 +317,7 @@ async function handleExpiryEffect(ctx: Ctx, effect: Effect): Promise<void> {
 export function registerGroupbuyEffects(): void {
   registerEffectHandler('order', 'groupbuy.join', handleJoinEffect);
   registerEffectHandler('groupbuy', 'groupbuy.settle', handleSettleEffect);
+  registerEffectHandler('order', 'groupbuy.close-unpaid', closeUnpaid);
   registerEffectHandler('order', 'groupbuy.refund', handleRefundEffect);
   registerEffectHandler('groupbuy', 'groupbuy.expire', handleExpiryEffect);
 }

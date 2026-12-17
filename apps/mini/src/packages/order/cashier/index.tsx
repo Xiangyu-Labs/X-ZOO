@@ -1,3 +1,4 @@
+import { serverNow } from '@/lib/server-clock';
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Text, View } from '@tarojs/components';
@@ -75,10 +76,29 @@ function Cashier({ orderId }: { orderId: string }) {
   if (order.isError) return <ErrorBlock error={order.error} onRetry={() => order.refetch()} />;
 
   const detail = order.data;
-  if (detail.status !== 'pending_payment' || expired) {
+  const team = detail.groupbuyTeam;
+  const teamClosed =
+    detail.kind === 'groupbuy' &&
+    (!team ||
+      team.status !== 'forming' ||
+      team.seatsTaken >= team.seatsTotal ||
+      Date.parse(team.expiresAt) <= serverNow());
+  const expiredByClock = !!detail.payExpiresAt && Date.parse(detail.payExpiresAt) <= serverNow();
+  if (detail.status === 'pending_payment' && (teamClosed || expired || expiredByClock))
+    return (
+      <Result
+        id="cashier-closed"
+        status="fail"
+        title={teamClosed ? '拼团已结束' : '订单已关闭'}
+        description="请查看订单，确认最新状态"
+        actions={<Button onClick={toOrder}>查看订单</Button>}
+      />
+    );
+
+  if (detail.status !== 'pending_payment') {
     // The countdown ran out, but the server's answer wins: an order paid in its last second is
     // paid, not closed.
-    const cancelled = detail.status === 'pending_payment' ? expired : detail.status === 'cancelled';
+    const cancelled = detail.status === 'cancelled';
     return (
       <Result
         id="cashier-closed"

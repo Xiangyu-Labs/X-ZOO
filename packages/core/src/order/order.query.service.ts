@@ -297,7 +297,14 @@ function toListItem(
     payableAmount: row.payableAmount,
     paidAmount: row.paidAmount,
     // The countdown only exists while the order can still be paid.
-    payExpiresAt: row.status === 'pending_payment' ? iso(row.payExpiresAt) : null,
+    payExpiresAt:
+      row.status === 'pending_payment'
+        ? iso(
+            team && (!row.payExpiresAt || team.expiresAt < row.payExpiresAt)
+              ? team.expiresAt
+              : row.payExpiresAt,
+          )
+        : null,
     createdAt: row.createdAt.toISOString(),
     items,
     refundedAmount: row.refundedAmount,

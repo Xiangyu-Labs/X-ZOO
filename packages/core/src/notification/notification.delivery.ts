@@ -1,3 +1,4 @@
+import { paymentWindow } from '../order/ports';
 import type { FulfilmentNoticeShipment } from '../order';
 import type { Ctx } from '../kernel/context';
 import { formatShopTime, toTemplateData } from './notification.render';
@@ -63,11 +64,17 @@ export async function currentData(ctx: Ctx, payload: FanOutPayload | null) {
       order.expiresAt <= ctx.clock.now()
     )
       return null;
+    const window = await paymentWindow(
+      ctx.db,
+      { kind: order.kind, id, payExpiresAt: order.expiresAt },
+      ctx.clock.now(),
+    );
+    if (!window.allowed || !window.expiresAt) return null;
     return {
       orderId: String(id),
       orderNo: order.orderNo,
       amount: order.amount,
-      expiresAt: formatShopTime(order.expiresAt, 'minute'),
+      expiresAt: formatShopTime(window.expiresAt, 'minute'),
     };
   }
   if (payload.subject.scope !== 'shipment') return null;
