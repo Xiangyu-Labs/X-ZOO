@@ -63,6 +63,7 @@ export function ShipPanel({
   autoOpenShip?: boolean | undefined;
 }) {
   const shipModal = useFormModal<AdminOrderDetail>();
+  const operationKey = useRef<string | null>(null);
   const editModal = useFormModal<Shipment>();
   const companies = useRouteQuery(
     expressCompanyPicker,
@@ -85,7 +86,11 @@ export function ShipPanel({
               (item.refundedShippedQuantity ?? 0),
           ),
         }))
-        .filter((entry) => entry.remaining > 0),
+        .filter(
+          (entry) =>
+            entry.remaining > 0 &&
+            (entry.item.productKind === 'physical' || entry.item.productKind === 'virtual_manual'),
+        ),
     [order],
   );
 
@@ -104,6 +109,8 @@ export function ShipPanel({
   useEffect(() => {
     if (!autoOpenShip || order === null || !shippable || autoOpened.current) return;
     autoOpened.current = true;
+    operationKey.current = crypto.randomUUID();
+
     showShipModal(order);
   }, [autoOpenShip, order, shippable, showShipModal]);
 
@@ -118,16 +125,25 @@ export function ShipPanel({
 
   // Every quantity set to 0 would send an empty `lines`, which the server reads
   // as 「剩余全部发出」 — the opposite of what the operator typed.
-  const nothingSelected =
-    outstanding.length > 0 &&
-    outstanding.every((entry) => (lines[entry.item.id] ?? entry.remaining) === 0);
+  const hasPhysical = outstanding.some((entry) => entry.item.productKind === 'physical');
+  const quantityFor = (entry: (typeof outstanding)[number]) =>
+    lines[entry.item.id] ??
+    (hasPhysical && entry.item.productKind === 'virtual_manual' ? 0 : entry.remaining);
+  const selected = outstanding.filter((entry) => quantityFor(entry) > 0);
+  const virtualSelected = selected.some((entry) => entry.item.productKind === 'virtual_manual');
+  const physicalSelected = selected.some((entry) => entry.item.productKind === 'physical');
   const shipSchema = useMemo(
     () =>
-      shipBody.refine(() => !nothingSelected, {
-        message: '至少发出一件商品',
-        path: ['lines'],
-      }),
-    [nothingSelected],
+      shipBody
+        .refine(() => virtualSelected || physicalSelected, {
+          message: '至少发出一件商品',
+          path: ['lines'],
+        })
+        .refine(
+          (body) => (body.deliveryMode === 'virtual' ? !physicalSelected : !virtualSelected),
+          { message: '请将实物和虚拟商品分开发货，并选择对应的发货方式', path: ['lines'] },
+        ),
+    [virtualSelected, physicalSelected],
   );
 
   return (
@@ -142,6 +158,7 @@ export function ShipPanel({
               type="primary"
               onClick={() => {
                 setLines({});
+                operationKey.current = crypto.randomUUID();
                 shipModal.show(order);
               }}
             >
@@ -267,7 +284,8 @@ export function ShipPanel({
                           修改物流
                         </Button>
                       )}
-                      {order?.status === 'paid' ? (
+                      {order?.status === 'paid' &&
+                      (row.cancellable ?? row.deliveryMode !== 'virtual') ? (
                         <ConfirmButton
                           route={orderAdminCancelShipment}
                           input={{ params: { id: row.id }, body: {} }}
@@ -293,7 +311,7 @@ export function ShipPanel({
         title="发货"
         schema={shipSchema}
         columns={2}
-        initialValues={{ deliveryMode: 'express', lines: [] }}
+        initialValues={{ deliveryMode: hasPhysical ? 'express' : 'virtual', lines: [] }}
         fields={[
           {
             kind: 'radio',
@@ -349,7 +367,7 @@ export function ShipPanel({
             name: 'lines',
             label: '发货商品',
             span: 24,
-            help: '留空表示把剩余的全部发出；填了数量就是部分发货。',
+            help: '实物和虚拟商品请分开发货，自动发放的卡密和券无需勾选。',
             render: () => (
               <Table
                 rowKey={(entry) => entry.item.id}
@@ -381,7 +399,7 @@ export function ShipPanel({
                       <InputNumber
                         min={0}
                         max={entry.remaining}
-                        value={lines[entry.item.id] ?? entry.remaining}
+                        value={quantityFor(entry)}
                         onChange={(value) =>
                           setLines((current) => ({
                             ...current,
@@ -401,10 +419,11 @@ export function ShipPanel({
           params: { id },
           body: {
             ...values,
+            operationKey: operationKey.current ?? undefined,
             lines: outstanding
               .map((entry) => ({
                 orderItemId: entry.item.id,
-                quantity: lines[entry.item.id] ?? entry.remaining,
+                quantity: quantityFor(entry),
               }))
               // A line set to zero is simply not in this dispatch. Sending
               // every line at its full remaining quantity would be the same as

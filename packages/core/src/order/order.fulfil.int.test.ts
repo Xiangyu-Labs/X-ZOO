@@ -813,6 +813,12 @@ describe('receipt', () => {
   it('auto-receives silently, and a second pass is a no-op rather than an error', async () => {
     const placed = await shipped();
     expect(await order.autoReceive(harness.ctx, { orderId: placed.orderId })).toEqual({
+      received: false,
+    });
+    const due = (await orderRow(placed.orderId)).autoReceiveAt!;
+    harness.clock.set(due.toISOString());
+
+    expect(await order.autoReceive(harness.ctx, { orderId: placed.orderId })).toEqual({
       received: true,
     });
     expect(await order.autoReceive(harness.ctx, { orderId: placed.orderId })).toEqual({
@@ -1134,6 +1140,10 @@ describe('the paid hook and virtual delivery', () => {
     const outcome = await autoDeliver(harness.ctx, placed.orderId);
     expect(outcome.delivered).toBe(true);
     expect(outcome.fulfilled).toBe(false);
+    await expectDomainError(
+      order.cancelShipment(asAdmin(await makeAdmin()), { id: String(outcome.shipmentId) }, {}),
+      'ORDER_SHIPMENT_NOT_EDITABLE',
+    );
 
     const row = await orderRow(placed.orderId);
     expect(row.status).toBe('paid');

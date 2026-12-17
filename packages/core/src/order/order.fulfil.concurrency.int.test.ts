@@ -309,6 +309,35 @@ describe('two operators shipping the same order at once', () => {
     expect(harness.queue.jobs.filter((job) => job.jobName === 'order.autoReceive')).toHaveLength(1);
   });
 
+  it('replays a partial dispatch under the same key without consuming a second unit', async () => {
+    const product = await makeProduct();
+    const company = await makeExpressCompany();
+    const placed = await paidOrder([{ ...product, quantity: 3 }]);
+    const adminId = await makeAdmin();
+    const body = {
+      ...shipBody(company, [{ orderItemId: String(placed.itemIds[0]!), quantity: 1 }]),
+      operationKey: 'dispatch-form-0001',
+    };
+    const submit = () => order.adminShip(racerAdmin(adminId), { id: String(placed.orderId) }, body);
+    const report = await runConcurrently(3, submit);
+    expect(report.rejected).toEqual([]);
+    expect(await harness.ctx.db.select().from(shipments)).toHaveLength(1);
+    expect((await itemRow(placed.itemIds[0]!)).shippedQuantity).toBe(1);
+    await expect(
+      order.adminShip(
+        racerAdmin(adminId),
+        { id: String(placed.orderId) },
+        { ...body, trackingNo: 'SF-CHANGED' },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_SHIP_LINE_INVALID' });
+    await order.adminShip(
+      racerAdmin(adminId),
+      { id: String(placed.orderId) },
+      { ...body, operationKey: 'dispatch-form-0002' },
+    );
+    expect((await itemRow(placed.itemIds[0]!)).shippedQuantity).toBe(2);
+  });
+
   it('lets two operators split one line without ever overshipping it', async () => {
     const product = await makeProduct();
     const company = await makeExpressCompany();
@@ -350,6 +379,7 @@ describe('the buyer confirming while the auto-receive job fires', () => {
     const adminId = await makeAdmin();
     await order.adminShip(asAdmin(adminId), { id: String(placed.orderId) }, shipBody(company));
     harness.queue.reset();
+    harness.clock.set((await orderRow(placed.orderId)).autoReceiveAt!.toISOString());
     return placed;
   }
 

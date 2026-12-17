@@ -87,6 +87,19 @@ export async function findShipment(db: DbOrTx, id: number): Promise<ShipmentRow 
   return rows[0] ?? null;
 }
 
+export async function shipmentByOperation(
+  tx: Tx,
+  orderId: number,
+  key: string,
+): Promise<ShipmentRow | null> {
+  const [row] = await tx
+    .select()
+    .from(shipments)
+    .where(and(eq(shipments.orderId, orderId), eq(shipments.operationKey, key)))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function listShipments(
   db: DbOrTx,
   orderIds: readonly number[],

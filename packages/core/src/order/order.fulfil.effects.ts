@@ -8,7 +8,14 @@ import { orderFulfilConfig } from './order.fulfil.config';
 import * as fulfilRepo from './order.fulfil.repo';
 import * as rules from './order.fulfil.rules';
 import { resolveFulfilmentNotifier, type FulfilmentNoticeShipment } from './order.fulfil.ports';
-import { readyToShip, scheduleAutoReceive, autoReceiveKey } from './order.fulfil.service';
+import {
+  readyToShip,
+  scheduleAutoReceive,
+  autoReceiveKey,
+  trySchedule,
+  scheduleCompletion,
+  recordReceiptSchedule,
+} from './order.fulfil.service';
 import * as repo from './order.repo';
 import { onOrderPaid, onShipmentDispatched } from './ports';
 import { orderStateMachine } from './order.state-machine';
@@ -48,14 +55,16 @@ const PAID_ORDER_STATUSES = new Set(['paid', 'shipped', 'received', 'completed']
 export function installFulfilmentHooks(): void {
   registerEffectHandler('order', 'order.schedule-receipt', async (ctx, effect) => {
     const { orderId, at } = effect.payload as { orderId: number; at: number };
-    await ctx.queue.enqueue(
-      'order.autoReceive',
-      { orderId: String(orderId) },
-      {
-        delay: Math.max(0, at - ctx.clock.now().getTime()),
-        dedupeKey: autoReceiveKey(orderId),
-      },
-    );
+    const row = await repo.findOrder(ctx.db, orderId);
+    if (row?.status === 'shipped' && row.autoReceiveAt?.getTime() === at)
+      await scheduleAutoReceive(ctx, orderId, at);
+  });
+  registerEffectHandler('order', 'order.schedule-completion', async (ctx, effect) => {
+    const { orderId, at } = effect.payload as { orderId: number; at: number };
+    const row = await repo.findOrder(ctx.db, orderId);
+    if (row?.status !== 'received') return;
+    await scheduleCompletion(ctx, orderId, at);
+    await ctx.queue.cancel(autoReceiveKey(orderId));
   });
   onOrderPaid.register('order:auto-deliver', async (tx, ctx, event) => {
     await recordEffect(tx, ctx, {
@@ -121,6 +130,7 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
   };
   const now = ctx.clock.now();
 
+  let receiptAt = 0;
   const outcome = await ctx.withTx(async (tx): Promise<AutoDeliverOutcome> => {
     const order = await repo.lockOrder(tx, orderId);
     if (!order) return empty;
@@ -258,9 +268,11 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
       // On `tx`: the card rows and the order row are held here, and a second
       // pooled connection could wait on them.
       const { autoReceiveDays } = await ctx.config.getIn(tx, orderFulfilConfig);
+      receiptAt = now.getTime() + autoReceiveDays * 86_400_000;
+      await recordReceiptSchedule(tx, ctx, orderId, new Date(receiptAt));
       await orderStateMachine.transition(tx, orderId, ['paid'], 'shipped', {
         at: now,
-        autoReceiveAt: new Date(now.getTime() + autoReceiveDays * 86_400_000),
+        autoReceiveAt: new Date(receiptAt),
       });
     }
 
@@ -304,8 +316,7 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
 
   if (outcome.delivered) {
     if (outcome.fulfilled) {
-      const { autoReceiveDays } = await ctx.config.get(orderFulfilConfig);
-      await scheduleAutoReceive(ctx, orderId, autoReceiveDays);
+      await trySchedule(ctx, orderId, () => scheduleAutoReceive(ctx, orderId, receiptAt));
     }
     ctx.logger.info({ orderId, shipmentId: outcome.shipmentId }, 'order auto-delivered');
   }

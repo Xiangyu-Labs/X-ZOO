@@ -436,6 +436,9 @@ export const shipments = pgTable(
       .notNull()
       .references(() => orders.id, { onDelete: 'cascade' }),
     shipmentNo: varchar({ length: 32 }).notNull(),
+    operationKey: varchar({ length: 80 }),
+    operationDigest: varchar({ length: 64 }),
+
     deliveryMode: shipmentsDeliveryMode().notNull(),
     status: shipmentsStatus().notNull().default('dispatched'),
     /** `express` only. */
@@ -456,6 +459,7 @@ export const shipments = pgTable(
   },
   (t) => [
     uniqueIndex('shipments_no_uq').on(t.shipmentNo),
+    uniqueIndex('shipments_order_operation_uq').on(t.orderId, t.operationKey),
     index('shipments_order_idx').on(t.orderId),
     index('shipments_tracking_idx').on(t.trackingNo),
     check(

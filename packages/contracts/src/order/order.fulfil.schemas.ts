@@ -68,6 +68,7 @@ export const shipmentLine = z.object({
 export type ShipmentLine = z.infer<typeof shipmentLine>;
 
 export const shipment = z.object({
+  cancellable: z.boolean().optional(),
   id,
   orderId: id,
   shipmentNo: z.string(),
@@ -127,6 +128,12 @@ export const shipmentExample = {
  * with `ORDER_SHIP_QUANTITY_EXCEEDED`.
  */
 const shipInput = z.object({
+  operationKey: z
+    .string()
+    .min(16)
+    .max(80)
+    .regex(/^[a-zA-Z0-9_-]+$/)
+    .optional(),
   deliveryMode: shipmentDeliveryMode,
   lines: z
     .array(z.object({ orderItemId: id, quantity: z.number().int().min(1).max(9999) }))

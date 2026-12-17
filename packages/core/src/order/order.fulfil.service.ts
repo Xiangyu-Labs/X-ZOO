@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { OrderDetail } from '@shop/contracts/order/schemas';
 import type {
   Shipment,
@@ -89,6 +90,16 @@ export function toWireShipment(
     id: toId(row.id),
     orderId: toId(row.orderId),
     shipmentNo: row.shipmentNo,
+    cancellable:
+      row.status === 'dispatched' &&
+      lines
+        .filter((line) => line.shipmentId === row.id)
+        .every((line) =>
+          rules.isManuallyShippable(
+            context.items.get(line.orderItemId)?.snapshot.productKind ?? '',
+          ),
+        ),
+
     deliveryMode: row.deliveryMode,
     status: row.status,
     expressCompanyId: toIdOrNull(row.expressCompanyId),
@@ -233,6 +244,29 @@ export interface ShipInput {
  * The one dispatch. The admin console and any future bulk-import screen all
  * come through here.
  */
+function shipmentDigest(input: ShipInput): string {
+  const body = input.body;
+  const merged = new Map<string, number>();
+  for (const line of body.lines)
+    merged.set(line.orderItemId, (merged.get(line.orderItemId) ?? 0) + line.quantity);
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.operatorAdminId,
+        input.operatorUserId,
+        body.deliveryMode,
+        body.expressCompanyId,
+        body.trackingNo,
+        body.courierName,
+        body.courierPhone,
+        body.virtualContent,
+        body.remark,
+        [...merged].sort(([a], [b]) => a.localeCompare(b)),
+      ]),
+    )
+    .digest('hex');
+}
+
 export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
   const now = ctx.clock.now();
   const { autoReceiveDays } = await ctx.config.get(orderFulfilConfig);
@@ -241,6 +275,20 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
     async (tx): Promise<{ shipmentId: number; fulfilled: boolean }> => {
       const order = await repo.lockOrder(tx, input.orderId);
       if (!order || order.deletedAt !== null) throw new DomainError('ORDER_NOT_FOUND');
+      // The order lock serialises the operation-key check with the first dispatch.
+      const operationKey = input.body.operationKey ?? null;
+      const operationDigest = operationKey ? shipmentDigest(input) : null;
+      if (operationKey) {
+        const prior = await fulfilRepo.shipmentByOperation(tx, order.id, operationKey);
+        if (prior) {
+          if (prior.operationDigest !== operationDigest)
+            throw new DomainError('ORDER_SHIP_LINE_INVALID', {
+              details: { reason: 'operation-conflict' },
+            });
+          return { shipmentId: prior.id, fulfilled: false };
+        }
+      }
+
       // Only a paid, not-yet-fully-shipped order can be dispatched. `shipped`,
       // `received`, `completed`, `refunded`, `cancelled` and `pending_payment`
       // all land on the same refusal, because the operator can do the same thing
@@ -286,6 +334,17 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
           break;
       }
 
+      const kinds = new Map(lines.map((line) => [line.orderItemId, line.productKind]));
+      if (
+        plan.lines.some(
+          (line) =>
+            (kinds.get(line.orderItemId) === 'virtual_manual') !==
+            (input.body.deliveryMode === 'virtual'),
+        )
+      ) {
+        throw new DomainError('ORDER_SHIP_LINE_INVALID', { details: { reason: 'delivery-mode' } });
+      }
+
       const expressCompanyId =
         input.body.expressCompanyId === undefined ? null : fromId(input.body.expressCompanyId);
       if (input.body.deliveryMode === 'express') {
@@ -295,6 +354,8 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
       }
 
       const shipment = await fulfilRepo.insertShipment(tx, {
+        operationKey,
+        operationDigest,
         orderId: order.id,
         shipmentNo: generateOrderNo(ctx.clock, { prefix: 'SH' }),
         deliveryMode: input.body.deliveryMode,
@@ -352,6 +413,7 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
           autoReceiveAt,
         });
         if (!moved.won) throw new DomainError('ORDER_NOT_SHIPPABLE');
+        await recordReceiptSchedule(tx, ctx, order.id, autoReceiveAt);
       } else {
         await fulfilRepo.setFulfillmentStatus(tx, {
           orderId: order.id,
@@ -396,10 +458,9 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
   );
 
   if (outcome.fulfilled) {
-    // The delayed job does the real auto-receive; `order.sweepAutoReceive` is
-    // only there for the day the queue loses it. `dedupeKey` means a second
-    // dispatch that also finishes the order cannot queue a second one.
-    await scheduleAutoReceive(ctx, input.orderId, autoReceiveDays);
+    await trySchedule(ctx, input.orderId, () =>
+      scheduleAutoReceive(ctx, input.orderId, now.getTime() + autoReceiveDays * 86_400_000),
+    );
   }
   ctx.logger.info({ orderId: input.orderId, shipmentId: outcome.shipmentId }, 'order shipped');
   return readShipment(ctx, outcome.shipmentId);
@@ -471,24 +532,40 @@ export async function reconcileRefundFulfilment(
     operatorKind: 'system',
     message: '剩余商品已退款，订单发货完成',
   });
+  await recordReceiptSchedule(tx, ctx, orderId, autoReceiveAt);
+}
+
+export async function recordReceiptSchedule(tx: Tx, ctx: Ctx, orderId: number, at: Date) {
   await recordEffect(tx, ctx, {
     scope: 'order',
     scopeId: toId(orderId),
     eventType: 'order.schedule-receipt',
-    payload: { orderId, at: autoReceiveAt.getTime() },
+    payload: { orderId, at: at.getTime() },
   });
 }
 
-/** Shared with the virtual-delivery handler, which also finishes orders. */
-export async function scheduleAutoReceive(
-  ctx: Ctx,
-  orderId: number,
-  autoReceiveDays: number,
-): Promise<void> {
+// The durable effect is authoritative. This fast path only saves a poll interval.
+export async function trySchedule(ctx: Ctx, orderId: number, run: () => Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    ctx.logger.warn({ err: error, orderId }, 'order schedule deferred to the durable dispatcher');
+  }
+}
+
+export async function scheduleAutoReceive(ctx: Ctx, orderId: number, at: number): Promise<void> {
   await ctx.queue.enqueue(
     'order.autoReceive',
     { orderId: toId(orderId) },
-    { delay: autoReceiveDays * 86_400_000, dedupeKey: autoReceiveKey(orderId) },
+    { delay: Math.max(0, at - ctx.clock.now().getTime()), dedupeKey: autoReceiveKey(orderId) },
+  );
+}
+
+export async function scheduleCompletion(ctx: Ctx, orderId: number, at: number): Promise<void> {
+  await ctx.queue.enqueue(
+    'order.complete',
+    { orderId: toId(orderId) },
+    { delay: Math.max(0, at - ctx.clock.now().getTime()), dedupeKey: completionKey(orderId) },
   );
 }
 
@@ -594,6 +671,17 @@ export async function cancelShipment(
       });
     }
 
+    const lines = await fulfilRepo.listShipmentItems(tx, [shipmentId]);
+    const progress = new Map(
+      (await fulfilRepo.lockLineProgress(tx, order.id)).map((line) => [line.orderItemId, line]),
+    );
+    if (
+      lines.some(
+        (line) => !rules.isManuallyShippable(progress.get(line.orderItemId)?.productKind ?? ''),
+      )
+    )
+      throw new DomainError('ORDER_SHIPMENT_NOT_EDITABLE');
+
     const cancelled = await fulfilRepo.cancelShipmentRow(tx, {
       shipmentId,
       at: now,
@@ -601,7 +689,6 @@ export async function cancelShipment(
     });
     if (!cancelled.won) throw new DomainError('ORDER_SHIPMENT_NOT_EDITABLE');
 
-    const lines = await fulfilRepo.listShipmentItems(tx, [shipmentId]);
     for (const line of lines) {
       const released = await fulfilRepo.releaseShippedQuantity(tx, {
         orderItemId: line.orderItemId,
@@ -728,6 +815,7 @@ export interface ReceiptOutcome {
 export async function receiveOrder(ctx: Ctx, input: ReceiptInput): Promise<ReceiptOutcome> {
   const now = ctx.clock.now();
   const strict = input.strict ?? false;
+  let completionAt = 0;
 
   const outcome = await ctx.withTx(async (tx): Promise<ReceiptOutcome> => {
     const order = await repo.lockOrder(tx, input.orderId);
@@ -744,6 +832,8 @@ export async function receiveOrder(ctx: Ctx, input: ReceiptInput): Promise<Recei
       return { received: false };
     }
 
+    if (input.by === 'auto' && (!order.autoReceiveAt || order.autoReceiveAt > now))
+      return { received: false };
     const moved = await orderStateMachine.transition(tx, order.id, ['shipped'], 'received', {
       at: now,
       autoReceiveAt: null,
@@ -781,19 +871,20 @@ export async function receiveOrder(ctx: Ctx, input: ReceiptInput): Promise<Recei
       payload: { orderId: order.id, userId: order.userId },
     });
 
+    const { reviewWindowDays } = await ctx.config.getIn(tx, orderFulfilConfig);
+    completionAt = now.getTime() + reviewWindowDays * 86_400_000;
+    await recordEffect(tx, ctx, {
+      scope: 'order',
+      scopeId: toId(order.id),
+      eventType: 'order.schedule-completion',
+      payload: { orderId: order.id, at: completionAt },
+    });
     return { received: true };
   });
-
   if (outcome.received) {
-    const { reviewWindowDays } = await ctx.config.get(orderFulfilConfig);
-    await ctx.queue.cancel(autoReceiveKey(input.orderId));
-    await ctx.queue.enqueue(
-      'order.complete',
-      { orderId: toId(input.orderId) },
-      {
-        delay: reviewWindowDays * 86_400_000,
-        dedupeKey: completionKey(input.orderId),
-      },
+    await trySchedule(ctx, input.orderId, () => ctx.queue.cancel(autoReceiveKey(input.orderId)));
+    await trySchedule(ctx, input.orderId, () =>
+      scheduleCompletion(ctx, input.orderId, completionAt),
     );
   }
   return outcome;
