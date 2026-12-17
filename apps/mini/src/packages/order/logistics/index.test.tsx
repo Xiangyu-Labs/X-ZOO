@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useSession } from '@/session/session';
 import { serveApi } from '@/test/fake-api';
@@ -28,6 +28,27 @@ describe('物流信息', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '复制运单号' }));
     expect(taroFake.calls).toContainEqual({ api: 'setClipboardData', args: { data: 'SF4001' } });
+  });
+
+  it('refreshes the selected trail after the shipment list even for a reused parcel id', async () => {
+    let no = 'SF4001';
+    serveApi({
+      'GET /api/v1/orders/9001/shipments': () => ({
+        body: { items: [shipment('4001', { trackingNo: no })] },
+      }),
+      'GET /api/v1/shipments/4001/tracking': () => ({
+        body: tracking('4001', {
+          trackingNo: no,
+          traces: [{ context: '轨迹' + no, at: '2026-02-02T09:30:00+08:00' }],
+        }),
+      }),
+    });
+    await renderPage(<LogisticsPage />);
+    await screen.findByText('轨迹SF4001');
+    no = 'SF4002';
+    act(() => taroFake.pullDown());
+    expect(await screen.findByText('轨迹SF4002')).toBeTruthy();
+    expect(screen.queryByText('轨迹SF4001')).toBeNull();
   });
 
   it('has a tab per parcel of a split shipment', async () => {

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import type { Shipment, ShipmentTracking } from '@shop/contracts/order/order.fulfil.schemas';
-import { useRouteQuery } from '@shop/api-client/react';
+import { useQueryClient } from '@tanstack/react-query';
+import { routeQueryKey, useRouteQuery } from '@shop/api-client/react';
+import { useRefetchOnShow } from '@/data/use-refetch-on-show';
 import { formatDateTime } from '@/lib/format';
 import { callPhone, copyText, usePullToRefresh, useRouteParams } from '@/platform';
 import { LoginCard } from '@/session/login-card';
@@ -60,7 +62,22 @@ function Parcels({ orderId, initial }: { orderId: string; initial?: string | und
     { enabled: signedIn },
   );
   const [chosen, setChosen] = useState(initial);
-  usePullToRefresh(() => shipments.refetch());
+  const cache = useQueryClient();
+  useRefetchOnShow(routeQueryKey('order.myShipments', { params: { id: orderId } }), {
+    when: 'always',
+  });
+  usePullToRefresh(async () => {
+    const result = await shipments.refetch();
+    if (!result.isSuccess) return;
+    const list = result.data.items.filter((row) => row.status !== 'cancelled');
+    const next = list.find((row) => row.id === chosen) ?? list[0];
+    if (next?.deliveryMode === 'express') {
+      await cache.invalidateQueries({
+        queryKey: routeQueryKey('order.myShipmentTracking', { params: { id: next.id } }),
+        exact: true,
+      });
+    }
+  });
 
   if (shipments.isError) {
     return <ErrorBlock error={shipments.error} onRetry={() => shipments.refetch()} />;
@@ -83,7 +100,7 @@ function Parcels({ orderId, initial }: { orderId: string; initial?: string | und
         />
       ) : null}
       <View className="logistics__body">
-        <ParcelView key={current.id} parcel={current} />
+        <ParcelView key={current.id + ':' + (current.trackingNo ?? '')} parcel={current} />
       </View>
     </View>
   );
@@ -135,11 +152,17 @@ function ExpressTrail({ parcel }: { parcel: Shipment }) {
   const tracking = useRouteQuery(
     'order.myShipmentTracking',
     { params: { id: parcel.id } },
-    { enabled: signedIn },
+    { enabled: signedIn, refetchOnMount: 'always' },
   );
-  const trackingNo = parcel.trackingNo ?? tracking.data?.trackingNo ?? null;
-  const company = parcel.expressCompanyName ?? tracking.data?.expressCompanyName ?? '快递';
-  const data = tracking.data;
+  useRefetchOnShow(routeQueryKey('order.myShipmentTracking', { params: { id: parcel.id } }), {
+    when: 'always',
+  });
+  const data =
+    parcel.trackingNo && tracking.data?.trackingNo !== parcel.trackingNo
+      ? undefined
+      : tracking.data;
+  const trackingNo = parcel.trackingNo ?? data?.trackingNo ?? null;
+  const company = parcel.expressCompanyName ?? data?.expressCompanyName ?? '快递';
 
   return (
     <>

@@ -596,6 +596,15 @@ describe('a refund that goes the way it should', () => {
     });
     expect(items.items).toHaveLength(1);
     expect(items.items[0]!.refundableQuantity).toBe(2);
+    expect(items.items[0]!.returnableQuantity).toBe(0);
+    await harness.ctx.db
+      .update(orderItems)
+      .set({ shippedQuantity: 1 })
+      .where(eq(orderItems.id, order.itemIds[0]!));
+    const mixed = await service.applicableItems(racer(userActor(order.userId)), {
+      orderId: String(order.orderId),
+    });
+    expect(mixed.items[0]).toMatchObject({ refundableQuantity: 2, returnableQuantity: 1 });
     expect(items.items[0]!.blockedReason).toBeNull();
   });
 

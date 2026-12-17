@@ -5,14 +5,17 @@ export { fromCents, toCents } from '@/lib/money';
 
 /**
  * What one line would give back for `quantity` units: all of its `refundableAmount` when every
- * remaining unit goes, else that amount's share, rounded down. Only an estimate: the server
+ * remaining unit goes, else the next original unit shares, extra fen first. The server
  * computes the real amount (`refund.apply` takes no amount).
  */
 export function lineEstimate(item: RefundableItem, quantity: number): number {
   if (item.refundableQuantity <= 0 || quantity <= 0) return 0;
   const all = toCents(item.refundableAmount);
   if (quantity >= item.refundableQuantity) return all;
-  return Math.floor((all * quantity) / item.refundableQuantity);
+  const amount = toCents(item.totalAmount);
+  const each = Math.floor(amount / item.quantity);
+  const extra = Math.max(0, (amount % item.quantity) - item.refundedQuantity);
+  return Math.min(all, each * quantity + Math.min(quantity, extra));
 }
 
 export const KIND_TEXT: Record<RefundKind, string> = {
@@ -57,14 +60,14 @@ export function canCancel(refund: Pick<RefundListItem, 'status' | 'isAutomatic'>
   return refund.status === 'applied' || refund.status === 'approved' || refund.status === 'failed';
 }
 
-/** 填写退货物流: an approved return still waiting for the parcel. */
+/** 填写退货物流: approved; including corrections before the merchant receives the parcel. */
 export function awaitsReturn(
   refund: Pick<RefundListItem, 'status' | 'kind' | 'returnStage'>,
 ): boolean {
   return (
     refund.status === 'approved' &&
     refund.kind === 'return_and_refund' &&
-    refund.returnStage === 'awaiting_shipment'
+    (refund.returnStage === 'awaiting_shipment' || refund.returnStage === 'shipped_back')
   );
 }
 

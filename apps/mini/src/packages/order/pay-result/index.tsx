@@ -1,3 +1,4 @@
+import { serverNow } from '@/lib/server-clock';
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Text, View } from '@tarojs/components';
@@ -136,24 +137,34 @@ function PaymentStatus({ orderId, outTradeNo }: { orderId: string; outTradeNo: s
     );
   }
   if (paid) {
-    const groupbuy = order.data?.kind === 'groupbuy';
+    const current = order.isSuccess && !order.isFetching ? order.data : undefined;
+    const team = current?.groupbuyTeam;
+    const groupbuy =
+      current?.kind === 'groupbuy' &&
+      current.status === 'paid' &&
+      current.refundStatus === 'none' &&
+      team?.status === 'forming' &&
+      team.seatsTaken < team.seatsTotal &&
+      Date.parse(team.expiresAt) > serverNow();
+    const refunded = current?.status === 'refunded' || current?.refundStatus === 'refunded';
+
     return (
       <Result
         id="pay-result"
         status="success"
-        title="支付成功"
+        title={refunded ? '订单已退款' : '支付成功'}
         description={
-          order.data ? (
+          current ? (
             <Text>
-              实付 ¥{order.data.paidAmount ?? order.data.payableAmount}
-              {groupbuy ? '，邀请好友参团，成团后尽快发货' : '，我们会尽快为你隐私包装发货'}
+              {current.paidAmount !== null ? '实付 ¥' + current.paidAmount : ''}
+              {groupbuy ? '，邀请好友参团' : refunded ? '，请查看退款详情' : '，最新状态请查看订单'}
             </Text>
           ) : undefined
         }
         actions={
           <>
             {orderButton}
-            {groupbuy ? (
+            {!current ? null : groupbuy ? (
               <Button
                 onClick={() =>
                   // Instead of 支付结果, not over it: Back from the team must not come back here.

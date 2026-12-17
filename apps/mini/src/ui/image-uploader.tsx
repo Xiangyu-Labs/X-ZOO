@@ -17,6 +17,7 @@ interface Pending {
 }
 
 export interface ImageUploaderProps {
+  disabled?: boolean | undefined;
   /** The uploaded pictures' URLs (what the form sends). */
   value: readonly string[];
   onChange: (urls: string[]) => void;
@@ -33,6 +34,7 @@ export interface ImageUploaderProps {
  * `POST /uploads?purpose=…`, tap to preview, × to remove. A failed one stays with 「重试」.
  */
 export function ImageUploader({
+  disabled,
   value,
   onChange,
   max,
@@ -106,6 +108,7 @@ export function ImageUploader({
       {value.map((url, index) => (
         <View key={url} className="shop-uploader__tile">
           <Pressable
+            disabled={disabled}
             label={`查看第 ${index + 1} 张图片`}
             className="shop-uploader__thumb"
             onClick={() => previewImages(urls, urls[index] ?? url)}
@@ -113,6 +116,7 @@ export function ImageUploader({
             <TaroImage className="shop-uploader__img" src={urls[index] ?? url} mode="aspectFill" />
           </Pressable>
           <Pressable
+            disabled={disabled}
             label={`删除第 ${index + 1} 张图片`}
             className="shop-uploader__remove"
             onClick={() => onChange(value.filter((_, at) => at !== index))}
@@ -131,6 +135,7 @@ export function ImageUploader({
             </View>
           ) : (
             <Pressable
+              disabled={disabled}
               label="上传失败，点击重试"
               className="shop-uploader__veil shop-uploader__veil--error"
               onClick={() => retry(item)}
@@ -141,6 +146,7 @@ export function ImageUploader({
           )}
           {item.state === 'error' ? (
             <Pressable
+              disabled={disabled}
               label="删除这张图片"
               className="shop-uploader__remove"
               onClick={() => setPending((list) => list.filter((entry) => entry.key !== item.key))}
@@ -152,6 +158,7 @@ export function ImageUploader({
       ))}
       {room > 0 ? (
         <Pressable
+          disabled={disabled}
           label={`${label}，还可以添加 ${room} 张`}
           className={cx('shop-uploader__tile', 'shop-uploader__add')}
           onClick={() => add()}

@@ -74,7 +74,7 @@ function RefundList({ state }: { state: State }) {
         renderItem={(refund) => (
           <RefundCard
             refund={refund}
-            onAction={(key) => actions.run(key, refund.id)}
+            onAction={(key) => actions.run(key, refund.id, refund.returnStage === 'shipped_back')}
             busy={actions.busy?.id === refund.id ? actions.busy.key : undefined}
           />
         )}

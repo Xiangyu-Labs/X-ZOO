@@ -66,6 +66,53 @@ describe('申请售后', () => {
     expect(subscribed).toBeLessThan(posted);
   });
 
+  it('does not preselect an unsent row or more than the dispatched part of one row', async () => {
+    serve(
+      refundableItems({
+        items: [
+          refundableItem('7001', { shippedQuantity: 1, returnableQuantity: 1 }),
+          refundableItem('7002'),
+        ],
+      }),
+    );
+    await renderPage(<RefundApplyPage />);
+    expect(await screen.findByText('可寄回 1 件')).toBeTruthy();
+    expect(screen.getByText('可寄回 0 件')).toBeTruthy();
+    expect(
+      screen.getByRole('checkbox', { name: '选择 商品 7001' }).getAttribute('aria-checked'),
+    ).toBe('false');
+    expect(
+      screen.getByRole('checkbox', { name: '选择 商品 7002' }).getAttribute('aria-checked'),
+    ).toBe('false');
+  });
+  it('requires an explicit batch for more than one hundred rows', async () => {
+    const data = refundableItems({
+      items: Array.from({ length: 101 }, (_, i) => refundableItem(String(i + 1))),
+    });
+    serve(data);
+    await renderPage(<RefundApplyPage />);
+    expect(await screen.findByText(/每次最多选择 100 行/)).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '选择 商品 1' }).getAttribute('aria-checked')).toBe(
+      'false',
+    );
+  });
+  it('rechecks the selected items and refuses a stale quantity before applying', async () => {
+    let calls = 0;
+    const seen = serveApi({
+      'GET /api/v1/refunds/applicable-items/9001': () => ({
+        body: refundableItems({
+          items: [refundableItem('7001', { refundableQuantity: calls++ ? 1 : 2 })],
+        }),
+      }),
+      'GET /api/v1/refund-reasons': () => ({ body: reasons }),
+    });
+    await renderPage(<RefundApplyPage />);
+    await screen.findByText('商品 7001');
+    await chooseReason('不想要了');
+    fireEvent.click(screen.getByRole('button', { name: '提交申请' }));
+    expect(await screen.findByText('可退商品已变化，重新选择')).toBeTruthy();
+    expect(seen.some((call) => call.key === 'POST /api/v1/refunds')).toBe(false);
+  });
   it('offers 退货退款 for shipped goods, and fewer units without the freight', async () => {
     const seen = serve(
       refundableItems({

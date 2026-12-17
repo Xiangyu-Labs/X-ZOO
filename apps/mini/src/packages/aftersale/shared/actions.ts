@@ -35,7 +35,7 @@ export function useRefundActions(options: { onHidden?: () => void } = {}) {
   });
 
   const run = useCallback(
-    (key: RefundActionKey, id: string) => {
+    (key: RefundActionKey, id: string, parcelSent = false) => {
       if (key === 'returnShipment') {
         void navigate({ route: 'refundReturnShipment', params: { id } });
         return;
@@ -46,7 +46,9 @@ export function useRefundActions(options: { onHidden?: () => void } = {}) {
       const work = async () => {
         if (key === 'cancel') {
           const ok = await confirm({
-            content: '撤销后本次售后结束，确定撤销吗？',
+            content: parcelSent
+              ? '商品已寄出，撤销申请不会拦截包裹，且会结束本次售后。请先联系商家；仅填错单号可修改退货物流。仍要撤销吗？'
+              : '撤销后本次售后结束，确定撤销吗？',
             confirmText: '撤销申请',
             cancelText: '再想想',
             danger: true,

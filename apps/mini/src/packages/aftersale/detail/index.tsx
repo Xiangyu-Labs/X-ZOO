@@ -222,7 +222,9 @@ function Body({ id }: { id: string }) {
               size="md"
               variant={action.primary ? 'primary' : 'outline'}
               loading={actions.busy?.key === action.key}
-              onClick={() => actions.run(action.key, refund.id)}
+              onClick={() =>
+                actions.run(action.key, refund.id, refund.returnStage === 'shipped_back')
+              }
             >
               {action.label}
             </Button>

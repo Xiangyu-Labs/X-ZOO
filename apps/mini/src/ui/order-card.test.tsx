@@ -131,6 +131,17 @@ describe('orderActions', () => {
 });
 
 describe('OrderCard', () => {
+  it('never describes a cancelled unpaid amount as paid', () => {
+    render(
+      <OrderCard
+        order={{ ...order, status: 'cancelled', paidAmount: null }}
+        onAction={() => undefined}
+      />,
+    );
+    expect(screen.getByText('原应付')).toBeTruthy();
+    expect(screen.queryByText('实付')).toBeNull();
+  });
+
   it('shows three lines, the rest counted, the amount paid and the actions', () => {
     const onAction = vi.fn();
     render(<OrderCard order={order} onAction={onAction} />);

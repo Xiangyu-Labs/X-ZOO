@@ -1,3 +1,4 @@
+import { REFUND_LINES_MAX } from './limits';
 import { z } from 'zod';
 import { id, instant, money, oneOrMany, paged, pageQuery, sortQuery } from '../_conventions/common';
 import { orderRef } from '../order/order.ref.schemas';
@@ -60,6 +61,8 @@ export const refundableItem = z.object({
   refundedQuantity: z.number().int().min(0),
   /** Already dispatched, which decides whether a return is required. */
   shippedQuantity: z.number().int().min(0),
+  /** Dispatched units not already covered by a previous request. */
+  returnableQuantity: z.number().int().min(0).optional(),
   /** How many units may still go into a new request. */
   refundableQuantity: z.number().int().min(0),
   unitPrice: money,
@@ -131,7 +134,7 @@ export type RefundItem = z.infer<typeof refundItem>;
 export const refundApplyBody = z.object({
   orderId: id,
   kind: refundKind,
-  lines: z.array(refundLine).min(1).max(100),
+  lines: z.array(refundLine).min(1).max(REFUND_LINES_MAX),
   /** One of `GET /api/v1/refund-reasons`, or free text the operator will read. */
   reason: z.string().min(1).max(255),
   explanation: z.string().max(512).optional(),
@@ -340,7 +343,7 @@ export type RefundRemarkBody = z.infer<typeof refundRemarkBody>;
 export const adminRefundCreateBody = z
   .object({
     kind: refundKind,
-    lines: z.array(refundLine).min(1).max(100),
+    lines: z.array(refundLine).min(1).max(REFUND_LINES_MAX),
     /**
      * 仅退款 only: what the shop agreed to give back, at most what the lines (and
      * freight) are worth. Absent means all of it. The units still count as

@@ -83,6 +83,7 @@ describe('useRefetchOnShow, pages: first', () => {
   function setupList(staleTime: number, options: RefetchOnShowOptions = { pages: 'first' }) {
     const asked: number[] = [];
     const rounds = new Map<number, number>();
+    const shift = { value: 0 };
     // When set, the next fetch waits for it (after taking its round number).
     const gate: { next: Promise<void> | null } = { next: null };
     const client = testQueryClient();
@@ -103,15 +104,19 @@ describe('useRefetchOnShow, pages: first', () => {
             const wait = gate.next;
             gate.next = null;
             if (wait) await wait;
-            return { page: pageParam, items: [`p${pageParam}#${round}`] };
+            return {
+              page: pageParam,
+              items: [{ id: pageParam + shift.value, text: `p${pageParam}#${round}` }],
+            };
           },
           staleTime,
         });
       },
       { wrapper },
     );
-    const items = () => hook.result.current.data?.pages.flatMap((page) => page.items);
-    return { hook, client, asked, items, gate };
+    const items = () =>
+      hook.result.current.data?.pages.flatMap((page) => page.items.map((row) => row.text));
+    return { hook, client, asked, items, gate, shift };
   }
 
   async function scrollToEnd(hook: ReturnType<typeof setupList>['hook']) {
@@ -129,6 +134,21 @@ describe('useRefetchOnShow, pages: first', () => {
     act(() => taroFake.showPage());
     await waitFor(() => expect(items()).toEqual(['p1#2', 'p2#1', 'p3#1']));
     expect(asked).toEqual([1, 2, 3, 1]);
+  });
+
+  it.each([-1, 1])('restarts the tail when page one shifts by %d', async (value) => {
+    const { hook, asked, items, shift } = setupList(0);
+    await scrollToEnd(hook);
+    shift.value = value;
+    act(() => taroFake.showPage());
+    await waitFor(() => expect(items()).toEqual(['p1#2']));
+    await scrollToEnd(hook);
+    expect(asked).toEqual([1, 2, 3, 1, 2, 3]);
+    expect(hook.result.current.data?.pages.map((page) => page.items[0]?.id)).toEqual([
+      1 + value,
+      2 + value,
+      3 + value,
+    ]);
   });
 
   it('leaves a fresh list alone', async () => {
@@ -178,8 +198,14 @@ describe('useRefetchOnShow, pages: first', () => {
     release();
     await act(() => pending);
     // The older page 1 (round 2) is not put over the newer copy.
-    const cached = client.getQueryData<{ pages: Array<{ items: string[] }> }>(query.queryKey);
-    expect(cached?.pages.flatMap((page) => page.items)).toEqual(['p1#3', 'p2#2', 'p3#2']);
+    const cached = client.getQueryData<{ pages: Array<{ items: { text: string }[] }> }>(
+      query.queryKey,
+    );
+    expect(cached?.pages.flatMap((page) => page.items.map((row) => row.text))).toEqual([
+      'p1#3',
+      'p2#2',
+      'p3#2',
+    ]);
   });
 
   describe('allPagesAfter (away long enough)', () => {

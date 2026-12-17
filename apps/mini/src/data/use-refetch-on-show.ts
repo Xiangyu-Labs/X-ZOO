@@ -92,14 +92,37 @@ export function useRefetchOnShow(queryKey: QueryKey, options: RefetchOnShowOptio
  * cost ten requests; this costs one, and the list keeps its length and the shopper's place.
  *
  * Pages after the first are as fresh as when they were loaded (下拉刷新 fetches them all). An
- * item that moved across the page boundary meanwhile can be in page 1 and page 2 at once;
- * `InfiniteList` shows it once.
+ * inserted or removed item can shift all subsequent offsets. On any change
+ * to the ordered IDs or total count we discard the tail and resume at page 2.
  *
  * A list already fetching is left to that fetch. A list with one page (or none), a list a
  * change marked stale and a query that is not a paged list get the ordinary refetch. If
  * something else fetched the list while page 1 was on its way, the newer copy wins and page 1
  * is dropped.
  */
+function sameBoundary(before: unknown, after: unknown) {
+  const signature = (value: unknown) => {
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      !('items' in value) ||
+      !Array.isArray(value.items)
+    )
+      return null;
+    const ids = value.items.map((item: unknown) =>
+      item && typeof item === 'object' && 'id' in item ? item.id : null,
+    );
+    if (ids.some((id) => typeof id !== 'string' && typeof id !== 'number')) return null;
+    return JSON.stringify([
+      ids,
+      'total' in value ? value.total : null,
+      'pageSize' in value ? value.pageSize : null,
+    ]);
+  };
+  const old = signature(before);
+  return old !== null && old === signature(after);
+}
+
 export async function refetchFirstPage(client: QueryClient, query: Query): Promise<void> {
   // Already on its way (a pull-down, the next page, a change's refetch).
   if (query.state.fetchStatus !== 'idle') return;
@@ -124,8 +147,18 @@ export async function refetchFirstPage(client: QueryClient, query: Query): Promi
     pageParam: data.pageParams[0],
     direction: 'forward',
   });
-  if (query.state.dataUpdatedAt !== before || query.state.fetchStatus !== 'idle') return;
+  if (
+    query.state.data !== data ||
+    query.state.dataUpdatedAt !== before ||
+    query.state.fetchStatus !== 'idle' ||
+    query.state.isInvalidated
+  )
+    return;
   client.setQueryData<InfiniteData<unknown>>(query.queryKey, (old) =>
-    old && old.pages.length > 0 ? { ...old, pages: [first, ...old.pages.slice(1)] } : old,
+    !old || !old.pages.length
+      ? old
+      : sameBoundary(old.pages[0], first)
+        ? { ...old, pages: [first, ...old.pages.slice(1)] }
+        : { pages: [first], pageParams: old.pageParams.slice(0, 1) },
   );
 }

@@ -133,6 +133,18 @@ describe('填写退货物流', () => {
     expect(searches(seen)).toEqual([{ limit: '30' }, { limit: '30', keyword: '极兔快' }]);
   });
 
+  it('allows a waybill correction before merchant receipt without another return', async () => {
+    serve({
+      ...approved,
+      returnStage: 'shipped_back',
+      returnExpressCompanyId: '12',
+      returnExpressCompanyName: '顺丰速运',
+      returnTrackingNo: 'SF1234567',
+    });
+    await renderPage(<ReturnShipmentPage />);
+    expect(await screen.findByDisplayValue('SF1234567')).toBeTruthy();
+    expect(screen.getByText('顺丰速运')).toBeTruthy();
+  });
   it('says so when nothing needs sending back', async () => {
     serve(refundDetail({ status: 'applied' }));
     await renderPage(<ReturnShipmentPage />);

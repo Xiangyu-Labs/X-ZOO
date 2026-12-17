@@ -19,10 +19,23 @@ describe('refund helpers', () => {
     expect(fromCents(5)).toBe('0.05');
   });
 
-  it('estimates a line: all of it for every unit, a share rounded down for some', () => {
-    const item = refundableItem('1', { refundableQuantity: 3, refundableAmount: '100.00' });
+  it('estimates a line: original unit shares including the remaining extra fen', () => {
+    const item = refundableItem('1', {
+      quantity: 3,
+      totalAmount: '100.00',
+      refundableQuantity: 3,
+      refundableAmount: '100.00',
+    });
     expect(lineEstimate(item, 3)).toBe(10000);
-    expect(lineEstimate(item, 1)).toBe(3333);
+    expect(lineEstimate(item, 1)).toBe(3334);
+    const second = {
+      ...item,
+      refundedQuantity: 1,
+      refundableQuantity: 2,
+      refundableAmount: '66.66',
+    };
+    expect(lineEstimate(second, 1)).toBe(3333);
+    expect(lineEstimate(second, 2) + lineEstimate(item, 1)).toBe(10000);
     expect(lineEstimate(item, 0)).toBe(0);
   });
 
@@ -31,7 +44,8 @@ describe('refund helpers', () => {
     expect(refundStatusText({ ...r, returnStage: 'awaiting_shipment' })).toBe('待寄回商品');
     expect(refundStatusText({ ...r, returnStage: 'shipped_back' })).toBe('待商家收货');
     expect(awaitsReturn({ ...r, returnStage: 'awaiting_shipment' })).toBe(true);
-    expect(awaitsReturn({ ...r, returnStage: 'shipped_back' })).toBe(false);
+    expect(awaitsReturn({ ...r, returnStage: 'shipped_back' })).toBe(true);
+    expect(awaitsReturn({ ...r, returnStage: 'shipped_back', status: 'processing' })).toBe(false);
     expect(refundStatusText(refundListItem({ status: 'succeeded' }))).toBe('退款成功');
   });
 

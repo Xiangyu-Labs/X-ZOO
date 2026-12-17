@@ -32,6 +32,17 @@ function serve(status: Status, kind: 'normal' | 'groupbuy' = 'normal', exception
         paidAmount: '116.00',
         payExpiresAt: null,
         groupbuyTeamId: kind === 'groupbuy' ? '5' : null,
+        groupbuyTeam:
+          kind === 'groupbuy'
+            ? {
+                id: '5',
+                role: 'leader',
+                status: 'forming',
+                seatsTotal: 2,
+                seatsTaken: 1,
+                expiresAt: '2099-01-01T00:00:00+08:00',
+              }
+            : null,
       }),
     }),
     'GET /api/v1/catalog/products': () => ({
@@ -106,6 +117,31 @@ describe('支付结果', () => {
     expect(client.getQueryState(meKey)?.isInvalidated).toBe(true);
   });
 
+  it('keeps historical payment separate from a completed refund', async () => {
+    serveApi({
+      'GET /api/v1/catalog/products': () => ({ body: pageOf([]) }),
+      'GET /api/v1/payments/P9': () => ({
+        body: {
+          orderId: '9',
+          outTradeNo: 'P9',
+          status: 'paid',
+          paid: true,
+          paidAt: '2026-09-23T10:05:00+08:00',
+        },
+      }),
+      'GET /api/v1/orders/9': () => ({
+        body: orderFixture({
+          status: 'refunded',
+          refundStatus: 'refunded',
+          paidAmount: '116.00',
+          payExpiresAt: null,
+        }),
+      }),
+    });
+    await renderPage(<PayResultPage />);
+    expect(await screen.findByText('订单已退款')).toBeTruthy();
+    expect(screen.queryByText(/发货|邀请好友参团/)).toBeNull();
+  });
   it('sends a group buyer to invite friends', async () => {
     serve('paid', 'groupbuy');
     await renderPage(<PayResultPage />);

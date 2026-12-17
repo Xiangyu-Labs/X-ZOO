@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSession } from '@/session/session';
 import { serveApi } from '@/test/fake-api';
 import { orderDetail, orderItem } from '@/test/order-fixtures';
@@ -42,6 +42,57 @@ describe('评价商品', () => {
   beforeEach(() => {
     useSession.setState({ session: { status: 'signed-in', token: 't' } });
     taroFake.routerParams = { orderId: '9001' };
+  });
+
+  it('preserves edits and the second line when delayed uploads finish', async () => {
+    const seen = serveApi({
+      'GET /api/v1/orders/9001': () => ({ body: received }),
+      'POST /api/v1/catalog/reviews': () => answer('published'),
+    });
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const previous = taroFake.upload;
+    const upload = vi.fn(async () => {
+      await gate;
+      return {
+        statusCode: 201,
+        data: JSON.stringify({
+          size: 1,
+          width: 1,
+          height: 1,
+          name: 'x.png',
+          mime: 'image/png',
+          url: '/uploads/review/a.png',
+        }),
+      };
+    });
+    taroFake.upload = upload;
+    try {
+      await renderPage(<ReviewPage />);
+      taroFake.media = ['wxfile://tmp/a.png'];
+      await screen.findByText('商品甲', {}, { timeout: 10000 });
+      fireEvent.click(screen.getAllByRole('button', { name: /添加图片/ })[0]!);
+      await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+      fireEvent.click(screen.getAllByRole('radio', { name: '商品评分 3 星' })[0]!);
+      fireEvent.change(screen.getAllByLabelText('评价内容')[0]!, { target: { value: '刚刚编辑' } });
+      finish();
+      await screen.findByRole('button', { name: '删除第 1 张图片' });
+      fireEvent.click(screen.getByRole('button', { name: '提交评价' }));
+      await screen.findByText('评价成功');
+      const replies = seen.filter((r) => r.key === 'POST /api/v1/catalog/reviews');
+      expect(replies[0]?.body).toMatchObject({
+        orderItemId: '7001',
+        productScore: 3,
+        content: '刚刚编辑',
+        images: ['/uploads/review/a.png'],
+      });
+      expect(replies[1]?.body).toMatchObject({ orderItemId: '7002', productScore: 5, images: [] });
+    } finally {
+      finish();
+      taroFake.upload = previous;
+    }
   });
 
   it('offers every reviewable line, and sends each with its stars and words', async () => {

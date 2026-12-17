@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { serverNow } from '@/lib/server-clock';
 import { Text, View } from '@tarojs/components';
 import type { OrderDetail } from '@shop/contracts/order/schemas';
 import type { Shipment } from '@shop/contracts/order/order.fulfil.schemas';
@@ -88,7 +90,9 @@ function OrderBody({ id }: { id: string }) {
     // An order moves while the app is elsewhere (paid, shipped): never show a cached state first.
     { enabled: signedIn, refetchOnMount: 'always' },
   );
-  useRefetchOnShow(routeKey('order.detail'));
+  useRefetchOnShow(routeKey('order.detail'), { when: 'always' });
+  useRefetchOnShow(routeKey('order.myShipments'), { when: 'always' });
+  const [endedAt, setEndedAt] = useState<string | null>(null);
   const order = detail.data;
   const shipments = useRouteQuery(
     'order.myShipments',
@@ -104,7 +108,9 @@ function OrderBody({ id }: { id: string }) {
   if (!order) return <CellSkeleton rows={6} />;
 
   const parcels = (shipments.data?.items ?? []).filter((s) => s.status !== 'cancelled');
-  const all = orderActions(order);
+  const deadline = order.status === 'pending_payment' ? order.payExpiresAt : null;
+  const expired = !!deadline && (endedAt === deadline || Date.parse(deadline) <= serverNow());
+  const all = orderActions(order).filter((action) => action.key !== 'pay' || !expired);
   // 查看物流 is the parcel card above; 申请售后 sits on the items card.
   const barActions = all.filter(
     (a) => a.key !== 'aftersale' && !(a.key === 'logistics' && parcels.length > 0),
@@ -116,7 +122,13 @@ function OrderBody({ id }: { id: string }) {
 
   return (
     <View className="order-detail" id="order-detail">
-      <StatusHeader order={order} onExpired={() => detail.refetch()} />
+      <StatusHeader
+        order={order}
+        onExpired={() => {
+          setEndedAt(deadline);
+          return detail.refetch();
+        }}
+      />
       <View className="order-detail__body">
         {order.groupbuyTeamId !== null ? <TeamCell teamId={order.groupbuyTeamId} /> : null}
         {parcels.length > 0 ? <ParcelCard orderId={order.id} parcels={parcels} /> : null}
@@ -141,7 +153,7 @@ function OrderBody({ id }: { id: string }) {
               key={item.id}
               item={item}
               price={prices.unitPrices[item.id]}
-              note={item.refundedQuantity > 0 ? `已退 ${item.refundedQuantity} 件` : undefined}
+              note={item.refundedQuantity > 0 ? `售后涉及 ${item.refundedQuantity} 件` : undefined}
             />
           ))}
           <View className="order-detail__price">
@@ -181,6 +193,16 @@ function OrderBody({ id }: { id: string }) {
 }
 
 function StatusHeader({ order, onExpired }: { order: OrderDetail; onExpired: () => void }) {
+  if (
+    order.status === 'pending_payment' &&
+    order.payExpiresAt &&
+    Date.parse(order.payExpiresAt) <= serverNow()
+  )
+    return (
+      <View className="order-detail__hero">
+        <Text className="order-detail__status">支付时间已到，请刷新确认订单状态</Text>
+      </View>
+    );
   const { title, note } = statusHeadline(order);
   return (
     <View className="order-detail__hero">

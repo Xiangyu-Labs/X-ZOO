@@ -4,7 +4,7 @@ import { useAppConfigStore } from '@/app-config';
 import { useSession } from '@/session/session';
 import { appConfigFixture } from '@/test/app-config-fixture';
 import { orderFixture } from '@/test/checkout-fixture';
-import { serveApi, type FakeReply, type SeenRequest } from '@/test/fake-api';
+import { holdRequests, serveApi, type FakeReply, type SeenRequest } from '@/test/fake-api';
 import { renderPage, testQueryClient } from '@/test/render';
 import { taroFake } from '@/test/taro-fake/taro';
 import { routeQueryKey } from '@shop/api-client/react';
@@ -144,6 +144,44 @@ describe('收银台', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: '微信支付' }));
     await waitFor(() => expect(taroFake.calls).toContainEqual(toResult));
+  });
+
+  it('refreshes without opening a sheet on a different amount', async () => {
+    let price = '116.00';
+    await renderCashier(false, {
+      'GET /api/v1/orders/9': () => ({
+        body: orderFixture({ payableAmount: price, userCouponId: null }),
+      }),
+      'POST /api/v1/orders/9/payments': () => {
+        price = '99.00';
+        return { status: 201, body: { ...intent(false), amount: price } };
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: '微信支付' }));
+    expect(await screen.findByText(/订单金额已变化/)).toBeTruthy();
+    expect(await screen.findByLabelText('价格 99 元')).toBeTruthy();
+    expect(taroFake.calls.some((c) => c.api === 'requestPayment')).toBe(false);
+  });
+
+  it('does not open a sheet after the page has left the foreground', async () => {
+    const seen = await renderCashier();
+    const held = holdRequests('/orders/9/payments');
+    fireEvent.click(await screen.findByRole('button', { name: '微信支付' }));
+    await waitFor(() =>
+      expect(
+        taroFake.calls.some(
+          (c) =>
+            c.api === 'request' &&
+            String((c.args as { url: string }).url).endsWith('/orders/9/payments'),
+        ),
+      ).toBe(true),
+    );
+    taroFake.hidePage();
+    held.release();
+    await waitFor(() =>
+      expect(seen.filter((row) => row.key === 'GET /api/v1/orders/9').length).toBeGreaterThan(1),
+    );
+    expect(taroFake.calls.some((c) => c.api === 'requestPayment')).toBe(false);
   });
 
   it('skips the sheet when the order is already paid', async () => {

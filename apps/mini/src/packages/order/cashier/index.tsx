@@ -1,5 +1,7 @@
 import { serverNow } from '@/lib/server-clock';
-import { useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
+import { useDidHide, useDidShow } from '@tarojs/taro';
+import { toCents } from '@/lib/money';
 import { useQueryClient } from '@tanstack/react-query';
 import { Text, View } from '@tarojs/components';
 import { isApiError } from '@shop/api-client';
@@ -13,7 +15,7 @@ import { DECOR_PAGE_READS, markStale } from '@/data/stale-reads';
 import { useRefetchOnShow } from '@/data/use-refetch-on-show';
 import { leaveFor, navigate, platform, useRouteParams } from '@/platform';
 import { LoginCard } from '@/session/login-card';
-import { useSignedIn } from '@/session/session';
+import { useSignedIn, currentScope, currentToken, identityStamp } from '@/session/session';
 import { Button } from '@/ui/button';
 import { Card } from '@/ui/card';
 import { Countdown } from '@/ui/countdown';
@@ -41,7 +43,11 @@ export default function CashierPage() {
   return (
     <PageShell title="收银台" withBar>
       <LoginCard reason="登录后即可支付" redirect={{ route: 'cashier', params: { orderId } }}>
-        {orderId === '' ? <Empty title="没有指定订单" /> : <Cashier orderId={orderId} />}
+        {orderId === '' ? (
+          <Empty title="没有指定订单" />
+        ) : (
+          <Cashier key={orderId} orderId={orderId} />
+        )}
       </LoginCard>
     </PageShell>
   );
@@ -69,6 +75,27 @@ function Cashier({ orderId }: { orderId: string }) {
   }, [settled, invalidate, queryClient]);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [expired, setExpired] = useState(false);
+  const visible = useRef(true),
+    mounted = useRef(true),
+    locked = useRef(false);
+  const visits = useRef(0);
+  useDidHide(() => {
+    visible.current = false;
+    visits.current += 1;
+  });
+  useDidShow(() => {
+    visible.current = true;
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const snapshot = useRef(order.data);
+  useEffect(() => {
+    snapshot.current = order.data;
+  }, [order.data]);
   // Back to 订单详情 when that is where 去支付 was tapped, rather than a second copy of it.
   const toOrder = () => leaveFor({ route: 'order', params: { id: orderId } });
 
@@ -103,7 +130,13 @@ function Cashier({ orderId }: { orderId: string }) {
       <Result
         id="cashier-closed"
         status={cancelled ? 'fail' : 'success'}
-        title={cancelled ? '订单已关闭' : '订单已支付'}
+        title={
+          cancelled
+            ? '订单已关闭'
+            : detail.status === 'refunded' || detail.refundStatus === 'refunded'
+              ? '订单已退款'
+              : '订单已支付'
+        }
         description={cancelled ? '超时未支付的订单会自动取消，可以重新下单' : undefined}
         actions={
           <>
@@ -118,22 +151,83 @@ function Cashier({ orderId }: { orderId: string }) {
   }
 
   async function pay() {
+    if (!signedIn || order.isFetching || locked.current || !visible.current || !currentToken())
+      return;
+    if (detail.payExpiresAt && Date.parse(detail.payExpiresAt) <= serverNow()) {
+      setExpired(true);
+      void order.refetch();
+      return;
+    }
+    const owner = currentScope(),
+      epoch = identityStamp(),
+      visit = visits.current;
+    const same = () => mounted.current && currentScope() === owner && epoch === identityStamp();
+    const foreground = () => same() && visible.current && visit === visits.current;
+    const interrupted = () => {
+      if (same()) {
+        setPhase({ kind: 'idle' });
+        void order.refetch();
+      }
+    };
+    const showResult = async (outTradeNo: string) => {
+      if (!foreground()) {
+        interrupted();
+        return;
+      }
+      try {
+        await navigate({ route: 'payResult', params: { orderId, outTradeNo } }, { replace: true });
+      } catch {
+        if (same()) {
+          setPhase({
+            kind: 'notice',
+            text: '请先查看订单确认支付结果，请勿重复支付',
+            retry: false,
+          });
+          void order.refetch();
+        }
+      }
+    };
+    locked.current = true;
+
     setPhase({ kind: 'paying' });
     try {
       const intent = await api.call('payment.start', {
         params: { id: orderId },
         body: { channel: 'wechat_mini' },
       });
-      const result = {
-        route: 'payResult',
-        params: { orderId, outTradeNo: intent.outTradeNo },
-      } as const;
-      if (intent.alreadyPaid) return void (await navigate(result, { replace: true }));
+      if (!foreground() || !currentToken()) {
+        interrupted();
+        return;
+      }
+      if (intent.alreadyPaid) return await showResult(intent.outTradeNo);
+      if (
+        toCents(intent.amount) !== toCents(detail.payableAmount) ||
+        snapshot.current?.payableAmount !== detail.payableAmount
+      ) {
+        setPhase({
+          kind: 'notice',
+          text: `订单金额已变化（原 ¥${detail.payableAmount}，支付金额 ¥${intent.amount}），请刷新后重新确认`,
+          retry: false,
+        });
+        await order.refetch();
+        return;
+      }
+      if (
+        snapshot.current?.status !== 'pending_payment' ||
+        (detail.payExpiresAt && Date.parse(detail.payExpiresAt) <= serverNow())
+      ) {
+        interrupted();
+        return;
+      }
       if (!intent.jsapi) throw new Error('暂时无法发起支付，请稍后再试');
       const outcome = await platform.requestPayment({
         outTradeNo: intent.outTradeNo,
         params: intent.jsapi,
       });
+      if (!foreground()) {
+        interrupted();
+        return;
+      }
       if (outcome.kind === 'cancelled') {
         setPhase({ kind: 'notice', text: '已取消支付，订单会为你保留一段时间', retry: false });
         return;
@@ -143,14 +237,22 @@ function Cashier({ orderId }: { orderId: string }) {
         const status = await api
           .call('payment.status', { params: { outTradeNo: intent.outTradeNo } })
           .catch(() => null);
+        if (!foreground()) {
+          interrupted();
+          return;
+        }
         if (status?.status === 'failed' && !status.paid && !status.exceptionRefund) {
           // The platform already words it for the shopper (「支付没有完成，…」).
           setPhase({ kind: 'notice', text: outcome.message, retry: true });
           return;
         }
       }
-      await navigate(result, { replace: true });
+      await showResult(intent.outTradeNo);
     } catch (error) {
+      if (!foreground()) {
+        interrupted();
+        return;
+      }
       if (isApiError(error) && error.code === 'PAYMENT_ORDER_EXPIRED') {
         setExpired(true);
         return;
@@ -176,6 +278,8 @@ function Cashier({ orderId }: { orderId: string }) {
         text: errorMessage(error, '暂时无法发起支付，请稍后再试'),
         retry: true,
       });
+    } finally {
+      locked.current = false;
     }
   }
 
@@ -184,7 +288,7 @@ function Cashier({ orderId }: { orderId: string }) {
   return (
     <View className="cashier">
       <Card className="cashier__amount-card">
-        <Text className="cashier__label">实付金额</Text>
+        <Text className="cashier__label">应付金额</Text>
         <View id="cashier-amount">
           <Price value={detail.payableAmount} size="lg" tone="text" className="cashier__amount" />
         </View>
@@ -224,7 +328,13 @@ function Cashier({ orderId }: { orderId: string }) {
         </Text>
       ) : null}
       <View className="cashier__bar">
-        <Button size="lg" block loading={phase.kind === 'paying'} onClick={() => pay()}>
+        <Button
+          size="lg"
+          block
+          disabled={order.isFetching || !signedIn}
+          loading={phase.kind === 'paying'}
+          onClick={() => pay()}
+        >
           {retry ? '重新支付' : '微信支付'}
         </Button>
       </View>

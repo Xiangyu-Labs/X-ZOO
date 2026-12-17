@@ -169,6 +169,10 @@ export async function refundableFor(
       quantity: item.quantity,
       refundedQuantity: item.refundedQuantity,
       shippedQuantity: item.shippedQuantity,
+      returnableQuantity: Math.min(
+        line.refundableQuantity,
+        Math.max(0, item.shippedQuantity - item.refundedShippedQuantity),
+      ),
       refundableQuantity: line.refundableQuantity,
       unitPrice: item.unitPrice,
       totalAmount: item.totalAmount,

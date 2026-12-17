@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Text, View } from '@tarojs/components';
+import type { REFUND_LINES_MAX as ContractLimit } from '@shop/contracts/refund/limits';
 import type {
   RefundableItem,
   RefundableItemsResult,
@@ -12,7 +13,7 @@ import { errorMessage } from '@/lib/error-message';
 import { formatSpec } from '@/lib/spec';
 import { navigate, subscribe, useRouteParams } from '@/platform';
 import { LoginCard } from '@/session/login-card';
-import { useSignedIn } from '@/session/session';
+import { useSignedIn, currentToken, identityStamp } from '@/session/session';
 import { Button } from '@/ui/button';
 import { Card } from '@/ui/card';
 import { Cell, CellGroup } from '@/ui/cell';
@@ -31,6 +32,9 @@ import { Stepper } from '@/ui/stepper';
 import { REFUND_READS } from '../shared/actions';
 import { fromCents, KIND_TEXT, lineEstimate, toCents } from '../shared/refund';
 import './index.scss';
+
+// Checked against the contract literal without bundling runtime schemas.
+const REFUND_LINES_MAX: typeof ContractLimit = 100;
 
 const BLOCKED_TEXT: Record<string, string> = {
   REFUND_ALREADY_OPEN: '已有售后处理中',
@@ -98,12 +102,17 @@ function ApplyForm({ orderId, only }: { orderId: string; only?: string | undefin
   const items = useRouteQuery(
     'refund.applicableItems',
     { params: { orderId } },
-    { enabled: signedIn },
+    { enabled: signedIn, refetchOnMount: 'always' },
   );
   const reasons = useRouteQuery('refund.reasons');
 
-  if (items.isError) return <ErrorBlock error={items.error} onRetry={() => items.refetch()} />;
+  if (items.isError && !items.data)
+    return <ErrorBlock error={items.error} onRetry={() => items.refetch()} />;
   if (!items.data) return <CellSkeleton rows={6} />;
+  const refresh = async () => {
+    const result = await items.refetch();
+    return result.isSuccess ? result.data : null;
+  };
   if (selectable(items.data.items).length === 0) {
     return (
       <Empty
@@ -122,12 +131,42 @@ function ApplyForm({ orderId, only }: { orderId: string; only?: string | undefin
       />
     );
   }
-  return <Form data={items.data} reasons={reasons.data?.items ?? []} only={only} />;
+  return (
+    <Form refresh={refresh} data={items.data} reasons={reasons.data?.items ?? []} only={only} />
+  );
 }
 
+function returnable(item: RefundableItem): number {
+  return (
+    item.returnableQuantity ??
+    Math.min(item.refundableQuantity, Math.max(0, item.shippedQuantity - item.refundedQuantity))
+  );
+}
+function fingerprint(data: RefundableItemsResult) {
+  return JSON.stringify([
+    data.freightRefundable,
+    data.freightAmount,
+    data.refundableAmount,
+    data.items.map((item) => [
+      item.orderItemId,
+      item.refundableQuantity,
+      item.refundableAmount,
+      returnable(item),
+      item.blockedReason,
+    ]),
+  ]);
+}
 function initialQuantities(data: RefundableItemsResult, only?: string): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const item of selectable(data.items)) {
+  const candidates = selectable(data.items).filter((item) => !only || item.orderItemId === only);
+  // A mixed return requires a choice: do not preselect goods never sent.
+  if (
+    candidates.length > REFUND_LINES_MAX ||
+    (candidates.some((item) => returnable(item) > 0) &&
+      candidates.some((item) => returnable(item) < item.refundableQuantity))
+  )
+    return out;
+  for (const item of candidates) {
     if (only === undefined || item.orderItemId === only) {
       out[item.orderItemId] = item.refundableQuantity;
     }
@@ -137,10 +176,12 @@ function initialQuantities(data: RefundableItemsResult, only?: string): Record<s
 
 function Form({
   data,
+  refresh,
   reasons,
   only,
 }: {
   data: RefundableItemsResult;
+  refresh: () => Promise<RefundableItemsResult | null>;
   reasons: readonly string[];
   only?: string | undefined;
 }) {
@@ -149,7 +190,10 @@ function Form({
   const queryClient = useQueryClient();
   const [quantities, setQuantities] = useState(() => initialQuantities(data, only));
   const chosen = data.items.filter((item) => (quantities[item.orderItemId] ?? 0) > 0);
-  const anyShipped = chosen.some((item) => item.shippedQuantity > 0);
+  const anyShipped = chosen.some((item) => returnable(item) > 0);
+  const [selection, setSelection] = useState(() => fingerprint(data));
+  const [saved, setSaved] = useState<string | null>(null);
+  const changed = selection !== fingerprint(data);
   const [kindPicked, setKind] = useState<RefundKind>('return_and_refund');
   const kind: RefundKind = anyShipped ? kindPicked : 'refund_only';
   const [reason, setReason] = useState('');
@@ -168,6 +212,16 @@ function Form({
     });
 
   const submit = async () => {
+    const stamp = identityStamp();
+    const current = await refresh();
+    if (!current || stamp !== identityStamp() || !currentToken()) {
+      toast.text('无法确认最新可退商品，请刷新重试');
+      return;
+    }
+    if (fingerprint(current) !== selection) {
+      toast.text('可退商品已变化，请重新确认');
+      return;
+    }
     const lines = Object.entries(quantities)
       .filter(([, quantity]) => quantity > 0)
       .map(([orderItemId, quantity]) => ({ orderItemId, quantity }));
@@ -183,14 +237,40 @@ function Form({
         includeFreight: includesFreight(data, quantities),
       },
     });
+    setSaved(refund.id);
     toast.success('申请已提交');
     markStale(queryClient, ...DECOR_PAGE_READS);
-    await invalidate(...REFUND_READS);
-    await navigate({ route: 'refund', params: { id: refund.id } }, { replace: true });
+    void invalidate(...REFUND_READS);
+    await navigate({ route: 'refund', params: { id: refund.id } }, { replace: true }).catch(() =>
+      toast.text('申请已提交，请重新打开售后详情'),
+    );
   };
 
   const onSubmit = () => {
     if (submitting) return;
+    if (
+      changed ||
+      Object.keys(quantities).length !== chosen.length ||
+      chosen.some(
+        (item) =>
+          item.blockedReason !== null ||
+          (quantities[item.orderItemId] ?? 0) > item.refundableQuantity,
+      )
+    ) {
+      toast.text('可退商品已变化，请重新确认');
+      return;
+    }
+    if (chosen.length > REFUND_LINES_MAX) {
+      toast.text(`每次最多选择 ${REFUND_LINES_MAX} 行商品，请分批申请`);
+      return;
+    }
+    if (
+      kind === 'return_and_refund' &&
+      chosen.some((item) => (quantities[item.orderItemId] ?? 0) > returnable(item))
+    ) {
+      toast.text('退货数量不能超过已寄出的数量，未寄出的商品请单独申请退款');
+      return;
+    }
     if (chosen.length === 0) {
       toast.text('请选择要售后的商品');
       return;
@@ -217,11 +297,44 @@ function Form({
   };
 
   const cents = estimate(data, quantities);
+  if (saved)
+    return (
+      <Empty
+        image="order"
+        title="申请已提交"
+        actions={
+          <Button
+            onClick={() => navigate({ route: 'refund', params: { id: saved } }, { replace: true })}
+          >
+            查看售后详情
+          </Button>
+        }
+      />
+    );
   const freight = includesFreight(data, quantities);
 
   return (
     <View className="refund-apply" id="refund-apply">
       <Card title="选择商品">
+        {selectable(data.items).length > REFUND_LINES_MAX ? (
+          <Text>每次最多选择 {REFUND_LINES_MAX} 行商品，请分批申请</Text>
+        ) : null}
+        {data.items.some((item) => returnable(item) > 0) &&
+        data.items.some((item) => returnable(item) < item.refundableQuantity) ? (
+          <Text>退货仅选择已寄出的商品。未寄出的商品请单独申请退款。</Text>
+        ) : null}
+        {changed ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              setSelection(fingerprint(data));
+              setQuantities({});
+            }}
+          >
+            可退商品已变化，重新选择
+          </Button>
+        ) : null}
+
         {data.items.map((item) => {
           const blocked = item.blockedReason !== null || item.refundableQuantity <= 0;
           const quantity = quantities[item.orderItemId] ?? 0;
@@ -245,6 +358,9 @@ function Form({
               </View>
               <View className="refund-apply__info">
                 <Text className="refund-apply__name">{item.productName}</Text>
+                {!blocked ? (
+                  <Text className="refund-apply__spec">可寄回 {returnable(item)} 件</Text>
+                ) : null}
                 {item.specText ? (
                   <Text className="refund-apply__spec">{formatSpec(item.specText)}</Text>
                 ) : null}

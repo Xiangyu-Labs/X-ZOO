@@ -113,9 +113,10 @@ function ReviewForm({ orderId, only }: { orderId: string; only?: string | undefi
     );
   }
 
-  const draftOf = (id: string): Draft => drafts[id] ?? { productScore: 5, content: '', images: [] };
+  const emptyDraft = (): Draft => ({ productScore: 5, content: '', images: [] });
+  const draftOf = (id: string) => drafts[id] ?? emptyDraft();
   const update = (id: string, patch: Partial<Draft>) =>
-    setDrafts((all) => ({ ...all, [id]: { ...draftOf(id), ...patch } }));
+    setDrafts((all) => ({ ...all, [id]: { ...(all[id] ?? emptyDraft()), ...patch } }));
   const outcomeOf = (line: StorefrontOrderItem): LineOutcome | undefined =>
     outcomes[line.id] ?? (line.reviewed ? 'already' : undefined);
   const remaining = lines.filter((line) => outcomeOf(line) === undefined);
@@ -214,11 +215,13 @@ function ReviewForm({ orderId, only }: { orderId: string; only?: string | undefi
             ) : (
               <>
                 <Stars
+                  disabled={submitting}
                   label="商品评分"
                   value={draft.productScore}
                   onChange={(productScore) => update(line.id, { productScore })}
                 />
                 <Textarea
+                  disabled={submitting}
                   label="评价内容"
                   value={draft.content}
                   maxLength={MAX_TEXT}
@@ -226,6 +229,7 @@ function ReviewForm({ orderId, only }: { orderId: string; only?: string | undefi
                   onChange={(content) => update(line.id, { content })}
                 />
                 <ImageUploader
+                  disabled={submitting}
                   purpose="review"
                   max={9}
                   label="添加图片"
@@ -239,9 +243,19 @@ function ReviewForm({ orderId, only }: { orderId: string; only?: string | undefi
         );
       })}
       <Card className="review__card">
-        <Stars label="服务评分" value={serviceScore} onChange={setServiceScore} />
+        <Stars
+          disabled={submitting}
+          label="服务评分"
+          value={serviceScore}
+          onChange={setServiceScore}
+        />
         <View className="review__anonymous">
-          <Checkbox checked={anonymous} onChange={setAnonymous} label="匿名评价" />
+          <Checkbox
+            disabled={submitting}
+            checked={anonymous}
+            onChange={setAnonymous}
+            label="匿名评价"
+          />
           {/* Said only when unticked (#117); the empty line keeps the row's height. */}
           <Text className="review__hint">{anonymous ? '' : '评价将显示你的昵称和头像'}</Text>
         </View>
@@ -263,10 +277,12 @@ function ReviewForm({ orderId, only }: { orderId: string; only?: string | undefi
 }
 
 function Stars({
+  disabled,
   label,
   value,
   onChange,
 }: {
+  disabled: boolean;
   label: string;
   value: number;
   onChange: (value: number) => void;
@@ -276,6 +292,7 @@ function Stars({
       <Text className="review__stars-label">{label}</Text>
       {[1, 2, 3, 4, 5].map((score) => (
         <Pressable
+          disabled={disabled}
           key={score}
           role="radio"
           checked={score === value}

@@ -19,7 +19,11 @@ export function refundActions(
   if (canHide(refund)) out.push({ key: 'hide', label: '删除记录', primary: false });
   if (canCancel(refund)) out.push({ key: 'cancel', label: '撤销申请', primary: false });
   if (awaitsReturn(refund)) {
-    out.push({ key: 'returnShipment', label: '填写退货物流', primary: true });
+    out.push({
+      key: 'returnShipment',
+      label: refund.returnStage === 'shipped_back' ? '修改退货物流' : '填写退货物流',
+      primary: true,
+    });
   }
   return out;
 }

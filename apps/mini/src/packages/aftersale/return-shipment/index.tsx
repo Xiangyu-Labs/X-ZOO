@@ -99,9 +99,14 @@ function Body({ id }: { id: string }) {
 function Form({ refund }: { refund: RefundDetail }) {
   const client = useApiClient();
   const invalidate = useInvalidateRoutes();
-  const [company, setCompany] = useState<ExpressCompany | null>(null);
+  const [company, setCompany] = useState<Pick<ExpressCompany, 'id' | 'name'> | null>(
+    refund.returnExpressCompanyId && refund.returnExpressCompanyName
+      ? { id: refund.returnExpressCompanyId, name: refund.returnExpressCompanyName }
+      : null,
+  );
+  const [saved, setSaved] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [trackingNo, setTrackingNo] = useState('');
+  const [trackingNo, setTrackingNo] = useState(refund.returnTrackingNo ?? '');
   const [phone, setPhone] = useState(refund.returnPhone ?? '');
   const [submitting, setSubmitting] = useState(false);
   const address = refund.returnAddress;
@@ -123,10 +128,24 @@ function Form({ refund }: { refund: RefundDetail }) {
       }
       throw error;
     }
+    setSaved(true);
     toast.success('退货物流已提交');
-    await invalidate(...REFUND_READS);
-    await goBack();
+    void invalidate(...REFUND_READS);
+    await goBack().catch(() => toast.text('退货物流已提交，请重新打开售后详情'));
   };
+
+  if (saved)
+    return (
+      <Empty
+        image="order"
+        title="退货物流已提交"
+        actions={
+          <Button onClick={() => leaveFor({ route: 'refund', params: { id: refund.id } })}>
+            查看售后详情
+          </Button>
+        }
+      />
+    );
 
   const onSubmit = () => {
     if (submitting) return;

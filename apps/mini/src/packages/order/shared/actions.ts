@@ -59,6 +59,7 @@ export function useOrderActions(options: OrderActionsOptions = {}): OrderActions
   const invalidate = useInvalidateRoutes();
   const [busy, setBusy] = useState<OrderActionsState['busy']>(null);
   const inFlight = useRef(false);
+  const added = useRef(new Set<string>());
   const onDeleted = useRef(options.onDeleted);
   useEffect(() => {
     onDeleted.current = options.onDeleted;
@@ -154,18 +155,27 @@ export function useOrderActions(options: OrderActionsOptions = {}): OrderActions
           return;
         case 'rebuy':
           void guarded(orderId, key, async () => {
-            try {
-              const result = await client.call('cart.rebuy', { body: { orderId } });
-              await invalidate('cart.list', 'cart.count');
-              if (result.added === 0) {
-                toast.text('商品已下架或库存不足，暂时无法再次购买');
+            if (!added.current.has(orderId)) {
+              try {
+                const result = await client.call('cart.rebuy', { body: { orderId } });
+                if (result.added === 0) {
+                  toast.text('商品已下架或库存不足，暂时无法再次购买');
+                  return;
+                }
+                added.current.add(orderId);
+                if (result.skippedSkuIds.length > 0)
+                  toast.text('部分商品暂时无法购买，其余已加入购物车');
+                void invalidate('cart.list', 'cart.count', 'order.checkoutPreview');
+              } catch (error) {
+                toast.text(messageOf(error, '加入购物车失败，请稍后重试'));
                 return;
               }
-              if (result.skippedSkuIds.length > 0)
-                toast.text('部分商品暂时无法购买，其余已加入购物车');
+            }
+            try {
               await navigate({ route: 'cart', params: {} });
-            } catch (error) {
-              toast.text(messageOf(error, '加入购物车失败，请稍后重试'));
+              added.current.delete(orderId);
+            } catch {
+              toast.text('已加入购物车，点击再次购买可重新打开购物车');
             }
           });
           return;

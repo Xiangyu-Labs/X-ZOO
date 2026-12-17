@@ -124,7 +124,7 @@ export function OrderCard({ order, onAction, onClick, busy, onExpire, className 
         <View className="shop-order__total">
           <Text className="shop-order__count">共 {order.totalQuantity} 件</Text>
           <Text className="shop-order__paid-label">
-            {order.status === 'pending_payment' ? '应付' : '实付'}
+            {order.paidAmount !== null ? '实付' : order.status === 'cancelled' ? '原应付' : '应付'}
           </Text>
           <Price value={paid} size="md" tone="text" />
         </View>
