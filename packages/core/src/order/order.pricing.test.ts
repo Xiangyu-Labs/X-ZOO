@@ -162,6 +162,21 @@ describe('splitAdjustments', () => {
 });
 
 describe('couponAdjustment', () => {
+  it('allocates a scoped coupon against balances left by an activity', () => {
+    const coupon = couponAdjustment({
+      label: '券',
+      discount: yuan('60.00'),
+      lines: lines('10.00', '90.00'),
+      eligibleLineIndexes: [0, 1],
+    });
+    const split = splitAdjustments(lines('100.00', '100.00'), [
+      discount('groupbuy:discount', '-100.00', ['-90.00', '-10.00']),
+      coupon,
+    ]);
+    expect(split.applied[1]?.amount.toString()).toBe('-60.00');
+    expect(split.perLine.map(String)).toEqual(['96.00', '64.00']);
+  });
+
   it('discounts only the lines inside the coupon scope', () => {
     const cart = lines('60.00', '40.00');
     const adjustment = couponAdjustment({

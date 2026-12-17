@@ -178,6 +178,61 @@ describe('分类', () => {
     expect(await screen.findByText('暂无分类')).toBeTruthy();
   });
 
+  it('keeps the latest picker and its minimum when two product cards resolve out of order', async () => {
+    taroFake.storage.set('shop.session.token', 't1');
+    const seen = serveApi({
+      ...tree,
+      ...products,
+      'GET /api/v1/cart/count': () => ({
+        body: { items: 0, quantity: 0, availableCount: 0, unavailableCount: 0 },
+      }),
+      'GET /api/v1/catalog/products/12/skus': () => ({ body: skuMatrixFixture }),
+      'GET /api/v1/catalog/products/31/skus': () => ({
+        body: {
+          ...skuMatrixFixture,
+          productId: '31',
+          minPurchaseQuantity: 2,
+          skus: skuMatrixFixture.skus.map((sku) => ({ ...sku, id: '3' + sku.id })),
+        },
+      }),
+      'POST /api/v1/cart/items': () => ({
+        status: 201,
+        body: {
+          item: null,
+          cart: { items: 1, quantity: 2, availableCount: 1, unavailableCount: 0 },
+        },
+      }),
+    });
+    await startSession();
+    await renderPage(<Category />);
+    const box = (await screen.findByText('柔雾丝绒礼盒')).closest('[role="link"]') as HTMLElement;
+    const oil = screen.getByText('温感按摩油').closest('[role="link"]') as HTMLElement;
+    const held = holdRequests('/12/skus');
+    await act(async () => {
+      within(box)
+        .getByRole('button', { name: /加入购物车/ })
+        .click();
+    });
+    fireEvent.click(within(oil).getByRole('button', { name: /加入购物车/ }));
+    expect(await screen.findByText('请选择 颜色 尺码')).toBeTruthy();
+    await act(async () => {
+      held.release();
+    });
+    await waitFor(() =>
+      expect(seen.some((r) => r.key === 'GET /api/v1/catalog/products/12/skus')).toBe(true),
+    );
+    const sheet = document.getElementById('sku-sheet') as HTMLElement;
+    fireEvent.click(within(sheet).getByRole('radio', { name: '黑' }));
+    fireEvent.click(within(sheet).getByRole('radio', { name: 'M' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '加入购物车' }).at(-1) as HTMLElement);
+    await waitFor(() =>
+      expect(seen.find((r) => r.key === 'POST /api/v1/cart/items')?.body).toEqual({
+        skuId: '3103',
+        quantity: 2,
+      }),
+    );
+  });
+
   it('adds a one-SKU product at once and opens the SkuSheet for one with specs', async () => {
     taroFake.storage.set('shop.session.token', 't1');
     const seen = serveApi({

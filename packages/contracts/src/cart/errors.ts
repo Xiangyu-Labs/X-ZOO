@@ -10,6 +10,8 @@ import { defineErrors } from '../_conventions/errors';
  */
 export const cartErrors = defineErrors({
   /** The cart row does not exist, or belongs to somebody else. Same message either way. */
+  CART_FULL: { status: 409, message: '购物车已满，请先删除部分商品' },
+  CART_CUSTOM_FORM: { status: 409, message: '有定制信息的商品请在详情页单独购买' },
   CART_ITEM_NOT_FOUND: { status: 404, message: '购物车中没有这件商品' },
   /** The SKU does not exist, its product is deleted, or neither is on sale. */
   CART_SKU_NOT_AVAILABLE: { status: 409, message: '商品不存在或已下架' },

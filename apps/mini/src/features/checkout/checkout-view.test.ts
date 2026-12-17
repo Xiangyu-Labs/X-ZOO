@@ -75,8 +75,10 @@ describe('checkout view', () => {
     expect(customFormProblem(fields, { name: '安', colors: ['红'], day: '10/1' })).toBe(
       '「送达日期」请按 2026-01-31 的格式填写',
     );
-    // The picture field cannot be filled in here, so it does not block the order.
-    expect(customFormProblem(fields, { name: '安', colors: ['红'] })).toBeNull();
+    expect(customFormProblem(fields, { name: '安', colors: ['红'] })).toBe(
+      '「参考图」暂不支持上传，请联系客服',
+    );
+    expect(customFormProblem(fields.slice(0, -1), { name: '安', colors: ['红'] })).toBeNull();
     expect(customFormBody(fields, { name: ' 安 ', size: '38', colors: ['红'], day: '' })).toEqual({
       name: '安',
       size: 38,

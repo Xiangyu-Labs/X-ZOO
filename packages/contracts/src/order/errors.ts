@@ -39,6 +39,7 @@ export const orderErrors = defineErrors({
   /** The named address does not exist, was deleted, or belongs to somebody else. */
   ORDER_ADDRESS_NOT_FOUND: { status: 404, message: '收货地址不存在' },
   /** A required `products.custom_form` field was not answered. `details: { fields }`. */
+  ORDER_CUSTOM_FORM_SEPARATE: { status: 422, message: '有定制信息的商品请单独购买' },
   ORDER_CUSTOM_FORM_INCOMPLETE: { status: 422, message: '请填写完整的商品表单' },
   /**
    * `expectedPayableAmount` disagreed with the server's recomputation: a price,

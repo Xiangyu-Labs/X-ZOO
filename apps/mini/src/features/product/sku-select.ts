@@ -6,7 +6,8 @@ import { formatSpec } from '@/lib/spec';
  * and SKUs: which values can still be picked, which SKU the picks name, how many may be bought.
  */
 
-export type SkuMatrix = Pick<ResponseOf<'catalog.productSkus'>, 'specs' | 'skus'>;
+export type SkuMatrix = Pick<ResponseOf<'catalog.productSkus'>, 'specs' | 'skus'> &
+  PurchaseRules & { productId?: string };
 export type Sku = SkuMatrix['skus'][number];
 
 /** Spec name → the picked value. */

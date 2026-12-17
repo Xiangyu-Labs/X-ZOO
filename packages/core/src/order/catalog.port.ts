@@ -80,6 +80,13 @@ export interface SkuForSale {
 }
 
 export interface CatalogPort {
+  /** Read-only aggregate check on an already constructed cart. */
+  previewBlockedProducts?(
+    ctx: Ctx,
+    productIds: readonly number[],
+    db: DbOrTx,
+  ): Promise<Set<number>>;
+
   /** 再次购买 needs all refusals, not just the first, under the same locks. */
   blockedNormalProducts?(ctx: Ctx, productIds: readonly number[], tx: Tx): Promise<Set<number>>;
   /** Campaign eligibility is checked again under the product lock on order creation. */
@@ -97,6 +104,7 @@ export interface CatalogPort {
     db: DbOrTx,
     skuIds: readonly number[],
     now: Date,
+    mode?: 'cart' | 'count',
   ): Promise<Map<number, SkuForSale>>;
 }
 

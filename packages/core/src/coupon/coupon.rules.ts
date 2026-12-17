@@ -84,7 +84,11 @@ export function quoteLines(terms: CouponTerms, lines: readonly CouponLine[]): Qu
   const indexes = eligibleLineIndexes(terms, lines);
   const eligibleSubtotal = Money.sum(indexes.map((index) => lines[index]!.amount));
 
-  if (indexes.length === 0) {
+  if (
+    indexes.length === 0 ||
+    !eligibleSubtotal.gt(Money.ZERO) ||
+    !terms.discountAmount.gt(Money.ZERO)
+  ) {
     return {
       ok: false,
       reason: 'COUPON_NOT_APPLICABLE',

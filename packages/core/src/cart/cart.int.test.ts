@@ -187,6 +187,68 @@ describe('adding to the cart', () => {
 });
 
 describe('listing the cart', () => {
+  it('keeps an over-limit selection editable without calling either variant unavailable', async () => {
+    const userId = await makeUser();
+    const first = await makeProduct({ purchaseLimit: 3, minPurchaseQuantity: 2 });
+    const [second] = await harness.ctx.db
+      .insert(productSkus)
+      .values({
+        productId: first.productId,
+        skuCode: `second-${sequence}`,
+        specText: '其他',
+        stock: 8,
+        price: '60.00',
+        isDefault: false,
+      })
+      .returning();
+    await cart.addItem(as(userId), { skuId: String(first.skuId), quantity: 2 });
+    await cart.addItem(as(userId), { skuId: String(second!.id), quantity: 2 });
+    const listed = await cart.list(as(userId), { page: 1, pageSize: 300, filter: 'all' });
+    expect(listed.availableCount).toBe(2);
+    expect(listed.checkoutProblem).toContain('限购');
+    expect(listed.items[0]).toMatchObject({ minQuantity: 2, maxQuantity: 3 });
+    const fixed = await cart.setSelection(as(userId), {
+      itemIds: [listed.items[1]!.id],
+      all: false,
+      isSelected: false,
+    });
+    expect(fixed.checkoutProblem).toBeUndefined();
+  });
+  it('keeps the 300th row editable and declines a new variant at capacity', async () => {
+    const userId = await makeUser();
+    const first = await makeProduct();
+    const extra = await makeProduct();
+    const skus = await harness.ctx.db
+      .insert(productSkus)
+      .values(
+        Array.from({ length: 300 }, (_, i) => ({
+          productId: first.productId,
+          skuCode: `cart-${sequence}-${i}`,
+          specText: String(i),
+          stock: 8,
+          price: '1.00',
+          isDefault: false,
+        })),
+      )
+      .returning({ id: productSkus.id });
+    await harness.ctx.db
+      .insert(cartItems)
+      .values(
+        skus.map((sku) => ({ productId: first.productId, userId, skuId: sku.id, quantity: 1 })),
+      );
+    await expectDomainError(
+      cart.addItem(as(userId), { skuId: String(extra.skuId), quantity: 1 }),
+      'CART_FULL',
+    );
+    expect(
+      (await cart.addItem(as(userId), { skuId: String(skus[299]!.id), quantity: 1 })).item
+        ?.quantity,
+    ).toBe(2);
+    expect(
+      (await cart.list(as(userId), { page: 1, pageSize: 300, filter: 'all' })).items,
+    ).toHaveLength(300);
+  });
+
   it('shows a dead row with a reason instead of dropping it', async () => {
     const userId = await makeUser();
     const live = await makeProduct();

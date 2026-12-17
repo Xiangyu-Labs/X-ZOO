@@ -285,6 +285,10 @@ export async function cartBlockedProductIds(
   return new Set((await purchaseBlocks(ctx, [...new Set(productIds)], tx)).keys());
 }
 
+export async function previewBlockedProducts(ctx: Ctx, ids: readonly number[], db: DbOrTx) {
+  return new Set((await purchaseBlocks(ctx, [...new Set(ids)], db, false)).keys());
+}
+
 type PurchaseBlock = 'CATALOG_PROMOTION_CONFLICT' | 'CATALOG_PRESALE_REQUIRED';
 
 /**
@@ -296,10 +300,11 @@ async function purchaseBlocks(
   parent: Ctx,
   ids: readonly number[],
   db?: DbOrTx,
+  lock = true,
 ): Promise<Map<number, PurchaseBlock>> {
   const blocked = new Map<number, PurchaseBlock>();
   if (ids.length === 0) return blocked;
-  if (db && 'rollback' in db) await repo.lockPromotionProducts(db, ids);
+  if (lock && db && 'rollback' in db) await repo.lockPromotionProducts(db, ids);
   if (ports.size === 0) return blocked;
   const ctx = db ? promotionTxContext(parent, db) : parent;
 

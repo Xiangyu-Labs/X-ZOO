@@ -68,6 +68,12 @@ describe('eligibleLineIndexes', () => {
 });
 
 describe('quoteLines', () => {
+  it('cannot consume a coupon on a free eligible line beside a paid ineligible line', () => {
+    expect(
+      quoteLines(terms({ scope: 'products', productIds: [1] }), [line(1, '0.00'), line(2, '5.00')]),
+    ).toMatchObject({ ok: false, reason: 'COUPON_NOT_APPLICABLE' });
+  });
+
   it('takes the discount off when everything is in scope', () => {
     const outcome = quoteLines(terms({ discountAmount: yuan('10.00') }), [line(1, '100.00')]);
     expect(outcome).toMatchObject({ ok: true });

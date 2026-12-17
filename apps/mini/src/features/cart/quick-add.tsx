@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useState, useRef, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { routeQueryOptions, useApiClient, useRouteMutation } from '@shop/api-client/react';
 import type { StorefrontRoute } from '@shop/api-client/routes';
 import { SkuSheet } from '@/features/product/sku-sheet';
-import { specsOf, type SkuMatrix } from '@/features/product/sku-select';
+import { quantityBounds, specsOf, type SkuMatrix } from '@/features/product/sku-select';
 import { requireLogin } from '@/session/session';
 import { toast } from '@/ui/feedback';
 import type { ProductCardData } from '@/ui/product-card';
@@ -29,9 +29,16 @@ export function useQuickAdd(redirect: StorefrontRoute): QuickAdd {
   const api = useApiClient();
   const queryClient = useQueryClient();
   const addItem = useRouteMutation('cart.addItem', { invalidate: ['cart.list', 'cart.count'] });
-  const [target, setTarget] = useState<QuickAddProduct | null>(null);
-  const [matrix, setMatrix] = useState<SkuMatrix | undefined>(undefined);
-  const [open, setOpen] = useState(false);
+  const version = useRef(0);
+  const [picker, setPicker] = useState<{
+    target: QuickAddProduct;
+    matrix: SkuMatrix;
+    version: number;
+  } | null>(null);
+  const close = () => {
+    version.current += 1;
+    setPicker(null);
+  };
 
   function put(skuId: string, quantity: number, after?: () => void): Promise<void> {
     return addItem.mutateAsync({ body: { skuId, quantity } }).then(
@@ -44,37 +51,54 @@ export function useQuickAdd(redirect: StorefrontRoute): QuickAdd {
   }
 
   async function add(product: QuickAddProduct) {
-    if (!(await requireLogin(redirect))) return;
-    setTarget(product);
-    setMatrix(undefined);
+    const request = ++version.current;
+    setPicker(null);
+    if (!(await requireLogin(redirect)) || request !== version.current) return;
     let loaded: SkuMatrix;
     try {
       loaded = await queryClient.fetchQuery(
-        routeQueryOptions(api, 'catalog.productSkus', { params: { id: product.id } }),
+        routeQueryOptions(
+          api,
+          'catalog.productSkus',
+          { params: { id: product.id } },
+          { staleTime: 0 },
+        ),
       );
     } catch (error) {
+      if (request !== version.current) return;
       toast.text(errorMessage(error, '商品信息加载失败'));
       return;
     }
+    if (request !== version.current || loaded.productId !== product.id) return;
     const only = loaded.skus.length === 1 ? loaded.skus[0] : undefined;
     if (only && specsOf(loaded).length === 0) {
-      if (only.stock > 0) return put(only.id, 1);
-      toast.text('商品已售罄');
+      const { min, max } = quantityBounds(only, loaded);
+      if (max >= min) return put(only.id, min);
+      toast.text(only.stock === 0 ? '商品已售罄' : '库存不足起购数量');
       return;
     }
-    setMatrix(loaded);
-    setOpen(true);
+    setPicker({ target: product, matrix: loaded, version: request });
   }
 
-  const sheet = target ? (
+  const sheet = picker ? (
     <SkuSheet
-      visible={open}
-      onClose={() => setOpen(false)}
-      product={target}
-      matrix={matrix}
+      key={picker.version}
+      visible
+      onClose={close}
+      product={{ ...picker.target, ...picker.matrix }}
+      matrix={picker.matrix}
       actions={['cart']}
       busy={addItem.isPending ? 'cart' : null}
-      onConfirm={(_action, sku, quantity) => put(sku.id, quantity, () => setOpen(false))}
+      onConfirm={(_action, sku, quantity) => {
+        if (
+          version.current !== picker.version ||
+          !picker.matrix.skus.some((row) => row.id === sku.id)
+        )
+          return;
+        return put(sku.id, quantity, () => {
+          if (version.current === picker.version) close();
+        });
+      }}
     />
   ) : null;
 

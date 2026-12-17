@@ -820,6 +820,7 @@ function buildFields({
       label: '起购数量',
       span: 8,
       min: 1,
+      max: 9999,
     },
 
     {

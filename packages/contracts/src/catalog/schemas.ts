@@ -553,7 +553,7 @@ export const adminProductForm = z
     shippingTemplateId: clearable(id),
     purchaseLimitMode: productPurchaseLimitMode.default('none'),
     purchaseLimitQuantity: clearable(z.number().int().min(1).max(100_000)),
-    minPurchaseQuantity: z.number().int().min(1).max(100_000).default(1),
+    minPurchaseQuantity: z.number().int().min(1).max(9999).default(1),
     isHot: z.boolean().default(false),
     isNew: z.boolean().default(false),
     isBest: z.boolean().default(false),
@@ -573,6 +573,30 @@ export const adminProductForm = z
     giftCouponIds: z.array(id).max(10).default([]),
   })
   .superRefine((value, ctx) => {
+    if (value.kind === 'virtual_card' && value.minPurchaseQuantity !== 1)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['minPurchaseQuantity'],
+        message: '卡密商品每次只能购买 1 件',
+      });
+    const keys = new Set<string>();
+    for (const [i, field] of (value.customForm ?? []).entries()) {
+      if (keys.has(field.key))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['customForm', i, 'key'],
+          message: '字段标识不能重复',
+        });
+      keys.add(field.key);
+      if (field.required && field.type === 'image')
+        ctx.addIssue({
+          code: 'custom',
+          path: ['customForm', i, 'required'],
+          message: '小程序暂不支持必填图片',
+        });
+      if (['checkbox', 'select', 'radio'].includes(field.type) && !field.options?.length)
+        ctx.addIssue({ code: 'custom', path: ['customForm', i, 'options'], message: '请填写选项' });
+    }
     if (value.kind === 'virtual_coupon' && value.giftCouponIds.length === 0) {
       ctx.addIssue({
         code: 'custom',
@@ -1111,6 +1135,10 @@ export type StorefrontProduct = z.infer<typeof storefrontProduct>;
 
 /** The SKU matrix on its own, for the cart popup. */
 export const productSkuMatrix = z.object({
+  minPurchaseQuantity: z.number().int().positive().optional(),
+  purchaseLimitMode: productPurchaseLimitMode.optional(),
+  purchaseLimitQuantity: z.number().int().nonnegative().nullable().optional(),
+
   productId: id,
   specMode: z.boolean(),
   specs: z.array(storefrontSpec),

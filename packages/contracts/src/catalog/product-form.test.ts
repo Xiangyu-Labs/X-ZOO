@@ -23,6 +23,26 @@ const base = {
 const sku = { specValues: {}, price: '30.00', isDefault: true, isVisible: true, sortOrder: 0 };
 
 describe('a 卡密 product in the editor', () => {
+  it('allows only purchasable minimums and fillable required fields', () => {
+    const product = { ...base, kind: 'physical', skus: [{ ...sku, stock: 10000 }] };
+    expect(adminProductForm.safeParse({ ...product, minPurchaseQuantity: 9999 }).success).toBe(
+      true,
+    );
+    expect(adminProductForm.safeParse({ ...product, minPurchaseQuantity: 10000 }).success).toBe(
+      false,
+    );
+    expect(
+      adminProductForm.safeParse({ ...base, skus: [{ ...sku, stock: 0 }], minPurchaseQuantity: 2 })
+        .success,
+    ).toBe(false);
+    expect(
+      adminProductForm.safeParse({
+        ...product,
+        customForm: [{ type: 'image', key: 'photo', label: '照片', required: true }],
+      }).success,
+    ).toBe(false);
+  });
+
   it('accepts the pool the editor was shown, echoed back as stock', () => {
     const parsed = adminProductForm.safeParse({
       ...base,
@@ -64,7 +84,12 @@ describe('what an API client (MCP, the CLI) sends is trimmed too', () => {
 
 describe('起购 and 限购', () => {
   it('refuses 起购 above 限购, a product nobody could buy', () => {
-    const limited = { ...base, purchaseLimitMode: 'per_order', skus: [{ ...sku, stock: 0 }] };
+    const limited = {
+      ...base,
+      kind: 'physical',
+      purchaseLimitMode: 'per_order',
+      skus: [{ ...sku, stock: 0 }],
+    };
     const refused = adminProductForm.safeParse({
       ...limited,
       minPurchaseQuantity: 3,

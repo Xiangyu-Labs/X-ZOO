@@ -412,9 +412,9 @@ export interface CartLine {
  */
 export async function selectCartLines(
   db: DbOrTx,
-  args: { userId: number; cartItemIds: readonly number[] },
+  args: { userId: number; cartItemIds: readonly number[]; lock?: boolean },
 ): Promise<CartLine[]> {
-  return db
+  const query = db
     .select({
       cartItemId: cartItems.id,
       skuId: cartItems.skuId,
@@ -430,6 +430,7 @@ export async function selectCartLines(
       ),
     )
     .orderBy(asc(cartItems.id));
+  return args.lock ? query.for('update') : query;
 }
 
 /** Empties the rows an order consumed, inside that order's transaction. */

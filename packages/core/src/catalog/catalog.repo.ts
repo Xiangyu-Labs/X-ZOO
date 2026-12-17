@@ -2031,6 +2031,13 @@ export async function addFavorites(
   return { sellable, added: inserted.length };
 }
 
+export async function favoriteIds(tx: Tx, userId: number, ids: readonly number[]) {
+  const rows = await tx
+    .select({ id: productFavorites.productId })
+    .from(productFavorites)
+    .where(and(eq(productFavorites.userId, userId), inArray(productFavorites.productId, [...ids])));
+  return new Set(rows.map((row) => row.id));
+}
 export async function removeFavorites(
   tx: Tx,
   args: { userId: number; productIds: readonly number[] },

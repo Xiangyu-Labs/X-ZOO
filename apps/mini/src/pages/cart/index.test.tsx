@@ -176,6 +176,8 @@ describe('购物车', () => {
     fireEvent.click(plus);
     fireEvent.click(plus);
     expect(screen.getByRole('button', { name: '柔雾丝绒礼盒的数量 5，点按输入' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '结算(2)' }));
+    expect(useCheckoutDraft.getState().draft).toBeNull();
     await waitFor(() => {
       held.release();
       expect(screen.getByRole('button', { name: '结算(5)' })).toBeTruthy();

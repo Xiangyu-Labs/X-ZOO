@@ -74,7 +74,7 @@ export type CheckoutSource = z.infer<typeof checkoutSource>;
 const checkoutInput = z.object({
   source: checkoutSource.default('cart'),
   /** `source: 'cart'` — the rows to price. Empty means "every ticked, available row". */
-  cartItemIds: z.array(id).max(200).default([]),
+  cartItemIds: z.array(id).max(300).default([]),
   /** `source: 'buy-now'` — the single variant being bought. */
   item: z.object({ skuId: id, quantity: z.number().int().min(1).max(9999) }).optional(),
   /** Omit for the shopper's default address; `null` explicitly prices without one. */

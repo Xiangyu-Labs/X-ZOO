@@ -262,6 +262,26 @@ describe('two checkouts for the last unit', () => {
 // ORDER-002 — the duplicate submit
 // ---------------------------------------------------------------------------
 
+it('consumes a cart once even if two devices use different submission keys', async () => {
+  const item = await makeProduct(50);
+  const userId = await makeUser();
+  await addToCart(userId, item, 1);
+  const result = await runConcurrently(
+    2,
+    () =>
+      attemptCreate(racer(userId), {
+        source: 'cart',
+        cartItemIds: [],
+        kind: 'normal',
+        idempotencyKey: key(),
+      }),
+    { isWinner: (o) => o.won },
+  );
+  expect(result.winners).toBe(1);
+  expect(await harness.ctx.db.select().from(orders)).toHaveLength(1);
+  expect((await stockAndSalesOf(harness.ctx.db, item.skuId)).stock).toBe(49);
+});
+
 describe('the same idempotency key submitted several times at once', () => {
   it('creates exactly one order and answers every caller with it', async () => {
     const item = await makeProduct(50);

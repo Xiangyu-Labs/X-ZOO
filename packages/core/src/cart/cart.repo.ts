@@ -23,16 +23,25 @@ export type CartRow = typeof cartItems.$inferSelect;
  */
 export async function listByUser(
   db: DbOrTx,
-  args: { userId: number; limit: number },
+  args: { userId: number; limit?: number },
 ): Promise<CartRow[]> {
-  return db
+  const query = db
     .select()
     .from(cartItems)
     .where(eq(cartItems.userId, args.userId))
-    .orderBy(asc(cartItems.id))
-    .limit(args.limit);
+    .orderBy(asc(cartItems.id));
+  return args.limit === undefined ? query : query.limit(args.limit);
 }
 
+export async function full(tx: Tx, userId: number, max: number) {
+  const [last] = await tx
+    .select({ id: cartItems.id })
+    .from(cartItems)
+    .where(eq(cartItems.userId, userId))
+    .limit(1)
+    .offset(max - 1);
+  return last !== undefined;
+}
 export async function findForUser(
   db: DbOrTx,
   args: { id: number; userId: number },
@@ -81,7 +90,7 @@ function upsertUnits(tx: Tx, rows: readonly AddUnits[], cap: number) {
     .onConflictDoUpdate({
       target: [cartItems.userId, cartItems.skuId],
       set: {
-        quantity: sql`least(${cartItems.quantity} + excluded.quantity, ${cap})`,
+        quantity: sql`greatest(${cartItems.quantity}, least(${cartItems.quantity} + excluded.quantity, ${cap}))`,
         // Adding a variant again re-ticks it: the shopper just said they want it.
         isSelected: true,
         updatedAt: sql`now()`,

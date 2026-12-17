@@ -64,7 +64,10 @@ export function customFormProblem(
   answers: CustomAnswers,
 ): string | null {
   for (const field of fields) {
-    if (!fillable(field)) continue;
+    if (!fillable(field)) {
+      if (field.required) return `「${field.label}」暂不支持上传，请联系客服`;
+      continue;
+    }
     const answer = answers[field.key];
     const empty =
       answer === undefined ||
@@ -76,14 +79,16 @@ export function customFormProblem(
     if (
       field.type === 'number' &&
       typeof answer === 'string' &&
-      !/^-?\d+(\.\d+)?$/.test(answer.trim())
+      (!/^-?\d+(\.\d+)?$/.test(answer.trim()) || !Number.isFinite(Number(answer)))
     ) {
       return `「${field.label}」请填写数字`;
     }
     if (
       field.type === 'date' &&
       typeof answer === 'string' &&
-      !/^\d{4}-\d{2}-\d{2}$/.test(answer.trim())
+      (!/^\d{4}-\d{2}-\d{2}$/.test(answer.trim()) ||
+        !Number.isFinite(Date.parse(answer.trim())) ||
+        new Date(answer.trim()).toISOString().slice(0, 10) !== answer.trim())
     ) {
       return `「${field.label}」请按 2026-01-31 的格式填写`;
     }
@@ -100,6 +105,7 @@ export function customFormBody(
   for (const field of fields) {
     const answer = answers[field.key];
     if (answer === undefined) continue;
+    if (!fillable(field)) continue;
     if (typeof answer === 'string') {
       if (answer.trim() === '') continue;
       body[field.key] = field.type === 'number' ? Number(answer.trim()) : answer.trim();

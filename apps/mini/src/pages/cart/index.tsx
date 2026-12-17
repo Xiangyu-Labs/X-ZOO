@@ -15,6 +15,7 @@ import {
   couponHint,
   couponLines,
   selectionOf,
+  withSelection,
   splitCart,
   type CartItem,
   type CartList,
@@ -121,6 +122,15 @@ export default function Cart() {
         sending = queue.get(item.id) ?? null;
         queue.set(item.id, null);
       }
+
+      // Keep checkout blocked until the authoritative totals match the final write.
+      await list.refetch();
+      const later = queue.get(item.id);
+      if (later != null) {
+        queue.delete(item.id);
+        setQuantity(item, later);
+        return;
+      }
       queue.delete(item.id);
       setPending((now) => {
         const next = { ...now };
@@ -132,16 +142,8 @@ export default function Cart() {
 
   const setSelected = (body: { itemIds: string[]; all: boolean; isSelected: boolean }) => {
     const before = queryClient.getQueryData<CartList>(CART_KEY);
-    if (before) {
-      queryClient.setQueryData<CartList>(CART_KEY, {
-        ...before,
-        items: before.items.map((item) =>
-          item.available && (body.all || body.itemIds.includes(item.id))
-            ? { ...item, isSelected: body.isSelected }
-            : item,
-        ),
-      });
-    }
+    if (select.isPending) return;
+    if (before) queryClient.setQueryData<CartList>(CART_KEY, withSelection(before, body));
     select.mutate(
       { body },
       {
@@ -158,15 +160,32 @@ export default function Cart() {
     );
   };
 
+  const specVersion = useRef(0);
+  const closeSpec = () => {
+    specVersion.current += 1;
+    setEditing(null);
+  };
   const openSpec = async (item: CartItem) => {
+    const request = ++specVersion.current;
     setEditing({ item, matrix: undefined });
     try {
       const matrix = await queryClient.fetchQuery(
-        routeQueryOptions(api, 'catalog.productSkus', { params: { id: item.productId } }),
+        routeQueryOptions(
+          api,
+          'catalog.productSkus',
+          { params: { id: item.productId } },
+          { staleTime: 0 },
+        ),
       );
+      if (specVersion.current !== request) return;
+      if (matrix.productId !== item.productId) {
+        closeSpec();
+        return;
+      }
       setEditing({ item, matrix });
     } catch (error) {
-      setEditing(null);
+      if (specVersion.current !== request) return;
+      closeSpec();
       toast.text(errorMessage(error, '规格加载失败'));
     }
   };
@@ -176,7 +195,19 @@ export default function Cart() {
     ? splitCart(cart.items)
     : { available: [], unavailable: [] };
 
+  const changing =
+    Object.keys(pending).length > 0 ||
+    select.isPending ||
+    update.isPending ||
+    remove.isPending ||
+    list.isRefetchError;
   const checkout = () => {
+    if (changing || nextQuantity.current.size) return;
+    if (cart?.checkoutProblem) {
+      toast.text(cart.checkoutProblem);
+      return;
+    }
+
     if (!cart || selection.ids.length === 0) {
       toast.text('请选择要结算的商品');
       return;
@@ -415,7 +446,11 @@ export default function Cart() {
                 <Text className="cart__total-label">合计</Text>
                 <Price value={cart?.selectedTotal ?? '0.00'} />
               </View>
-              <Button size="md" disabled={selection.ids.length === 0} onClick={checkout}>
+              <Button
+                size="md"
+                disabled={selection.ids.length === 0 || changing}
+                onClick={checkout}
+              >
                 {`结算${cart && cart.selectedQuantity > 0 ? `(${cart.selectedQuantity})` : ''}`}
               </Button>
             </View>
@@ -425,12 +460,13 @@ export default function Cart() {
       {editing ? (
         <SkuSheet
           visible
-          onClose={() => setEditing(null)}
+          onClose={closeSpec}
           product={{
             name: editing.item.productName,
             imageUrl: editing.item.skuImageUrl ?? editing.item.productImageUrl,
             price: editing.item.unitPrice,
             unitName: editing.item.unitName,
+            ...editing.matrix,
           }}
           matrix={editing.matrix}
           actions="confirm"

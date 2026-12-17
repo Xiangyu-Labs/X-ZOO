@@ -1,4 +1,8 @@
-import { assertProductPromotionPurchase, cartBlockedProductIds } from './catalog.promotion';
+import {
+  assertProductPromotionPurchase,
+  cartBlockedProductIds,
+  previewBlockedProducts,
+} from './catalog.promotion';
 import { flashSalePrices } from './catalog.flashsale';
 import type { DbOrTx } from '@shop/db';
 
@@ -25,10 +29,12 @@ import * as repo from './catalog.repo';
 export const catalogSalePort: CatalogPort = {
   assertPurchase: assertProductPromotionPurchase,
   blockedNormalProducts: cartBlockedProductIds,
+  previewBlockedProducts,
   async getSkusForSale(
     db: DbOrTx,
     skuIds: readonly number[],
     now: Date,
+    mode?: 'cart' | 'count',
   ): Promise<Map<number, SkuForSale>> {
     const out = new Map<number, SkuForSale>();
     if (skuIds.length === 0) return out;
@@ -41,9 +47,12 @@ export const catalogSalePort: CatalogPort = {
     // pointing at one has to come back with `deleted: true` rather than vanish,
     // or the shopper is left with a total they cannot account for.
     const products = await repo.productsByIds(db, productIds);
-    const categoryIds = await repo.categoryIdsFor(db, productIds);
+    const categoryIds = mode
+      ? new Map<number, number[]>()
+      : await repo.categoryIdsFor(db, productIds);
     // 限时秒杀 (PROMO-004): the live 秒杀价 is the price, everywhere this port is read.
-    const flash = await flashSalePrices(db, skus, now);
+    const flash =
+      mode === 'count' ? new Map<number, never>() : await flashSalePrices(db, skus, now);
 
     for (const sku of skus.values()) {
       const product = products.get(sku.productId);

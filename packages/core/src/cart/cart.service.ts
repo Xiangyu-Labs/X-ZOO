@@ -1,3 +1,4 @@
+import { lockCart } from '../kernel/cart-lock.repo';
 import type {
   CartAddBody,
   CartCount,
@@ -57,12 +58,18 @@ interface EnrichedRow {
   subtotal: Money;
 }
 
-async function loadCart(ctx: Ctx, db: DbOrTx, userId: number): Promise<EnrichedRow[]> {
-  const rows = await repo.listByUser(db, { userId, limit: MAX_CART_ROWS });
+async function loadCart(
+  ctx: Ctx,
+  db: DbOrTx,
+  userId: number,
+  countOnly = false,
+): Promise<EnrichedRow[]> {
+  const rows = await repo.listByUser(db, { userId });
   const skus = await resolveCatalogPort().getSkusForSale(
     db,
     rows.map((row) => row.skuId),
     ctx.clock.now(),
+    countOnly ? 'count' : 'cart',
   );
   const purchased = await lifetimePurchases(db, userId, [...skus.values()]);
   return rows.map((row) => {
@@ -126,6 +133,20 @@ function toCartItem(entry: EnrichedRow): CartItem {
     subtotal: entry.subtotal.toString(),
     stock: sku?.stock ?? 0,
     quantityRule: entry.quantityRule,
+    ...(sku
+      ? {
+          minQuantity: sku.minPurchaseQuantity,
+          maxQuantity: Math.max(
+            0,
+            Math.min(
+              sku.stock,
+              capFor(sku) -
+                (entry.quantityRule?.kind === 'lifetime' ? (entry.quantityRule.purchased ?? 0) : 0),
+            ),
+          ),
+        }
+      : {}),
+
     createdAt: entry.row.createdAt.toISOString(),
   };
 }
@@ -140,7 +161,12 @@ function countOf(entries: readonly EnrichedRow[]): CartCount {
   };
 }
 
-function listOf(entries: readonly EnrichedRow[], query: CartListQuery): CartList {
+async function listOf(
+  ctx: Ctx,
+  db: DbOrTx,
+  entries: readonly EnrichedRow[],
+  query: CartListQuery,
+): Promise<CartList> {
   const filtered = entries.filter((entry) =>
     query.filter === 'available'
       ? entry.available
@@ -150,8 +176,37 @@ function listOf(entries: readonly EnrichedRow[], query: CartListQuery): CartList
   );
   const start = (query.page - 1) * query.pageSize;
   const selected = entries.filter((entry) => entry.available && entry.row.isSelected);
+  let checkoutProblem = '';
+  const totals = new Map<number, number>();
+  for (const { row, sku, quantityRule } of selected) {
+    if (!sku) continue;
+    if (sku.customForm?.length && selected.length > 1) {
+      checkoutProblem = '有定制信息的商品请单独结算';
+      break;
+    }
+    const quantity = (totals.get(sku.productId) ?? 0) + row.quantity;
+    totals.set(sku.productId, quantity);
+    const purchased = quantityRule?.kind === 'lifetime' ? (quantityRule.purchased ?? 0) : 0;
+    if (
+      sku.purchaseLimitMode !== 'none' &&
+      sku.purchaseLimitQuantity !== null &&
+      quantity + purchased > sku.purchaseLimitQuantity
+    ) {
+      checkoutProblem = `「${sku.productName}」所选规格合计超出限购数量，请调整`;
+      break;
+    }
+  }
+  if (!checkoutProblem && totals.size) {
+    const blocked = await resolveCatalogPort().previewBlockedProducts?.(
+      ctx,
+      [...totals.keys()],
+      db,
+    );
+    if (blocked?.size) checkoutProblem = '有商品正在参加限购活动，请取消勾选或进入商品详情购买';
+  }
 
   return {
+    ...(checkoutProblem ? { checkoutProblem } : {}),
     items: filtered.slice(start, start + query.pageSize).map(toCartItem),
     total: filtered.length,
     page: query.page,
@@ -178,12 +233,12 @@ function refuse(refusal: QuantityRefusal): never {
 
 export async function list(ctx: Ctx, query: CartListQuery): Promise<CartList> {
   const userId = requireUserId(ctx);
-  return listOf(await loadCart(ctx, ctx.db, userId), query);
+  return listOf(ctx, ctx.db, await loadCart(ctx, ctx.db, userId), query);
 }
 
 export async function count(ctx: Ctx): Promise<CartCount> {
   const userId = requireUserId(ctx);
-  return countOf(await loadCart(ctx, ctx.db, userId));
+  return countOf(await loadCart(ctx, ctx.db, userId, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -194,8 +249,13 @@ async function skuOrRefuse(ctx: Ctx, db: DbOrTx, skuId: number): Promise<SkuForS
   const skus = await resolveCatalogPort().getSkusForSale(db, [skuId], ctx.clock.now());
   const sku = skus.get(skuId);
   if (!sku || sku.deleted || !sku.onSale) throw new DomainError('CART_SKU_NOT_AVAILABLE');
-  await resolveCatalogPort().assertPurchase?.(ctx, db, [sku.productId], 'normal');
-  return sku;
+  const catalog = resolveCatalogPort();
+  if (!catalog.assertPurchase) return sku;
+  await catalog.assertPurchase(ctx, db, [sku.productId], 'normal');
+  const fresh = (await catalog.getSkusForSale(db, [skuId], ctx.clock.now(), 'cart')).get(skuId);
+  if (!fresh || fresh.productId !== sku.productId || fresh.deleted || !fresh.onSale)
+    throw new DomainError('CART_SKU_NOT_AVAILABLE');
+  return fresh;
 }
 
 /**
@@ -213,8 +273,13 @@ export async function addItem(ctx: Ctx, body: CartAddBody): Promise<CartMutation
   const skuId = fromId(body.skuId);
 
   const entries = await ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     const sku = await skuOrRefuse(ctx, tx, skuId);
     const existing = await repo.findBySku(tx, { userId, skuId });
+    if (sku.customForm?.length) throw new DomainError('CART_CUSTOM_FORM');
+    if (!existing && (await repo.full(tx, userId, MAX_CART_ROWS)))
+      throw new DomainError('CART_FULL');
+
     const wanted = (existing?.quantity ?? 0) + body.quantity;
 
     const refusal = refuseQuantity(sku, wanted);
@@ -276,6 +341,7 @@ export async function updateItem(
   const wantedSkuId = body.skuId === undefined ? null : fromId(body.skuId);
 
   const changed = await ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     const row = await repo.findForUser(tx, { id, userId });
     if (!row) throw new DomainError('CART_ITEM_NOT_FOUND');
 
@@ -355,6 +421,7 @@ export async function removeItem(ctx: Ctx, params: { id: string }): Promise<Cart
   const id = fromId(params.id);
 
   const entries = await ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     const removed = await repo.remove(tx, { userId, ids: [id] });
     if (removed === 0) throw new DomainError('CART_ITEM_NOT_FOUND');
     return loadCart(ctx, tx, userId);
@@ -370,6 +437,7 @@ export async function removeItems(
   const userId = requireUserId(ctx);
 
   return ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     if (body.unavailableOnly) {
       const loaded = await loadCart(ctx, tx, userId);
       const ids = loaded.filter((entry) => !entry.available).map((entry) => entry.row.id);
@@ -397,6 +465,7 @@ export async function setSelection(ctx: Ctx, body: CartSelectionBody): Promise<C
   const userId = requireUserId(ctx);
 
   const entries = await ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     if (body.all) {
       const loaded = await loadCart(ctx, tx, userId);
       const ids = loaded
@@ -421,7 +490,7 @@ export async function setSelection(ctx: Ctx, body: CartSelectionBody): Promise<C
 
   // The whole cart, not a first page: the storefront puts this answer in place of the cart it
   // shows, and a 20-row page would drop every row past the 20th from it.
-  return listOf(entries, { page: 1, pageSize: MAX_CART_ROWS, filter: 'all' });
+  return listOf(ctx, ctx.db, entries, { page: 1, pageSize: MAX_CART_ROWS, filter: 'all' });
 }
 
 function isPromotionBlockedError(error: unknown): boolean {
@@ -469,6 +538,7 @@ export async function rebuy(ctx: Ctx, body: CartRebuyBody): Promise<CartRebuyRes
   const lines = await rebuyLines(ctx, { orderId: fromId(body.orderId), userId });
 
   return ctx.withTx(async (tx) => {
+    await lockCart(tx, userId);
     const skus = await resolveCatalogPort().getSkusForSale(
       tx,
       lines.map((line) => line.skuId),
@@ -491,23 +561,51 @@ export async function rebuy(ctx: Ctx, body: CartRebuyBody): Promise<CartRebuyRes
       tx,
       eligible.map((entry) => entry.sku.productId),
     );
-    const additions: repo.AddUnits[] = [];
 
-    for (const { line, sku } of eligible) {
-      if (blocked.has(sku.productId)) {
+    const locked = await resolveCatalogPort().getSkusForSale(
+      tx,
+      eligible.map((e) => e.line.skuId),
+      ctx.clock.now(),
+      'cart',
+    );
+    const bought = await lifetimePurchases(tx, userId, [...locked.values()]);
+    const rows = await repo.listByUser(tx, { userId });
+    const counts = new Map(rows.map((row) => [row.skuId, row.quantity]));
+    const amounts = new Map<number, number>();
+    for (const row of rows)
+      amounts.set(row.productId, (amounts.get(row.productId) ?? 0) + row.quantity);
+    const additions: repo.AddUnits[] = [];
+    for (const { line, sku: initial } of eligible) {
+      const sku = locked.get(line.skuId);
+      if (
+        !sku ||
+        blocked.has(initial.productId) ||
+        sku.productId !== initial.productId ||
+        sku.deleted ||
+        !sku.onSale ||
+        sku.customForm?.length ||
+        (!counts.has(line.skuId) && counts.size >= MAX_CART_ROWS)
+      ) {
         skipped.push(toId(line.skuId));
         continue;
       }
-      const quantity = Math.min(line.quantity, capFor(sku), Math.max(1, sku.stock));
-      additions.push({
-        userId,
-        productId: sku.productId,
-        skuId: sku.skuId,
-        quantity,
-        cap: capFor(sku),
-      });
+      const before = counts.get(line.skuId) ?? 0;
+      const all = amounts.get(sku.productId) ?? 0;
+      const purchased = bought.get(sku.productId) ?? 0;
+      const headroom =
+        sku.purchaseLimitMode === 'none' || sku.purchaseLimitQuantity === null
+          ? capFor(sku)
+          : sku.purchaseLimitQuantity - purchased - all;
+      const cap = Math.min(capFor(sku), sku.stock, before + headroom);
+      const quantity = Math.min(line.quantity, cap - before);
+      if (quantity < 1 || refuseQuantity(sku, before + quantity)) {
+        skipped.push(toId(line.skuId));
+        continue;
+      }
+      counts.set(line.skuId, before + quantity);
+      amounts.set(sku.productId, all + quantity);
+      additions.push({ userId, productId: sku.productId, skuId: line.skuId, quantity, cap });
     }
-
     await repo.addRebuyUnits(tx, additions);
     return {
       added: additions.length,

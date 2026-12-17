@@ -443,6 +443,10 @@ describe('PROMO-004 — 限时秒杀 prices ordinary checkout only inside its wi
 
     harness.clock.set(FLASH_START);
     const page = await storefront.productDetail(harness.ctx, { id: product.id });
+    expect((await storefront.productSkus(ctx, { id: product.id })).skus[0]).toMatchObject({
+      price: '59.00',
+      originalPrice: '99.00',
+    });
     expect(page.promotion).toMatchObject({
       kind: 'flashsale',
       price: '59.00',
@@ -468,6 +472,7 @@ describe('PROMO-004 — 限时秒杀 prices ordinary checkout only inside its wi
 
     harness.clock.set(FLASH_END);
     expect((await storefront.productDetail(harness.ctx, { id: product.id })).promotion).toBeNull();
+    expect((await storefront.productSkus(ctx, { id: product.id })).skus[0]?.price).toBe('99.00');
     expect((await order.preview(ctx, checkoutPreviewBody.parse(buyNow(skuId)))).payableAmount).toBe(
       '99.00',
     );

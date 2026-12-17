@@ -1,3 +1,4 @@
+import { lockCart } from '../kernel/cart-lock.repo';
 import type {
   CheckoutCreateBody,
   CheckoutKind,
@@ -194,6 +195,8 @@ async function requestedLines(
     userId,
     cartItemIds: input.cartItemIds.map(fromId),
   });
+  if (input.cartItemIds.length && rows.length !== new Set(input.cartItemIds).size)
+    throw new DomainError('ORDER_ITEM_UNAVAILABLE', { message: '购物车已变更，请重新选择商品' });
   return rows.map((row) => ({
     cartItemId: row.cartItemId,
     skuId: row.skuId,
@@ -312,20 +315,23 @@ async function gatherAdjustments(
 
   if (userCouponId !== null) {
     const activity = splitAdjustments(lines, out).perLine;
+    const balances = lines.map((line, index) => ({
+      subtotal: line.subtotal.sub(activity[index] ?? Money.ZERO),
+    }));
     const quoted = await coupon.quote(reading, {
       userCouponId,
       userId,
       lines: lines.map((line, index) => ({
         productId: line.sku.productId,
         categoryIds: line.sku.categoryIds,
-        amount: line.subtotal.sub(activity[index] ?? Money.ZERO),
+        amount: balances[index]!.subtotal,
       })),
     });
     out.push(
       couponAdjustment({
         label: '优惠券抵扣',
         discount: quoted.discount,
-        lines,
+        lines: balances,
         eligibleLineIndexes: quoted.eligibleLineIndexes,
       }),
     );
@@ -353,6 +359,9 @@ async function quoteFreight(
 }
 
 function customFormFieldsOf(lines: readonly DraftLine[]): CustomFormField[] {
+  if (lines.length > 1 && lines.some((line) => line.sku.customForm?.length))
+    throw new DomainError('ORDER_CUSTOM_FORM_SEPARATE');
+
   const seen = new Map<string, CustomFormField>();
   for (const line of lines) {
     for (const field of line.sku.customForm ?? []) {
@@ -388,6 +397,8 @@ async function buildDraft(
 ): Promise<Draft> {
   const requested = await requestedLines(db, userId, input);
   if (requested.length === 0) throw new DomainError('ORDER_EMPTY');
+  if (requested.length > 300)
+    throw new DomainError('ORDER_ITEM_UNAVAILABLE', { message: '购物车商品较多，请分批结算' });
 
   const catalog = resolveCatalogPort();
   let skus = await catalog.getSkusForSale(
@@ -410,10 +421,34 @@ async function buildDraft(
       ctx.clock.now(),
     );
   }
-  const purchased = await repo.purchasedQuantity(db, {
-    userId,
-    productIds: [...skus.values()].map((sku) => sku.productId),
-  });
+
+  if (input.source === 'cart' && 'rollback' in db) {
+    const locked = await repo.selectCartLines(db, {
+      userId,
+      cartItemIds: input.cartItemIds.map(fromId),
+      lock: true,
+    });
+    if (
+      locked.length !== requested.length ||
+      locked.some(
+        (row, i) =>
+          row.cartItemId !== requested[i]?.cartItemId ||
+          row.skuId !== requested[i]?.skuId ||
+          row.quantity !== requested[i]?.quantity,
+      )
+    )
+      throw new DomainError('ORDER_ITEM_UNAVAILABLE', { message: '购物车已变更，请重新选择商品' });
+  }
+  const limited = [
+    ...new Set(
+      [...skus.values()]
+        .filter((sku) => sku.purchaseLimitMode === 'lifetime' && sku.purchaseLimitQuantity !== null)
+        .map((sku) => sku.productId),
+    ),
+  ];
+  const purchased = limited.length
+    ? await repo.purchasedQuantity(db, { userId, productIds: limited })
+    : new Map<number, number>();
 
   const perProduct = new Map<number, number>();
   for (const line of requested) {
@@ -473,6 +508,14 @@ async function buildDraft(
     kind: input.kind,
   });
   const discount = splitAdjustments(lines, adjustments);
+  if (
+    userCouponId !== null &&
+    !discount.applied.some(
+      (entry) => entry.source === 'coupon:discount' && entry.amount.isNegative(),
+    )
+  )
+    throw new DomainError('COUPON_NOT_APPLICABLE');
+
   const itemsAmount = goodsTotalOf(lines);
   const activityTemplate =
     (await getOrderKindHandler(input.kind)?.freightTemplateId?.(db, kindSelections(input))) ?? null;
@@ -587,10 +630,33 @@ function assertCustomFormComplete(
   answers: Record<string, unknown> | undefined,
 ): void {
   const missing = draft.customFormFields
-    .filter((field) => field.required)
     .filter((field) => {
-      const value = answers?.[field.key];
-      return value === undefined || value === null || value === '';
+      const v = answers?.[field.key];
+      if (v === undefined || v === null || v === '') return field.required;
+      if (field.type === 'checkbox')
+        return (
+          !Array.isArray(v) ||
+          (field.required && !v.length) ||
+          v.some(
+            (value) =>
+              typeof value !== 'string' || !value.trim() || !field.options?.includes(value),
+          )
+        );
+      if (field.type === 'image') return true;
+      if (field.type === 'number')
+        return (
+          !(typeof v === 'number' && Number.isFinite(v)) &&
+          !(typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) && Number.isFinite(Number(v)))
+        );
+      if (typeof v !== 'string' || !v.trim()) return true;
+      if (field.type === 'date')
+        return (
+          !/^\d{4}-\d{2}-\d{2}$/.test(v) ||
+          !Number.isFinite(Date.parse(v)) ||
+          new Date(v).toISOString().slice(0, 10) !== v
+        );
+      if (field.type === 'radio' || field.type === 'select') return !field.options?.includes(v);
+      return false;
     })
     .map((field) => field.key);
   if (missing.length > 0) {
@@ -664,6 +730,7 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
 
   const submit = () =>
     ctx.withTx(async (tx) => {
+      if (body.source === 'cart') await lockCart(tx, userId);
       const draft = await buildDraft(ctx, tx, userId, body);
       if (draft.addressRequired && draft.address === null) {
         throw new DomainError('ORDER_ADDRESS_REQUIRED');
@@ -789,7 +856,11 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
 
       if (handler) await handler.afterCreate(ctx, tx, order.id, kindMeta);
 
-      await repo.deleteCartLines(tx, { userId, cartItemIds: draft.cartItemIds });
+      const consumed = await repo.deleteCartLines(tx, { userId, cartItemIds: draft.cartItemIds });
+      if (consumed !== draft.cartItemIds.length)
+        throw new DomainError('ORDER_ITEM_UNAVAILABLE', {
+          message: '购物车已变更，请重新选择商品',
+        });
       await repo.insertStatusLog(tx, {
         orderId: order.id,
         changeType: 'created',

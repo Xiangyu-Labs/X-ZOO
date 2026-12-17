@@ -1420,6 +1420,10 @@ describe('favourites', () => {
     await storefront.favoriteAdd(ctx, { productId: gone.id });
     await service.adminProductSetStatus(asAdmin(), { id: gone.id }, { status: 'off_shelf' });
 
+    expect(await storefront.favoriteAddBatch(ctx, { productIds: [gone.id] })).toEqual({
+      added: 0,
+      items: [{ productId: gone.id, favorited: true }],
+    });
     // Newest first: the off-shelf one is page 1 on its own, not an empty page.
     const first = await storefront.favoriteList(ctx, { page: 1, pageSize: 1 });
     expect(first.total).toBe(2);

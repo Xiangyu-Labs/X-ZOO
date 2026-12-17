@@ -126,6 +126,8 @@ export const cartAddItem = defineRoute({
   errors: [
     'CATALOG_PROMOTION_CONFLICT',
     'CATALOG_PRESALE_REQUIRED',
+    'CART_FULL',
+    'CART_CUSTOM_FORM',
     'CART_SKU_NOT_AVAILABLE',
     'CART_OUT_OF_STOCK',
     'CART_VIRTUAL_CARD_QUANTITY',

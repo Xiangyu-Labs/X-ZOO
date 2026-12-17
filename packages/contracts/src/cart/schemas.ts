@@ -55,6 +55,9 @@ export const cartQuantityRule = z.object({
 export type CartQuantityRule = z.infer<typeof cartQuantityRule>;
 
 export const cartItem = z.object({
+  minQuantity: z.number().int().positive().optional(),
+  maxQuantity: z.number().int().nonnegative().optional(),
+
   id,
   productId: id,
   skuId: id,
@@ -112,6 +115,9 @@ export const cartItemExample = {
  * shopper ticked last week must not inflate it.
  */
 export const cartList = z.object({
+  /** A selection conflict can be resolved by unticking a row. Not an unavailable row. */
+  checkoutProblem: z.string().optional(),
+
   items: z.array(cartItem),
   total: z.number().int().min(0),
   page: z.number().int().min(1),
@@ -139,6 +145,9 @@ export const cartListExample = {
 } satisfies CartList;
 
 export const cartListQuery = pageQuery.extend({
+  // A normal cart is read in one coherent request; no client-side page stitching.
+  pageSize: z.coerce.number<number | string>().int().min(1).max(300).default(20),
+
   /** `available` hides the dead rows; the default shows everything. */
   filter: z.enum(['all', 'available', 'unavailable']).default('all'),
 });

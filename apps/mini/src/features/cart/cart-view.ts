@@ -10,7 +10,7 @@ export type ApplicableCoupons = ResponseOf<'coupon.applicableList'>;
 export const CHECKOUT_LIMIT = 200;
 
 /** One page at the contract's page-size ceiling. */
-export const CART_QUERY = { query: { pageSize: 100 } } as const;
+export const CART_QUERY = { query: { pageSize: 300 } } as const;
 
 /** The rows that can be checked out, and the greyed-out rest (失效商品). */
 export function splitCart(items: readonly CartItem[]): {
@@ -71,12 +71,15 @@ function ruleCeiling(item: CartItem): number | null {
 
 /** The stepper's ceiling on a live row: the stock, and a per-order or lifetime limit. */
 export function quantityCeiling(item: CartItem): number {
+  if (item.maxQuantity !== undefined)
+    return Math.max(1, Math.min(9999, item.stock, item.maxQuantity));
   const ceiling = ruleCeiling(item);
   return Math.max(1, ceiling === null ? item.stock : Math.min(item.stock, ceiling));
 }
 
 /** The stepper's floor on a live row: 1, or the product's minimum. */
 export function quantityFloor(item: CartItem): number {
+  if (item.minQuantity !== undefined) return item.minQuantity;
   const rule = item.quantityRule;
   return rule?.kind === 'min_purchase' ? Math.max(1, rule.limit) : 1;
 }
@@ -86,7 +89,8 @@ export function quantityFloor(item: CartItem): number {
  * or past a quantity rule that some quantity still meets. The quantity to change it to.
  */
 export function rescueQuantity(item: CartItem): number | null {
-  if (item.state === 'out_of_stock' && item.stock > 0) return item.stock;
+  if (item.state === 'out_of_stock' && item.stock > 0)
+    return quantityCeiling(item) >= quantityFloor(item) ? quantityCeiling(item) : null;
   if (item.state !== 'quantity_not_allowed') return null;
   const rule = item.quantityRule;
   // An older server says nothing more: the one rule it greyed rows for was the one-card limit.
@@ -94,6 +98,25 @@ export function rescueQuantity(item: CartItem): number | null {
   const target = rule.kind === 'min_purchase' ? rule.limit : ruleCeiling(item);
   if (target === null || target < 1 || target > item.stock) return null;
   return target === item.quantity ? null : target;
+}
+
+export function withSelection(
+  list: CartList,
+  body: { itemIds: string[]; all: boolean; isSelected: boolean },
+): CartList {
+  const ids = new Set(body.itemIds);
+  const items = list.items.map((item) =>
+    item.available && (body.all || ids.has(item.id))
+      ? { ...item, isSelected: body.isSelected }
+      : item,
+  );
+  const selected = items.filter((item) => item.available && item.isSelected);
+  return {
+    ...list,
+    items,
+    selectedQuantity: selected.reduce((n, item) => n + item.quantity, 0),
+    selectedTotal: fromCents(selected.reduce((n, item) => n + toCents(item.subtotal), 0)),
+  };
 }
 
 /** 全选's state: every available row ticked, some of them, or none. */

@@ -47,12 +47,26 @@ function Favorites() {
       confirmText: '取消收藏',
     });
     if (!ok) return;
+    let completed = 0,
+      removed = 0;
+    const ids = [...new Set(productIds)];
     try {
-      await remove.mutateAsync({ body: { productIds } });
+      while (completed < ids.length) {
+        const batch = ids.slice(completed, completed + 100);
+        const result = await remove.mutateAsync({ body: { productIds: batch } });
+        removed += result.removed;
+        completed += batch.length;
+      }
       selection.clear();
-      toast.success('已取消收藏');
+      if (removed === ids.length) toast.success('已取消收藏');
+      else toast.text(`已取消 ${removed} 件收藏，其他商品已不在收藏中`);
     } catch (error) {
-      toast.text(errorMessage(error));
+      selection.setAll(ids.slice(completed), true);
+      toast.text(
+        completed
+          ? `已取消 ${removed} 件收藏，剩余 ${ids.length - completed} 件请重试`
+          : errorMessage(error),
+      );
     }
   }
 

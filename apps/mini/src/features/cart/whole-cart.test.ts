@@ -28,13 +28,14 @@ function serveCart(all: ReturnType<typeof rows>) {
 }
 
 describe('the whole cart', () => {
-  it('reads past the first 100 rows, page by page', async () => {
+  it('reads past 100 rows as one snapshot', async () => {
     const seen = serveCart(rows(230));
     const cart = await readWholeCart(api);
     expect(cart.items).toHaveLength(230);
     expect(cart.items[229]?.id).toBe('1229');
     expect(cart.total).toBe(230);
-    expect(seen.map((request) => request.query.page)).toEqual(['1', '2', '3']);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.query.pageSize).toBe('300');
   });
 
   it('asks once when one page holds it all', async () => {

@@ -34,6 +34,28 @@ describe('我的收藏', () => {
     );
   });
 
+  it('removes all selected favourites in batches of at most 100', async () => {
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      product: { ...other, id: String(100 + i), name: `浴巾${i}` },
+      available: true,
+      createdAt: '2026-09-19T10:00:00+08:00',
+    }));
+    const batches: number[] = [];
+    serveApi({
+      'GET /api/v1/me/favorites': () => ({ body: page(items) }),
+      'POST /api/v1/me/favorites/deletions': (body) => {
+        const removed = (body as { productIds: string[] }).productIds.length;
+        batches.push(removed);
+        return { body: { removed } };
+      },
+    });
+    await renderPage(<FavoritesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '管理' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消收藏（101）' }));
+    await waitFor(() => expect(batches).toEqual([100, 1]));
+  }, 30000);
+
   it('draws a favourite taken off sale as 已下架, and still lets it be removed', async () => {
     const seen = serveApi({
       'GET /api/v1/me/favorites': () => ({

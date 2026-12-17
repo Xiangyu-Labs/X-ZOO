@@ -1,3 +1,4 @@
+import { flashSalePrices } from './catalog.flashsale';
 import { Money } from '../kernel/money';
 import { storefrontProductPromotion } from './catalog.promotion';
 import type { PageQuery } from '@shop/contracts/conventions';
@@ -279,6 +280,10 @@ export async function productSkus(
   ctx: Ctx,
   input: { id: string },
 ): Promise<{
+  minPurchaseQuantity: number;
+  purchaseLimitMode: 'none' | 'per_order' | 'lifetime';
+  purchaseLimitQuantity: number | null;
+
   productId: string;
   specMode: boolean;
   specs: { name: string; values: { value: string; imageUrl: string | null }[] }[];
@@ -293,14 +298,28 @@ export async function productSkus(
     repo.listVisibleSkus(ctx.db, productId),
   ]);
 
+  const prices = await flashSalePrices(
+    ctx.db,
+    new Map(skus.map((s) => [s.id, { price: s.price }])),
+    ctx.clock.now(),
+  );
   return {
     productId: String(productId),
     specMode: row.specMode,
+    minPurchaseQuantity: row.minPurchaseQuantity,
+    purchaseLimitMode: row.kind === 'virtual_card' ? 'per_order' : row.purchaseLimitMode,
+    purchaseLimitQuantity: row.kind === 'virtual_card' ? 1 : row.purchaseLimitQuantity,
+
     specs: specs.map((entry) => ({
       name: entry.spec.name,
       values: entry.values.map((value) => ({ value: value.value, imageUrl: value.imageUrl })),
     })),
-    skus: skus.map(toStorefrontSku),
+    skus: skus.map((sku) => {
+      const offer = prices.get(sku.id);
+      return offer
+        ? { ...toStorefrontSku(sku), price: offer.price, originalPrice: sku.price }
+        : toStorefrontSku(sku);
+    }),
   };
 }
 
@@ -440,16 +459,17 @@ export async function favoriteAddBatch(
   const productIds = [...new Set(body.productIds.map(Number))];
 
   return ctx.withTx(async (tx) => {
-    const { added, sellable } = await repo.addFavorites(tx, {
+    const { added } = await repo.addFavorites(tx, {
       userId,
       productIds,
       platform: platformOf(ctx),
     });
+    const favorites = await repo.favoriteIds(tx, userId, productIds);
     return {
       added,
       items: body.productIds.map((productId) => ({
         productId,
-        favorited: sellable.has(Number(productId)),
+        favorited: favorites.has(Number(productId)),
       })),
     };
   });
