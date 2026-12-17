@@ -14,6 +14,16 @@ import { comboKey } from './catalog.rules';
 import * as repo from './catalog.promotion.repo';
 
 type Kind = 'presale' | 'groupbuy' | 'flashsale';
+
+export type PromotionSubject = Pick<
+  AdminProductDetail,
+  'id' | 'name' | 'imageUrl' | 'sliderImages' | 'price'
+> & {
+  skus: Pick<
+    AdminProductDetail['skus'][number],
+    'id' | 'specValues' | 'price' | 'stock' | 'isVisible' | 'specText'
+  >[];
+};
 export interface ProductPromotionPort {
   candidates(
     ctx: Ctx,
@@ -23,7 +33,7 @@ export interface ProductPromotionPort {
   save(
     ctx: Ctx,
     input: {
-      product: AdminProductDetail;
+      product: PromotionSubject;
       activityId: string | null;
       settings: ProductPromotionSettings;
     },
@@ -190,7 +200,7 @@ export async function associateProductPromotion(
 export async function saveProductPromotion(
   ctx: Ctx,
   tx: Tx,
-  product: AdminProductDetail,
+  product: PromotionSubject,
   input: ProductPromotionInput,
 ): Promise<void> {
   const child = promotionTxContext(ctx, tx);
@@ -367,7 +377,7 @@ export async function assertProductPromotionPurchase(
   // single-row lock on writes) for the common buy-now / one-line preview.
   if (ids.length === 1) {
     const productId = ids[0]!;
-    if ('rollback' in db) await repo.lockPromotionProduct(db, productId);
+    if ('rollback' in db) await repo.lockPromotionProducts(db, ids);
     const state = await productPromotionState(promotionTxContext(ctx, db), productId);
     if (state.conflict) throw new DomainError('CATALOG_PROMOTION_CONFLICT');
     const candidate = state.candidates.find(

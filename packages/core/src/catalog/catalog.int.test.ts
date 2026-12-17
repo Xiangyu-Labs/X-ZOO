@@ -899,6 +899,32 @@ describe('products', () => {
     expect(saved.name).toBe('新标题');
   });
 
+  it('ranks per-product recommendations before global picks without self, duplicates or hidden products', async () => {
+    const a = await makeProduct(asAdmin(), { isRecommended: true });
+    const b = await makeProduct(asAdmin());
+    const c = await makeProduct(asAdmin(), { status: 'off_shelf' });
+    const d = await makeProduct(asAdmin(), { isRecommended: true });
+    const source = await makeProduct(asAdmin(), {
+      isRecommended: true,
+      recommendedProductIds: [c.id, b.id, a.id],
+    });
+    const page = await storefront.productList(harness.ctx, {
+      page: 1,
+      pageSize: 6,
+      feature: 'recommended',
+      recommendedFor: source.id,
+    });
+    expect(page.items.map((item) => item.id)).toEqual([b.id, a.id, d.id]);
+    expect(page.total).toBe(3);
+    const other = await storefront.productList(harness.ctx, {
+      page: 1,
+      pageSize: 6,
+      feature: 'recommended',
+      recommendedFor: a.id,
+    });
+    expect(other.items.map((item) => item.id)).not.toContain(b.id);
+  });
+
   it('refuses a duplicate SPU', async () => {
     await makeProduct(asAdmin(), { spu: 'SPU-1' });
     await expect(makeProduct(asAdmin(), { spu: 'SPU-1' })).rejects.toMatchObject({

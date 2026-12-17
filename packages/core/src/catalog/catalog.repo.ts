@@ -1,3 +1,5 @@
+import { currentDeals } from './catalog.flashsale.repo';
+import { lockPromotionProducts } from './catalog.promotion.repo';
 import { createHash } from 'node:crypto';
 import type { DbOrTx, Tx } from '@shop/db';
 import {
@@ -31,6 +33,7 @@ import {
   desc,
   eq,
   gt,
+  getTableColumns,
   gte,
   inArray,
   isNotNull,
@@ -43,7 +46,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 
-import { allOf, conditionalUpdate, lockRows, type ConditionalUpdateResult } from '../kernel/tx';
+import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
 import { likePattern } from './catalog.rules';
 import { getOrderFacts } from '../order/ports';
 
@@ -515,6 +518,7 @@ export interface StorefrontProductFilter {
   priceFrom?: string | undefined;
   priceTo?: string | undefined;
   feature?: 'hot' | 'new' | 'best' | 'benefit' | 'recommended' | undefined;
+  recommendedFor?: number | undefined;
   /**
    * A coupon's 指定商品 or 品类 scope (a shop-wide coupon passes none): named, or
    * filed directly under one of the categories — the rows the checkout reads.
@@ -547,12 +551,30 @@ const FEATURE_COLUMN = {
 export async function listSellableProducts(
   db: DbOrTx,
   args: StorefrontProductFilter & {
+    now: Date;
     offset: number;
     limit: number;
     sortBy?: 'price' | 'sales' | 'createdAt' | undefined;
     sortOrder?: 'asc' | 'desc' | undefined;
   },
 ): Promise<{ rows: ProductRow[]; total: number }> {
+  // Apply the same effective price before slicing a price-ranked page.
+  // General browsing keeps the cheap indexed order and page-local price read.
+  const priced =
+    args.priceFrom !== undefined || args.priceTo !== undefined || args.sortBy === 'price';
+  const deals = currentDeals(db, args.now, args.ids);
+  const price = priced
+    ? sql<string>`coalesce(${deals.deal},${products.price})`
+    : sql<string>`${products.price}`;
+  const forId = args.feature === 'recommended' ? args.recommendedFor : undefined;
+  const rank =
+    forId === undefined
+      ? undefined
+      : sql<number>`(
+    select r.sort_order from ${productRecommendations} r
+    join ${products} src on src.id=r.product_id and src.deleted_at is null and src.status='on_shelf'
+    where r.product_id=${forId} and r.recommended_product_id=${products.id}
+  )`;
   const where = allOf(
     eq(products.status, 'on_shelf'),
     liveProduct(),
@@ -562,9 +584,17 @@ export async function listSellableProducts(
           sql`${products.keyword} ilike ${likePattern(args.keyword)}`,
         )
       : undefined,
-    args.priceFrom ? gte(products.price, args.priceFrom) : undefined,
-    args.priceTo ? lte(products.price, args.priceTo) : undefined,
-    args.feature ? eq(FEATURE_COLUMN[args.feature], true) : undefined,
+    args.priceFrom ? gte(price, args.priceFrom) : undefined,
+    args.priceTo ? lte(price, args.priceTo) : undefined,
+    rank && forId !== undefined
+      ? and(
+          ne(products.id, forId),
+          gt(products.stock, 0),
+          or(isNotNull(rank), eq(products.isRecommended, true)),
+        )
+      : args.feature
+        ? eq(FEATURE_COLUMN[args.feature], true)
+        : undefined,
     args.categoryId !== undefined
       ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = ${args.categoryId})`
       : undefined,
@@ -587,7 +617,7 @@ export async function listSellableProducts(
 
   const column =
     args.sortBy === 'price'
-      ? products.price
+      ? price
       : args.sortBy === 'sales'
         ? products.sales
         : args.sortBy === 'createdAt'
@@ -595,11 +625,31 @@ export async function listSellableProducts(
           : products.sortOrder;
   const direction = args.sortOrder === 'asc' ? asc : desc;
   // An id list is its own order: the caller picked these, in this sequence.
-  const order =
-    args.ids !== undefined
+  const order = rank
+    ? [sql`${rank} asc nulls last`, direction(column), desc(products.id)]
+    : args.ids !== undefined
       ? [sql`array_position(${sql.param([...args.ids])}::bigint[], ${products.id})`]
       : [direction(column), desc(products.id)];
 
+  if (priced) {
+    const match = eq(products.id, deals.productId);
+    const [rows, counted] = await Promise.all([
+      db
+        .select({
+          ...getTableColumns(products),
+          price,
+          originalPrice: sql<string | null>`coalesce(${deals.own},${products.originalPrice})`,
+        })
+        .from(products)
+        .leftJoin(deals, match)
+        .where(where)
+        .orderBy(...order)
+        .offset(args.offset)
+        .limit(args.limit),
+      db.select({ total: count }).from(products).leftJoin(deals, match).where(where),
+    ]);
+    return { rows, total: counted[0]?.total ?? 0 };
+  }
   const [rows, counted] = await Promise.all([
     db
       .select()
@@ -868,29 +918,48 @@ export async function replaceGiftCoupons(
   }
 }
 
+export async function productGiftIds(db: DbOrTx, productId: number) {
+  return db
+    .select({ id: productGiftCoupons.templateId })
+    .from(productGiftCoupons)
+    .where(eq(productGiftCoupons.productId, productId))
+    .orderBy(asc(productGiftCoupons.sortOrder));
+}
+
+export async function promotionInputs(tx: Tx, product: ProductRow) {
+  const t = productSkus;
+  const skus = await tx
+    .select({
+      id: t.id,
+      specValues: t.specValues,
+      specText: t.specText,
+      stock: t.stock,
+      price: t.price,
+      isVisible: t.isVisible,
+    })
+    .from(t)
+    .where(eq(t.productId, product.id))
+    .orderBy(asc(t.sortOrder), asc(t.id));
+  return {
+    id: String(product.id),
+    name: product.name,
+    price: product.price,
+    imageUrl: product.imageUrl,
+    sliderImages: product.sliderImages,
+    skus: skus.map((sku) => ({ ...sku, id: String(sku.id) })),
+  };
+}
+
 export async function linkedIds(
   db: DbOrTx,
   productId: number,
 ): Promise<{
-  categoryIds: number[];
   labelIds: number[];
   protectionIds: number[];
   recommendedProductIds: number[];
   giftCouponIds: number[];
 }> {
-  const [categories, labels, protections, recommendations, gifts] = await Promise.all([
-    db
-      .select({ id: productCategoriesMap.categoryId })
-      .from(productCategoriesMap)
-      .innerJoin(
-        productCategories,
-        and(
-          eq(productCategoriesMap.categoryId, productCategories.id),
-          isNull(productCategories.deletedAt),
-        ),
-      )
-      .where(eq(productCategoriesMap.productId, productId))
-      .orderBy(asc(productCategoriesMap.categoryId)),
+  const [labels, protections, recommendations, gifts] = await Promise.all([
     db
       .select({ id: productLabelsMap.labelId })
       .from(productLabelsMap)
@@ -924,14 +993,9 @@ export async function linkedIds(
       )
       .where(eq(productRecommendations.productId, productId))
       .orderBy(asc(productRecommendations.sortOrder)),
-    db
-      .select({ id: productGiftCoupons.templateId })
-      .from(productGiftCoupons)
-      .where(eq(productGiftCoupons.productId, productId))
-      .orderBy(asc(productGiftCoupons.sortOrder)),
+    productGiftIds(db, productId),
   ]);
   return {
-    categoryIds: categories.map((r) => r.id),
     labelIds: labels.map((r) => r.id),
     protectionIds: protections.map((r) => r.id),
     recommendedProductIds: recommendations.map((r) => r.id),
@@ -2689,9 +2753,8 @@ export async function lockStockProducts(tx: Tx, skuIds: readonly number[]): Prom
     .select({ productId: productSkus.productId })
     .from(productSkus)
     .where(inArray(productSkus.id, [...skuIds]));
-  await lockRows(
+  await lockPromotionProducts(
     tx,
-    products,
     rows.map((row) => row.productId),
   );
 }

@@ -178,13 +178,8 @@ function liveWindow(now: Date) {
  * the same buyable SKU, never a cheaper hidden/sold-out variant. The outer
  * product also supplies the fallback when a cached page outlives a sale.
  */
-export async function cardPrices(
-  db: DbOrTx,
-  ids: readonly number[],
-  now: Date,
-): Promise<Map<number, { price: string; originalPrice: string | null }>> {
-  if (!ids.length) return new Map();
-  const deals = db
+export function currentDeals(db: DbOrTx, now: Date, ids?: readonly number[]) {
+  return db
     .selectDistinctOn([productSkus.productId], {
       productId: productSkus.productId,
       deal: sql<string>`${flashSaleActivitySkus.price}`.as('deal'),
@@ -209,7 +204,7 @@ export async function cardPrices(
     )
     .where(
       and(
-        inArray(productSkus.productId, [...ids]),
+        ids === undefined ? undefined : inArray(productSkus.productId, [...ids]),
         liveWindow(now),
         eq(productSkus.isVisible, true),
         gte(productSkus.stock, products.minPurchaseQuantity),
@@ -218,6 +213,15 @@ export async function cardPrices(
     )
     .orderBy(asc(productSkus.productId), asc(flashSaleActivitySkus.price), asc(productSkus.id))
     .as('deals');
+}
+
+export async function cardPrices(
+  db: DbOrTx,
+  ids: readonly number[],
+  now: Date,
+): Promise<Map<number, { price: string; originalPrice: string | null }>> {
+  if (!ids.length) return new Map();
+  const deals = currentDeals(db, now, ids);
   const rows = await db
     .select({
       id: products.id,
@@ -244,6 +248,7 @@ export async function cardPrices(
 }
 
 export interface ShownActivityRow {
+  minPurchaseQuantity: number;
   id: number;
   productId: number;
   title: string;
@@ -273,6 +278,10 @@ export async function shownActivities(
   const { now } = filters;
   const where = and(
     eq(flashSaleActivities.status, 'active'),
+    sql`exists (select 1 from ${flashSaleActivitySkus} deal
+      join ${productSkus} sku on sku.id=deal.sku_id
+      where deal.activity_id=${flashSaleActivities.id} and sku.product_id=${products.id}
+      and sku.is_visible and deal.price<sku.price)`,
     filters.upcoming ? undefined : lte(flashSaleActivities.startAt, now),
     gt(flashSaleActivities.endAt, now),
     eq(products.status, 'on_shelf'),
@@ -286,6 +295,7 @@ export async function shownActivities(
     .select({
       id: flashSaleActivities.id,
       productId: flashSaleActivities.productId,
+      minPurchaseQuantity: products.minPurchaseQuantity,
       title: flashSaleActivities.title,
       imageUrl: products.imageUrl,
       startAt: flashSaleActivities.startAt,

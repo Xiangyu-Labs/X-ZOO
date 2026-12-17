@@ -406,7 +406,7 @@ export type ProductSku = z.infer<typeof productSku>;
 export const productSkuInput = z.object({
   /** One value per spec: at most 5 specs, names and values as `productSpecInput` bounds them. */
   specValues: z
-    .record(z.string().max(64), z.string().max(64))
+    .record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(64))
     .refine((values) => Object.keys(values).length <= 5, '规格最多 5 项'),
   skuCode: z.string().trim().max(32).optional(),
   imageUrl: z.string().max(512).optional(),
@@ -431,9 +431,49 @@ export const productSkuInput = z.object({
 export type ProductSkuInput = z.infer<typeof productSkuInput>;
 
 /** Cartesian product of the spec axes, computed server-side so the editor cannot drift. */
-export const skuMatrixBody = z.object({
-  specs: z.array(productSpecInput).min(1).max(5),
-});
+
+export const MAX_SKU_ROWS = 500;
+
+// Combinations use structural keys, not a human-readable delimiter that an
+// operator is allowed to type. The display text has its own DB constraint.
+export function skuCombinationKey(values: Readonly<Record<string, string>>): string {
+  return JSON.stringify(
+    Object.keys(values)
+      .sort()
+      .map((key) => [key, values[key]]),
+  );
+}
+
+export function specMatrixProblem(specs: readonly ProductSpecInput[]): string | null {
+  if (new Set(specs.map((axis) => axis.name)).size !== specs.length) return '规格名称不能重复';
+  let count = 1;
+  for (const axis of specs) {
+    if (new Set(axis.values.map((item) => item.value)).size !== axis.values.length)
+      return '同一规格项的值不能重复';
+    count *= axis.values.length;
+    if (count > MAX_SKU_ROWS) return '规格组合不能超过 500 条';
+  }
+  // Only now materialize a bounded set. PostgreSQL also requires unique,
+  // short spec_text per product, even for distinct structural combinations.
+  let texts = [''];
+  for (const axis of specs) {
+    texts = texts.flatMap((previous) =>
+      axis.values.map(({ value }) => (previous ? previous + '|' + value : value)),
+    );
+    if (texts.some((text) => text.length > 255)) return '规格组合显示文字不能超过 255 个字符';
+    if (new Set(texts).size !== texts.length) return '规格组合的显示文字不能重复';
+  }
+  return null;
+}
+
+export const skuMatrixBody = z
+  .object({
+    specs: z.array(productSpecInput).min(1).max(5),
+  })
+  .superRefine(({ specs }, ctx) => {
+    const message = specMatrixProblem(specs);
+    if (message) ctx.addIssue({ code: 'custom', path: ['specs'], message });
+  });
 
 export const skuMatrixResult = z.object({
   rows: z.array(
@@ -549,7 +589,7 @@ export const adminProductForm = z
     /** `false` means one implicit SKU; `true` means the spec matrix below. */
     specMode: z.boolean().default(false),
     specs: z.array(productSpecInput).max(5).default([]),
-    skus: z.array(productSkuInput).min(1).max(500),
+    skus: z.array(productSkuInput).min(1).max(MAX_SKU_ROWS),
     freightMode: productFreightMode.default('template'),
     fixedFreight: clearable(money),
     shippingTemplateId: clearable(id),
@@ -654,11 +694,35 @@ export const adminProductForm = z
       if (value.specs.length === 0) {
         ctx.addIssue({ code: 'custom', path: ['specs'], message: '多规格商品至少要有一组规格' });
       }
+
       const axes = value.specs.map((s) => s.name);
-      if (new Set(axes).size !== axes.length) {
-        ctx.addIssue({ code: 'custom', path: ['specs'], message: '规格名称不能重复' });
-      }
+      const message = specMatrixProblem(value.specs);
+      if (message) ctx.addIssue({ code: 'custom', path: ['specs'], message });
+      const required = value.specs.reduce((n, axis) => n * axis.values.length, 1);
+      // The editor regenerates the whole product. A sparse save would
+      // silently recreate deleted combinations on the next edit.
+      if (value.skus.length !== required)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['skus'],
+          message: '规格组合尚未同步，请重新生成后保存',
+        });
       for (const [index, sku] of value.skus.entries()) {
+        if (Object.keys(sku.specValues).some((key) => !axes.includes(key)))
+          ctx.addIssue({
+            code: 'custom',
+            path: ['skus', index, 'specValues'],
+            message: '规格组合包含未声明的规格项',
+          });
+        for (const axis of value.specs) {
+          const selected = sku.specValues[axis.name];
+          if (selected !== undefined && !axis.values.some((option) => option.value === selected))
+            ctx.addIssue({
+              code: 'custom',
+              path: ['skus', index, 'specValues'],
+              message: '所选规格值不在规格项中，请重新生成',
+            });
+        }
         for (const axis of axes) {
           if (sku.specValues[axis] === undefined) {
             ctx.addIssue({
@@ -673,6 +737,8 @@ export const adminProductForm = z
       if (value.specs.length > 0) {
         ctx.addIssue({ code: 'custom', path: ['specs'], message: '单规格商品不需要规格组' });
       }
+      if (value.skus.some((sku) => Object.keys(sku.specValues).length !== 0))
+        ctx.addIssue({ code: 'custom', path: ['skus'], message: '单规格商品不需要规格值' });
       if (value.skus.length !== 1) {
         ctx.addIssue({ code: 'custom', path: ['skus'], message: '单规格商品只能有一条库存记录' });
       }
@@ -713,12 +779,7 @@ export const adminProductForm = z
       }
     }
 
-    const combos = value.skus.map((sku) =>
-      Object.keys(sku.specValues)
-        .sort()
-        .map((k) => `${k}=${sku.specValues[k]}`)
-        .join('|'),
-    );
+    const combos = value.skus.map((sku) => skuCombinationKey(sku.specValues));
     if (new Set(combos).size !== combos.length) {
       ctx.addIssue({ code: 'custom', path: ['skus'], message: '规格组合不能重复' });
     }
@@ -1167,6 +1228,8 @@ export const storefrontProductListQuery = pageQuery
     priceTo: money.optional(),
     /** The 精品/热卖/最新/促销 flags, as one key. */
     feature: z.enum(['hot', 'new', 'best', 'benefit', 'recommended']).optional(),
+    /** Curated, in-stock recommendations for an on-shelf product before global picks. */
+    recommendedFor: id.optional(),
     /**
      * Only the products this coupon **template** covers (`userCoupon.templateId`,
      * `claimableCoupon.templateId`) — 我的优惠券「去使用」. Shop-wide: every product;

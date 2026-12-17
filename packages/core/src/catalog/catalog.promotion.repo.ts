@@ -14,7 +14,9 @@ export async function lockPromotionProducts(tx: Tx, productIds: readonly number[
     .from(products)
     .where(inArray(products.id, [...productIds]))
     .orderBy(asc(products.id))
-    .for('update');
+    // Stock and pricing never change a product's key. Keep other writers
+    // exclusive while allowing the FK key-share lock of a view event.
+    .for('no key update');
 }
 export async function findPromotionLink(db: DbOrTx, productId: number) {
   const [row] = await db

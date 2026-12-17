@@ -123,6 +123,7 @@ export async function productList(
   }
 
   const { rows, total } = await repo.listSellableProducts(ctx.db, {
+    now: ctx.clock.now(),
     keyword: keyword || undefined,
     categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),
     labelId: query.labelId === undefined ? undefined : Number(query.labelId),
@@ -132,6 +133,7 @@ export async function productList(
     priceFrom: query.priceFrom,
     priceTo: query.priceTo,
     feature: query.feature,
+    recommendedFor: query.recommendedFor === undefined ? undefined : Number(query.recommendedFor),
     couponScope,
     sortBy: query.sortBy,
     sortOrder: query.sortOrder,
@@ -157,6 +159,10 @@ export async function productList(
     items: await withCartRule(
       ctx,
       rows.map((row) => toProductCard(row, labels.get(row.id) ?? [])),
+      {
+        pricesResolved:
+          query.priceFrom !== undefined || query.priceTo !== undefined || query.sortBy === 'price',
+      },
     ),
     total,
     page: query.page,
@@ -184,13 +190,13 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
 
   const userId = ctx.actor.kind === 'user' ? ctx.actor.id : null;
 
-  const [labels, specs, skus, params, protections, links, description, counts] = await Promise.all([
+  const [labels, specs, skus, params, protections, gifts, description, counts] = await Promise.all([
     repo.labelsFor(ctx.db, [productId]),
     repo.listSpecs(ctx.db, productId),
     repo.listVisibleSkus(ctx.db, productId),
     repo.listParams(ctx.db, productId),
     repo.protectionsFor(ctx.db, productId),
-    repo.linkedIds(ctx.db, productId),
+    repo.productGiftIds(ctx.db, productId),
     repo.findDescription(ctx.db, productId),
     repo.reviewCountsFor(ctx.db, [productId]),
   ]);
@@ -215,15 +221,25 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
         ...sku,
         stock: Math.min(sku.stock, owned.get(sku.skuId)!.stock),
       }));
-    if (campaign.promotion.skus.length > 0) {
-      campaign.promotion.price = campaign.promotion.skus
-        .map((sku) => Money.parse(sku.price))
-        .reduce(Money.min)
-        .toString();
+
+    const current = campaign.promotion;
+    const buyable = current.skus.filter((sku) => sku.stock >= row.minPurchaseQuantity);
+    if (current.kind === 'flashsale' && current.skus.length === 0) {
+      campaign.promotion = null;
+    } else {
+      const offers = current.kind === 'flashsale' && buyable.length ? buyable : current.skus;
+      const lowest = offers.reduce<(typeof offers)[number] | undefined>(
+        (best, sku) => (!best || Money.parse(sku.price).lt(Money.parse(best.price)) ? sku : best),
+        undefined,
+      );
+      if (lowest) {
+        current.price = lowest.price;
+        if (current.kind === 'flashsale') current.originalPrice = lowest.originalPrice;
+      }
+      current.canBuy = current.canBuy && buyable.length > 0;
     }
-    campaign.promotion.canBuy =
-      campaign.promotion.canBuy && campaign.promotion.skus.some((sku) => sku.stock > 0);
   }
+
   return {
     ...card,
     ...campaign,
@@ -267,7 +283,7 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
         scoreSum: 0,
       },
     ),
-    giftCouponIds: links.giftCouponIds.map(String),
+    giftCouponIds: gifts.map((row) => String(row.id)),
   };
 }
 

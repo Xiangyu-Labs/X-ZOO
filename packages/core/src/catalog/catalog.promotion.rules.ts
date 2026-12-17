@@ -1,4 +1,4 @@
-import type { AdminProductDetail } from '@shop/contracts/catalog/schemas';
+import type { PromotionSubject } from './catalog.promotion';
 import type { ProductPromotionSettings } from '@shop/contracts/catalog/promotion';
 import type { PresaleActivityDetail } from '@shop/contracts/presale/schemas';
 import type { GroupbuyActivityDetail } from '@shop/contracts/groupbuy/schemas';
@@ -9,7 +9,7 @@ import { DomainError } from '../kernel/errors';
 
 /** Shared defaults for the two campaign adapters. All amounts remain decimal strings. */
 export function productPromotionForm(
-  product: AdminProductDetail,
+  product: PromotionSubject,
   settings: ProductPromotionSettings,
   previous: PresaleActivityDetail | GroupbuyActivityDetail | null,
   now: Date,

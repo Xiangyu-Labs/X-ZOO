@@ -6,6 +6,7 @@ import { createTestCtx, forkTestCtx, runConcurrently, type TestCtx } from '@shop
 
 import type { Ctx } from '../kernel/context';
 import * as repo from './catalog.repo';
+import { lockPromotionProducts } from './catalog.promotion.repo';
 import * as service from './catalog.service';
 import * as reviews from './catalog.review.service';
 import { catalogStockPort } from './catalog.stock';
@@ -381,19 +382,11 @@ describe('a promotion sending everyone to one product page', () => {
     );
     const VIEWS = 8;
 
-    // Someone else holds the product row — an operator's edit, a stock
-    // reservation: an `UPDATE`, so the row lock is `FOR NO KEY UPDATE` — for
-    // the whole time the views arrive. A detail request that bumped
-    // `products.views` would queue behind it; one that only inserts an event
-    // does not (the event's foreign key takes `FOR KEY SHARE`, which an
-    // update of non-key columns does not block. Only deleting the product, or
-    // an explicit `FOR UPDATE`, would.)
-    const holder = await harness.db.handle.pool.connect();
-    let outcome: 'served' | 'queued on the row lock';
+    const skuId = await firstSkuId(harness, product.id);
     let report: Awaited<ReturnType<typeof runConcurrently<unknown>>> | undefined;
-    try {
-      await holder.query('begin');
-      await holder.query('update products set stock = stock where id = $1', [product.id]);
+    const outcome = await harness.ctx.withTx(async (tx) => {
+      await lockPromotionProducts(tx, [Number(product.id)]);
+      await repo.lockStockProducts(tx, [skuId]);
       const reads = runConcurrently(VIEWS, (index) =>
         storefront.productDetail(shoppers[index % shoppers.length]!, { id: product.id }),
       ).then((r) => {
@@ -403,11 +396,8 @@ describe('a promotion sending everyone to one product page', () => {
       const waited = new Promise<'queued on the row lock'>((resolve) =>
         setTimeout(() => resolve('queued on the row lock'), 5_000),
       );
-      outcome = await Promise.race([reads, waited]);
-    } finally {
-      await holder.query('rollback');
-      holder.release();
-    }
+      return Promise.race([reads, waited]);
+    });
 
     expect(outcome).toBe('served');
     expect(report!.rejected).toEqual([]);

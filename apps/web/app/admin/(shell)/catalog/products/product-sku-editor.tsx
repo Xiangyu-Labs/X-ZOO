@@ -17,6 +17,7 @@ import {
 } from 'antd';
 import { useEffect, useEffectEvent, useRef, useState, useDeferredValue } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { skuCombinationKey, skuMatrixBody } from '@shop/contracts/catalog/schemas';
 import { catalogAdminSkuMatrix } from '@shop/contracts/catalog/catalog.product.admin.contract';
 import { catalogAdminParamTemplateList } from '@shop/contracts/catalog/catalog.taxonomy.admin.contract';
 import type {
@@ -60,10 +61,7 @@ export function specTextOf(specValues: Record<string, string>, axes: readonly st
 
 /** Order-independent key, for matching a generated row to an existing SKU. */
 function comboKey(specValues: Record<string, string>): string {
-  return Object.keys(specValues)
-    .sort()
-    .map((key) => `${key}=${specValues[key]}`)
-    .join('|');
+  return skuCombinationKey(specValues);
 }
 
 /** A new row has no price yet: an empty box says 请填写售价 on save rather than selling at 0.00. */
@@ -414,8 +412,13 @@ export function SkuMatrixEditor({
       if (!quiet) void message.warning('请先填写完整的规格项和规格值');
       return;
     }
+    const parsed = skuMatrixBody.safeParse({ specs: target });
+    if (!parsed.success) {
+      if (!quiet) void message.warning(parsed.error.issues[0]?.message ?? '请检查规格项');
+      return;
+    }
     generate.mutate(
-      { body: { specs: target.map((spec) => ({ name: spec.name, values: spec.values })) } },
+      { body: parsed.data },
       {
         onSuccess: (result) => {
           if (specsKeyOf(target) !== specsKeyOf(latestSpecs.current)) return;

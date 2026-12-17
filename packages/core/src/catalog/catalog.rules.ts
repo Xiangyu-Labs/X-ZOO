@@ -1,3 +1,4 @@
+import { skuMatrixBody, skuCombinationKey } from '@shop/contracts/catalog/schemas';
 import type { ProductKind, ProductSpecInput } from '@shop/contracts/catalog/schemas';
 
 /**
@@ -35,6 +36,7 @@ export interface SkuCombination {
  */
 export function skuMatrix(specs: readonly ProductSpecInput[]): SkuCombination[] {
   if (specs.length === 0) return [];
+  specs = skuMatrixBody.parse({ specs }).specs;
   let rows: Record<string, string>[] = [{}];
   for (const spec of specs) {
     const next: Record<string, string>[] = [];
@@ -71,14 +73,6 @@ export function specTextOf(
 }
 
 /**
- * Separators no spec value will contain, written as two-character escapes
- * rather than as literal control bytes: a raw `\x1f` in a source file is
- * invisible in every diff and makes the whole file "binary" to grep.
- */
-const AXIS_SEPARATOR = '\\u001f';
-const PAIR_SEPARATOR = '\\u001e';
-
-/**
  * Order-independent identity of a spec combination.
  *
  * Used to match an incoming matrix row to the SKU already in the database, so
@@ -87,10 +81,7 @@ const PAIR_SEPARATOR = '\\u001e';
  * and orphan every cart row pointing at the old ids.
  */
 export function comboKey(specValues: Readonly<Record<string, string>>): string {
-  return Object.keys(specValues)
-    .sort()
-    .map((axis) => `${axis}${AXIS_SEPARATOR}${specValues[axis]}`)
-    .join(PAIR_SEPARATOR);
+  return skuCombinationKey(specValues);
 }
 
 // ---------------------------------------------------------------------------

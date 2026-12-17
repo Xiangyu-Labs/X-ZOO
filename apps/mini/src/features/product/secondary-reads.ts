@@ -15,9 +15,11 @@ export const claimableInput = (productId: string) => ({ query: { productId, page
 /** 评价: the first two reviews under the summary. */
 export const firstReviewsInput = (id: string) => ({ params: { id }, query: { pageSize: 2 } });
 
-/** 为你推荐: not tied to the product (one more than shown, as the product may be in it). */
+/** 为你推荐: separate caches per source product, including the store-wide fallback. */
 export const RECOMMENDED_STALE_TIME = 5 * 60_000;
-export const RECOMMENDED_INPUT = { query: { feature: 'recommended' as const, pageSize: 7 } };
+export const recommendedInput = (recommendedFor: string) => ({
+  query: { feature: 'recommended' as const, recommendedFor, pageSize: 7 },
+});
 
 /**
  * Starts 商品详情's secondary reads together with `catalog.productDetail`, from the id in the
@@ -47,7 +49,7 @@ export function usePrefetchProductReads(productId: string): void {
     }
     if (recommended) {
       void queryClient.prefetchQuery(
-        routeQueryOptions(api, 'catalog.productList', RECOMMENDED_INPUT, {
+        routeQueryOptions(api, 'catalog.productList', recommendedInput(productId), {
           staleTime: RECOMMENDED_STALE_TIME,
         }),
       );

@@ -569,6 +569,29 @@ describe('PROMO-004 — 限时秒杀 prices ordinary checkout only inside its wi
 });
 
 describe('限时秒杀 list — the 秒杀 page and the DIY 限时秒杀 block (#106)', () => {
+  it('filters, counts and ranks the effective price before paging', async () => {
+    const deal = await makeProduct(harness.ctx, { promotion: flash(0, '58.80') });
+    const ordinary = await makeProduct(harness.ctx);
+    const change = edit(ordinary);
+    change.skus[0]!.price = '70.00';
+    await service.adminProductUpdate(harness.ctx, { id: ordinary.id }, change);
+    const query = { page: 1, pageSize: 1, sortBy: 'price' as const, sortOrder: 'asc' as const };
+    harness.clock.set(FLASH_START);
+    const first = await storefront.productList(harness.ctx, query);
+    expect(first.items[0]).toMatchObject({ id: deal.id, price: '58.80' });
+    expect((await storefront.productList(harness.ctx, { ...query, priceTo: '60.00' })).total).toBe(
+      1,
+    );
+    expect(
+      (await storefront.productList(harness.ctx, { ...query, priceFrom: '60.00' })).items[0]?.id,
+    ).toBe(ordinary.id);
+    harness.clock.set(FLASH_END);
+    expect((await storefront.productList(harness.ctx, query)).items[0]?.id).toBe(ordinary.id);
+    expect((await storefront.productList(harness.ctx, { ...query, priceTo: '60.00' })).total).toBe(
+      0,
+    );
+  });
+
   it('#119: lists, search and category picks show only a current, available 秒杀 price and its own strike', async () => {
     const item = await makeProduct(harness.ctx, { name: '珍珠茶', promotion: flash(0, '58.80') });
     const cards = async () => {
@@ -699,7 +722,17 @@ describe('限时秒杀 list — the 秒杀 page and the DIY 限时秒杀 block (
     body.skus[0]!.price = '50.00';
     await service.adminProductUpdate(harness.ctx, { id: product.id }, body);
     harness.clock.set(FLASH_START);
-    expect((await flashSaleList(harness.ctx, { page: 1, pageSize: 20 })).items).toEqual([]);
+    expect(await flashSaleList(harness.ctx, { page: 1, pageSize: 20 })).toMatchObject({
+      items: [],
+      total: 0,
+    });
+    const detail = await storefront.productDetail(harness.ctx, { id: product.id });
+    expect(detail.promotion).toBeNull();
+    expect(detail.price).toBe('50.00');
+    const other = await makeProduct(harness.ctx, { promotion: flash() });
+    const page = await flashSaleList(harness.ctx, { page: 1, pageSize: 1 });
+    expect(page.total).toBe(1);
+    expect(page.items[0]?.productId).toBe(other.id);
   });
 });
 

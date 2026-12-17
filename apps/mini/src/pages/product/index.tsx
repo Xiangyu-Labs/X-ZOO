@@ -11,7 +11,7 @@ import { useCheckoutDraft } from '@/features/checkout/draft';
 import { ProductCoupons } from '@/features/product/product-coupons';
 import { ReviewItem } from '@/features/product/review-item';
 import {
-  RECOMMENDED_INPUT,
+  recommendedInput,
   RECOMMENDED_STALE_TIME,
   firstReviewsInput,
   usePrefetchProductReads,
@@ -764,7 +764,7 @@ function Reviews({ product }: { product: Product }) {
 }
 
 function Recommended({ productId }: { productId: string }) {
-  const list = useRouteQuery('catalog.productList', RECOMMENDED_INPUT, {
+  const list = useRouteQuery('catalog.productList', recommendedInput(productId), {
     staleTime: RECOMMENDED_STALE_TIME,
   });
   const items = (list.data?.items ?? []).filter((item) => item.id !== productId).slice(0, 6);

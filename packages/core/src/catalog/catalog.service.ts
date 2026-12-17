@@ -387,12 +387,7 @@ export async function adminProductCreate(
 
     const saved = await repo.findProduct(tx, row.id, { includeDeleted: true });
     if (body.promotion) {
-      await saveProductPromotion(
-        ctx,
-        tx,
-        await buildProductDetail(ctx, saved!, tx),
-        body.promotion,
-      );
+      await saveProductPromotion(ctx, tx, await repo.promotionInputs(tx, saved!), body.promotion);
     }
     return buildProductDetail(ctx, saved!, tx);
   });
@@ -443,12 +438,7 @@ export async function adminProductUpdate(
 
     const saved = await repo.findProduct(tx, id);
     if (body.promotion) {
-      await saveProductPromotion(
-        ctx,
-        tx,
-        await buildProductDetail(ctx, saved!, tx),
-        body.promotion,
-      );
+      await saveProductPromotion(ctx, tx, await repo.promotionInputs(tx, saved!), body.promotion);
     }
     return buildProductDetail(ctx, saved!, tx);
   });
@@ -1021,19 +1011,22 @@ export async function productCardsFor(
 export async function withCartRule<T extends ProductCard>(
   ctx: Ctx,
   cards: readonly T[],
+  options: { pricesResolved?: boolean } = {},
 ): Promise<T[]> {
   const blocked = await cartBlockedProductIds(
     ctx,
     cards.filter((card) => card.canAddToCart).map((card) => Number(card.id)),
   );
-  const prices = await productCardPrices(
-    ctx,
-    cards.map((card) => Number(card.id)),
-  );
+  const prices = options.pricesResolved
+    ? null
+    : await productCardPrices(
+        ctx,
+        cards.map((card) => Number(card.id)),
+      );
   return cards.map((card) =>
     blocked.has(Number(card.id))
       ? { ...card, canAddToCart: false }
-      : { ...card, ...prices.get(Number(card.id)) },
+      : { ...card, ...prices?.get(Number(card.id)) },
   );
 }
 

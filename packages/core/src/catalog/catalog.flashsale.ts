@@ -77,11 +77,13 @@ async function toCards(ctx: Ctx, rows: readonly repo.ShownActivityRow[]): Promis
         : [];
     });
     if (onSale.length === 0) return [];
-    let cheapest = onSale[0]!;
-    for (const item of onSale) {
+    const buyable = onSale.filter((item) => item.sku.stock >= row.minPurchaseQuantity);
+    const offers = buyable.length ? buyable : onSale;
+    let cheapest = offers[0]!;
+    for (const item of offers) {
       if (Money.parse(item.price).lt(Money.parse(cheapest.price))) cheapest = item;
     }
-    const stock = onSale.reduce((sum, item) => sum + item.sku.stock, 0);
+    const stock = buyable.reduce((sum, item) => sum + item.sku.stock, 0);
     return [
       {
         activityId: String(row.id),

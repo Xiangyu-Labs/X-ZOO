@@ -24,6 +24,29 @@ import {
 } from './catalog.rules';
 
 describe('skuMatrix', () => {
+  it('bounds the complete matrix before allocation and checks storage spelling', () => {
+    const axis = (name: string, n: number) => ({
+      name,
+      values: Array.from({ length: n }, (_, i) => ({ value: String(i) })),
+    });
+    expect(skuMatrix([axis('甲', 50), axis('乙', 10)])).toHaveLength(500);
+    expect(() => skuMatrix([axis('甲', 50), axis('乙', 11)])).toThrow(/500/);
+    expect(() =>
+      skuMatrix([{ name: '尺寸', values: [{ value: '中' }, { value: ' 中 ' }] }]),
+    ).toThrow(/重复/);
+    expect(() =>
+      skuMatrix(
+        ['甲', '乙', '丙', '丁'].map((name) => ({ name, values: [{ value: '长'.repeat(64) }] })),
+      ),
+    ).toThrow(/255/);
+    expect(() =>
+      skuMatrix([
+        { name: '甲', values: [{ value: '红' }, { value: '红|中' }] },
+        { name: '乙', values: [{ value: '中|大' }, { value: '大' }] },
+      ]),
+    ).toThrow(/重复/);
+  });
+
   it('multiplies the axes in declaration order', () => {
     const rows = skuMatrix([
       { name: '颜色', values: [{ value: '红' }, { value: '蓝' }] },
@@ -483,6 +506,21 @@ describe('the product form', () => {
       ],
     };
     expect(messages(multi)).toEqual([]);
+    expect(messages({ ...multi, skus: multi.skus.slice(0, 1) })).toContain(
+      '规格组合尚未同步，请重新生成后保存',
+    );
+    expect(
+      messages({
+        ...multi,
+        skus: [multi.skus[0]!, { ...multi.skus[1]!, specValues: { 尺码: 'S' } }],
+      }),
+    ).toContain('所选规格值不在规格项中，请重新生成');
+    expect(
+      messages({
+        ...multi,
+        skus: [multi.skus[0]!, { ...multi.skus[1]!, specValues: { 尺码: 'XL', 颜色: '红' } }],
+      }),
+    ).toContain('规格组合包含未声明的规格项');
 
     // A row that does not name every axis is not a combination.
     expect(
