@@ -1925,6 +1925,21 @@ describe('virtual cards', () => {
     expect((await repo.findSku(harness.ctx.db, skuId))!.stock).toBe(1);
     expect((await harness.ctx.db.select().from(productVirtualCards))[0]?.skuId).toBe(skuId);
   });
+  it('does not partially store a conflicting card batch and preserves the secret bytes', async () => {
+    const { product, skuId } = await makeCardProduct();
+    const key = { id: product.id };
+    const first = { cardNo: 'B1', cardSecret: ' s,\t，s ' };
+    await expect(
+      service.adminVirtualCardImport(asAdmin(), key, {
+        skuId: String(skuId),
+        cards: [first, { ...first, cardSecret: 'another' }],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await harness.ctx.db.select().from(productVirtualCards)).toHaveLength(0);
+    await service.adminVirtualCardImport(asAdmin(), key, { skuId: String(skuId), cards: [first] });
+    expect(await harness.ctx.db.select().from(productVirtualCards)).toMatchObject([first]);
+  });
+
   it('derives the stock from the pool and reports duplicates', async () => {
     const { product, skuId } = await makeCardProduct();
 

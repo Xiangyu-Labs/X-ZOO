@@ -753,9 +753,7 @@ export async function adminVirtualCardImport(
     const sku = await repo.findSku(tx, skuId);
     if (!sku || sku.productId !== productId) throw new DomainError('CATALOG_SKU_NOT_FOUND');
 
-    const incoming = dedupeByCardNo(
-      body.cards.map((card) => ({ ...card, cardNo: card.cardNo.trim() })),
-    );
+    const incoming = checkedCardBatch(body.cards);
     const existing = await repo.existingCardNos(tx, {
       skuId,
       cardNos: incoming.map((c) => c.cardNo),
@@ -821,11 +819,22 @@ export async function adminVirtualCardVoid(
   });
 }
 
-function dedupeByCardNo(
-  cards: readonly { cardNo: string; cardSecret?: string | undefined }[],
-): { cardNo: string; cardSecret?: string | undefined }[] {
+function checkedCardBatch(cards: VirtualCardImportBody['cards']): VirtualCardImportBody['cards'] {
   const seen = new Set<string>();
-  return cards.filter((card) => !seen.has(card.cardNo) && seen.add(card.cardNo));
+  for (const [index, card] of cards.entries()) {
+    if (!card.cardNo || card.cardNo !== card.cardNo.trim() || seen.has(card.cardNo)) {
+      throw new DomainError('VALIDATION_FAILED', {
+        details: [
+          {
+            field: `cards.${index}.cardNo`,
+            message: `第 ${index + 1} 行卡号为空、重复或含首尾空白`,
+          },
+        ],
+      });
+    }
+    seen.add(card.cardNo);
+  }
+  return cards;
 }
 
 function newCardKey(): string {

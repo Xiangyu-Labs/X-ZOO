@@ -68,11 +68,20 @@ describe('卡密库存', () => {
       { cardNo: '8800-1', cardSecret: '9f2a' },
       // A full-width comma is what a Chinese spreadsheet exports.
       { cardNo: '8800-2', cardSecret: '7b1c' },
-      // No secret is legal: some suppliers ship the number alone.
-      { cardNo: '8800-3' },
+      { cardNo: '8800-3', cardSecret: '  ' },
     ]);
   });
 
+  it('preserves internal separators and edge spaces and reports the original line, not its content', () => {
+    expect(parseCards('n1, a,b，\tc \r\nn2\tx\tz\nn3')).toEqual([
+      { cardNo: 'n1', cardSecret: ' a,b，\tc ' },
+      { cardNo: 'n2', cardSecret: 'x\tz' },
+      { cardNo: 'n3' },
+    ]);
+    for (const row of ['\tvalue', ',value', 'n1,other', ' n2,secret', '"n,2",secret']) {
+      expect(() => parseCards('n1,first\n\n' + row)).toThrow(/^第 3 行/);
+    }
+  });
   it('lists the pool for one product', async () => {
     const calls = stubApi();
     renderAdmin(<VirtualCardsPage productId="9" />, { identity: cardAdmin });

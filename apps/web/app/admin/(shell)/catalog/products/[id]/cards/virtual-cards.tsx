@@ -201,26 +201,10 @@ const MAX_CARDS = 1000;
 
 const importForm = z.object({
   skuId: z.string({ error: '请选择规格' }).min(1, '请选择规格'),
-  cards: z
-    .string()
-    .trim()
-    .min(1, '请粘贴至少一条卡密')
-    .superRefine((raw, ctx) => {
-      const cards = parseCards(raw);
-      if (cards.length > MAX_CARDS) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `单次最多导入 ${MAX_CARDS} 条，现在有 ${cards.length} 条，请分批导入`,
-        });
-        return;
-      }
-      const long = cards.findIndex(
-        (card) => card.cardNo.length > 255 || (card.cardSecret ?? '').length > 255,
-      );
-      if (long >= 0) {
-        ctx.addIssue({ code: 'custom', message: `第 ${long + 1} 条的卡号或卡密超过 255 个字` });
-      }
-    }),
+  cards: z.string().superRefine((raw, ctx) => {
+    const batch = readCards(raw);
+    if (batch.problem) ctx.addIssue({ code: 'custom', message: batch.problem });
+  }),
 });
 
 /** The textarea, and how many cards it holds as the operator pastes. */
@@ -236,7 +220,8 @@ function CardsInput({
   id?: string | undefined;
 }) {
   const text = typeof value === 'string' ? value : '';
-  const count = parseCards(text).length;
+  const { cards, problem } = readCards(text);
+  const count = cards.length;
   return (
     <>
       <Input.TextArea
@@ -247,8 +232,8 @@ function CardsInput({
         onChange={(event) => onChange(event.target.value)}
         placeholder={'8800-1234-5678,9f2a\n8800-1234-5679,7b1c'}
       />
-      <Typography.Text type={count > MAX_CARDS ? 'danger' : 'secondary'}>
-        已识别 {count} 条（上限 {MAX_CARDS}）
+      <Typography.Text type={text && problem ? 'danger' : 'secondary'}>
+        {text && problem ? problem : `已识别 ${count} 条（上限 ${MAX_CARDS}）`}
       </Typography.Text>
     </>
   );
@@ -296,7 +281,7 @@ function ImportModal({
           kind: 'custom',
           name: 'cards',
           label: '卡密',
-          help: `一行一条，格式「卡号,卡密」；只有卡号时卡密留空。单次最多 ${MAX_CARDS} 条。`,
+          help: `一行一条，以首个逗号、中文逗号或制表符分隔；后续内容（含空格和分隔符）按原文保留。不使用 CSV 引号。单次最多 ${MAX_CARDS} 条。`,
           render: (props) => <CardsInput {...props} />,
         },
       ]}
@@ -318,16 +303,36 @@ function ImportModal({
   );
 }
 
-/** `卡号,卡密` per line. Commas, tabs and full-width commas all separate. */
-export function parseCards(raw: string): { cardNo: string; cardSecret?: string }[] {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [cardNo, ...rest] = line.split(/[,\t，]/).map((part) => part.trim());
-      const cardSecret = rest.join('').trim();
-      return { cardNo: cardNo ?? '', ...(cardSecret ? { cardSecret } : {}) };
-    })
-    .filter((card) => card.cardNo.length > 0);
+interface PastedCard {
+  cardNo: string;
+  cardSecret?: string;
+}
+/** One unquoted number, then the verbatim remainder. A blank line is not a card. */
+function readCards(raw: string): { cards: PastedCard[]; problem?: string } {
+  const cards: PastedCard[] = [];
+  const seen = new Map<string, number>();
+  for (const [index, line] of raw.split(/\r\n?|\n/).entries()) {
+    if (!line.trim() && !line.includes('\t')) continue;
+    const n = index + 1;
+    const fail = (reason: string) => ({ cards, problem: `第 ${n} 行：${reason}` });
+    const cut = line.search(/[,\t，]/);
+    const cardNo = cut < 0 ? line : line.slice(0, cut);
+    const cardSecret = cut < 0 ? '' : line.slice(cut + 1);
+    if (!cardNo.trim()) return fail('缺少卡号');
+    if (cardNo.trim() !== cardNo || cardNo.includes('"'))
+      return fail('卡号含首尾空格或引号，请核对格式');
+    if (cardNo.length > 255 || cardSecret.length > 255) return fail('卡号或卡密超过 255 个字');
+    const earlier = seen.get(cardNo);
+    if (earlier !== undefined) return fail(`与第 ${earlier} 行卡号重复，请核对`);
+    if (cards.length === MAX_CARDS) return fail(`单次最多导入 ${MAX_CARDS} 条，请分批导入`);
+    seen.set(cardNo, n);
+    cards.push({ cardNo, ...(cardSecret ? { cardSecret } : {}) });
+  }
+  return cards.length ? { cards } : { cards, problem: '请粘贴至少一条卡密' };
+}
+
+export function parseCards(raw: string): PastedCard[] {
+  const result = readCards(raw);
+  if (result.problem) throw new Error(result.problem);
+  return result.cards;
 }

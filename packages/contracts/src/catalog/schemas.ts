@@ -929,7 +929,11 @@ export const virtualCardImportBody = z.object({
   cards: z
     .array(
       z.object({
-        cardNo: z.string().trim().min(1).max(255),
+        cardNo: z
+          .string()
+          .min(1)
+          .max(255)
+          .refine((no) => no === no.trim(), '卡号不能有首尾空白'),
         cardSecret: z.string().max(255).optional(),
       }),
     )
