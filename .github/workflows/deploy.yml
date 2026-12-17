@@ -37,7 +37,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: deploy-production
+  # GitHub can replace a pending run before the ship job's `if` is evaluated.
+  # Keep nightlies and unsuccessful CI out of the production queue.
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' ||
+         (github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success')) && 'deploy-production' ||
+        format('deploy-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
