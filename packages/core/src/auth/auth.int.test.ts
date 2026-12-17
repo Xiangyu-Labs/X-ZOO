@@ -423,6 +423,14 @@ describe('storefront sessions', () => {
 
     const [row] = await harness.ctx.db.select().from(userSessions);
     expect(row?.lastSeenAt?.getTime()).toBe(harness.clock.nowMs());
+    harness.clock.advance(30_000);
+    expect(await sessions.resolve(harness.ctx, issued.token)).not.toBeNull();
+    const [recent] = await harness.ctx.db.select().from(userSessions);
+    expect(recent?.lastSeenAt).toEqual(row?.lastSeenAt);
+    harness.clock.advance(30_000);
+    expect(await sessions.resolve(harness.ctx, issued.token)).not.toBeNull();
+    const [later] = await harness.ctx.db.select().from(userSessions);
+    expect(later?.lastSeenAt?.getTime()).toBe(harness.clock.nowMs());
   });
 
   it('REJECTS a session whose passwordVersion is stale, and revokes it on sight', async () => {

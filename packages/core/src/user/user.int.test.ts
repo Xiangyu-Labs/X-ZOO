@@ -795,6 +795,8 @@ describe('admin list', () => {
     const user = await makeUser({ account: '13800138111', phone: '13800138111' });
     const list = await admin.adminList(asAdmin(), { page: 1, pageSize: 20 });
     expect(list.items[0]?.phone).toBe('138****8111');
+    expect(list.items[0]?.account).toBe('138****8111');
+    expect(JSON.stringify(list.items[0])).not.toContain('13800138111');
 
     const detail = await admin.adminDetail(asAdmin(), { id: String(user.id) });
     expect(detail.phone).toBe('13800138111');

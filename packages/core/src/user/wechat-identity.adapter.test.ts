@@ -70,6 +70,29 @@ describe('wechatIdentityAdapter', () => {
     });
   });
 
+  it('normalizes a mainland number without the optional local field', async () => {
+    client.call.mockResolvedValue({
+      errcode: 0,
+      phone_info: { phoneNumber: '+8613800138000', countryCode: '86' },
+    });
+    await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).resolves.toMatchObject({
+      phone: '13800138000',
+    });
+  });
+
+  it('requires a supported calling code and consistent number fields', async () => {
+    for (const phone_info of [
+      { phoneNumber: '13800138000', countryCode: '60' },
+      { phoneNumber: '+8613800138000', purePhoneNumber: '13900139000' },
+      { purePhoneNumber: '123' },
+    ]) {
+      client.call.mockResolvedValue({ errcode: 0, phone_info });
+      await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).rejects.toMatchObject({
+        code: 'AUTH_WECHAT_CODE_INVALID',
+      });
+    }
+  });
+
   it('refuses a phone envelope whose errcode says the code is invalid', async () => {
     client.call.mockResolvedValue({ errcode: 40029, errmsg: 'invalid code' });
     await expect(wechatIdentityAdapter.miniPhoneNumber(ctx, 'p')).rejects.toMatchObject({

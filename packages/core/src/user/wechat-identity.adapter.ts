@@ -1,3 +1,4 @@
+import { phoneNumber } from '@shop/contracts/auth/storefront-schemas';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { getWechatClient, wechatRefusal } from '../wechat';
@@ -70,7 +71,18 @@ export const wechatIdentityAdapter: WechatIdentityPort = {
         details: { errcode: body.errcode ?? null },
       });
     }
-    return { phone, countryCode: info?.countryCode };
+    const value = phone.replace(/^\+?86(?=1[3-9]\d{9}$)/, '');
+    const full = info?.phoneNumber?.replace(/^\+?86(?=1[3-9]\d{9}$)/, '');
+    if (
+      (info?.countryCode !== undefined && !['86', '+86'].includes(info.countryCode)) ||
+      !phoneNumber.safeParse(value).success ||
+      (full !== undefined && full !== value)
+    ) {
+      throw new DomainError('AUTH_WECHAT_CODE_INVALID', {
+        message: '请使用中国大陆手机号重新授权',
+      });
+    }
+    return { phone: value, countryCode: info?.countryCode };
   },
 
   async oaCodeToUser(ctx: Ctx, code: string) {

@@ -27,6 +27,7 @@ import * as coupon from '../coupon';
 import { DAY } from '../kernel/clock';
 import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
+import { isUniqueViolation } from '../kernel/pg-errors';
 import { randomToken } from '../kernel/ids';
 import { fixedWindow, resetFixedWindow } from '../kernel/rate-limit';
 import { sendVerificationCode, verifyCode } from '../sms';
@@ -109,19 +110,40 @@ async function issueSession(
   meta: RequestMeta,
 ): Promise<StorefrontSession> {
   const config = await settings(ctx);
-  const issued = await sessionService(config).issue(ctx, {
-    userId: user.id,
-    passwordVersion: user.passwordVersion,
-    platform: platformOf(ctx),
-    userAgent: meta.userAgent ?? null,
+  return ctx.withTx(async (tx) => {
+    const current = await confirmIdentity(tx, user);
+    const issued = await sessionService(config).issue(
+      ctx,
+      {
+        userId: current.id,
+        passwordVersion: current.passwordVersion,
+        platform: platformOf(ctx),
+        userAgent: meta.userAgent ?? null,
+      },
+      tx,
+    );
+    await repo.touchLastLogin(tx, { id: current.id, ip: meta.ip ?? null, now: ctx.clock.now() });
+    const platforms = await repo.listPlatformsForUser(tx, current.id);
+    return {
+      token: issued.token,
+      expiresAt: issued.expiresAt.toISOString(),
+      user: toProfile(current, platforms),
+    };
   });
-  await repo.touchLastLogin(ctx.db, { id: user.id, ip: meta.ip ?? null, now: ctx.clock.now() });
-  const platforms = await repo.listPlatformsForUser(ctx.db, user.id);
-  return {
-    token: issued.token,
-    expiresAt: issued.expiresAt.toISOString(),
-    user: toProfile(user, platforms),
-  };
+}
+
+/** A successfully checked password or number proves only the observed owner and version. */
+async function confirmIdentity(tx: Tx, expected: repo.UserRow): Promise<repo.UserRow> {
+  const current = await repo.lockForIdentity(tx, expected.id);
+  if (
+    !current ||
+    current.passwordVersion !== expected.passwordVersion ||
+    current.phone !== expected.phone
+  ) {
+    throw new DomainError('AUTH_INVALID_CREDENTIALS');
+  }
+  assertUsable(current);
+  return current;
 }
 
 /** `active` and not cancelled. Checked only after credentials have been proven. */
@@ -300,7 +322,7 @@ export async function passwordLogin(
   // The caller's counter only: a guesser's progress against the account is not
   // wiped by the owner signing in.
   await resetFixedWindow(ctx.redis, keys.caller);
-  if (body.bindToken) await linkPendingToAccount(ctx, user.id, body.bindToken);
+  if (body.bindToken) await linkPendingToAccount(ctx, user, body.bindToken);
   return issueSession(ctx, user, meta);
 }
 
@@ -403,9 +425,9 @@ async function createUser(
     throw new DomainError('INTERNAL', { message: '无法生成唯一的账号，请重试' });
   }
   if (!inserted) {
-    const raced =
-      (input.phone !== null ? await repo.findByPhone(tx, input.phone) : null) ??
-      (await repo.findByAccountOrPhone(tx, input.account));
+    // An account alias can outlive a phone binding. Only the current phone
+    // index may identify the winner of a concurrent phone registration.
+    const raced = input.phone !== null ? await repo.findByPhone(tx, input.phone) : null;
     if (!raced) throw new DomainError('AUTH_PHONE_TAKEN');
     return { user: raced, created: false };
   }
@@ -529,6 +551,7 @@ export async function changePassword(ctx: Ctx, body: ChangePasswordBody): Promis
 async function applyNewPassword(ctx: Ctx, user: repo.UserRow, plain: string): Promise<void> {
   const hash = await hashPassword(plain);
   await ctx.withTx(async (tx) => {
+    await confirmIdentity(tx, user);
     const result = await repo.setPassword(tx, {
       id: user.id,
       hash,
@@ -666,7 +689,7 @@ export async function changePhone(ctx: Ctx, body: BindPhoneBody): Promise<{ ok: 
  * Point an account at a phone number.
  *
  * The account name follows the number when it is still the synthetic `wx_…`
- * one, so a WeChat shopper who binds their number can afterwards sign in with
+ * one or the previous phone itself, so a shopper can afterwards sign in with
  * it and a password. An account name somebody chose is left alone.
  */
 async function attachPhone(
@@ -675,20 +698,31 @@ async function attachPhone(
   phone: string,
   expect: string | null,
 ): Promise<void> {
-  await ctx.withTx(async (tx) => {
-    const holder = await repo.findByPhone(tx, phone);
-    if (holder && holder.id !== user.id) throw new DomainError('AUTH_PHONE_TAKEN');
-    const result = await repo.bindPhone(tx, {
-      id: user.id,
-      phone,
-      alsoSetAccount: isSyntheticAccount(user.account),
-      expectPhone: expect,
-      now: ctx.clock.now(),
+  await ctx
+    .withTx(async (tx) => {
+      await confirmIdentity(tx, user);
+      const holder = await repo.findByPhone(tx, phone);
+      if (holder && holder.id !== user.id) throw new DomainError('AUTH_PHONE_TAKEN');
+      const result = await repo.bindPhone(tx, {
+        id: user.id,
+        phone,
+        alsoSetAccount: isSyntheticAccount(user.account) || user.account === expect,
+        expectPhone: expect,
+        now: ctx.clock.now(),
+      });
+      // Lost to a concurrent bind on the same account, or the unique index
+      // refused because somebody else took the number a microsecond ago.
+      if (!result.won) throw new DomainError('AUTH_PHONE_TAKEN');
+    })
+    .catch((error: unknown) => {
+      if (
+        isUniqueViolation(error, 'users_phone_lower_uq') ||
+        isUniqueViolation(error, 'users_account_lower_uq')
+      ) {
+        throw new DomainError('AUTH_PHONE_TAKEN', { cause: error });
+      }
+      throw error;
     });
-    // Lost to a concurrent bind on the same account, or the unique index
-    // refused because somebody else took the number a microsecond ago.
-    if (!result.won) throw new DomainError('AUTH_PHONE_TAKEN');
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -792,7 +826,7 @@ async function signInWithIdentity(
     if (sibling) {
       const user = await reload(ctx, sibling.userId);
       assertUsable(user);
-      await ctx.withTx((tx) => linkIdentity(tx, ctx, user.id, pending));
+      await ctx.withTx((tx) => linkIdentity(tx, ctx, user, pending));
       return signedIn(await issueSession(ctx, user, meta), false);
     }
   }
@@ -815,7 +849,7 @@ async function signInWithIdentity(
         avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
         registerIp: meta.ip ?? null,
       });
-      await linkIdentity(tx, ctx, outcome.user.id, pending);
+      await linkIdentity(tx, ctx, outcome.user, pending);
       return outcome;
     });
   } catch (error) {
@@ -856,11 +890,12 @@ async function signInAfterIdentityRace(
 async function linkIdentity(
   tx: Tx,
   ctx: Ctx,
-  userId: number,
+  user: repo.UserRow,
   pending: PendingWechat,
 ): Promise<void> {
+  const current = await confirmIdentity(tx, user);
   const row = await repo.insertIdentity(tx, {
-    userId,
+    userId: current.id,
     platform: pending.platform,
     openid: pending.openid,
     unionid: pending.unionid,
@@ -883,9 +918,13 @@ async function linkIdentity(
  * account that already has an identity on that app) `AUTH_WECHAT_ALREADY_BOUND`,
  * and the token is not put back after a refused link.
  */
-async function linkPendingToAccount(ctx: Ctx, userId: number, bindToken: string): Promise<void> {
+async function linkPendingToAccount(
+  ctx: Ctx,
+  user: repo.UserRow,
+  bindToken: string,
+): Promise<void> {
   const pending = await takePending(ctx, bindToken);
-  await ctx.withTx((tx) => linkIdentity(tx, ctx, userId, pending));
+  await ctx.withTx((tx) => linkIdentity(tx, ctx, user, pending));
 }
 
 /** Finish a parked sign-in with a verified phone number. */
@@ -900,8 +939,8 @@ async function completeWithPhone(
 
   if (existing) {
     assertUsable(existing);
-    await ctx.withTx((tx) => linkIdentity(tx, ctx, existing.id, pending));
-    return signedIn(await issueSession(ctx, await reload(ctx, existing.id), meta), false);
+    await ctx.withTx((tx) => linkIdentity(tx, ctx, existing, pending));
+    return signedIn(await issueSession(ctx, existing, meta), false);
   }
 
   let created: Awaited<ReturnType<typeof createUser>>;
@@ -915,7 +954,7 @@ async function completeWithPhone(
         avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
         registerIp: meta.ip ?? null,
       });
-      await linkIdentity(tx, ctx, outcome.user.id, pending);
+      await linkIdentity(tx, ctx, outcome.user, pending);
       return outcome;
     });
   } catch (error) {

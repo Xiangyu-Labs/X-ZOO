@@ -89,6 +89,15 @@ const userColumns = {
 // users: reads
 // ---------------------------------------------------------------------------
 
+/**
+ * Serialize identity-sensitive writes with rebind, password changes and
+ * cancellation. Never carry a result of a slow provider call across this lock.
+ */
+export async function lockForIdentity(tx: Tx, id: number): Promise<UserRow | null> {
+  const [row] = await tx.select(userColumns).from(users).where(eq(users.id, id)).for('update');
+  return (row as UserRow | undefined) ?? null;
+}
+
 export async function findById(db: DbOrTx, id: number): Promise<UserRow | null> {
   const rows = await db.select(userColumns).from(users).where(eq(users.id, id)).limit(1);
   return (rows[0] as UserRow | undefined) ?? null;

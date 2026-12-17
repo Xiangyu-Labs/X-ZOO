@@ -11,6 +11,7 @@ export interface UserSessionRow {
   platform: string;
   expiresAt: Date;
   revokedAt: Date | null;
+  lastSeenAt: Date | null;
 }
 
 export async function insert(
@@ -55,6 +56,7 @@ export async function findLive(
       platform: userSessions.platform,
       expiresAt: userSessions.expiresAt,
       revokedAt: userSessions.revokedAt,
+      lastSeenAt: userSessions.lastSeenAt,
     })
     .from(userSessions)
     .where(
@@ -68,8 +70,20 @@ export async function findLive(
   return rows[0] ?? null;
 }
 
+export const SEEN_WINDOW_MS = 60_000;
+
 export async function touch(db: DbOrTx, id: number, now: Date): Promise<void> {
-  await db.update(userSessions).set({ lastSeenAt: now }).where(eq(userSessions.id, id));
+  const cutoff = new Date(now.getTime() - SEEN_WINDOW_MS);
+  await db
+    .update(userSessions)
+    .set({ lastSeenAt: now })
+    .where(
+      and(
+        eq(userSessions.id, id),
+        isNull(userSessions.revokedAt),
+        sql`(${userSessions.lastSeenAt} IS NULL OR ${userSessions.lastSeenAt} <= ${cutoff})`,
+      ),
+    );
 }
 
 export async function revokeByHash(db: DbOrTx, tokenHash: string, now: Date): Promise<number> {

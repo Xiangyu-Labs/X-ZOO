@@ -719,6 +719,7 @@ describe('phone binding', () => {
     await auth.changePhone(asUser(userId), { phone: OTHER_PHONE, code });
     const after = await repo.findById(harness.ctx.db, userId);
     expect(after!.phone).toBe(OTHER_PHONE);
+    expect(after!.account).toBe(OTHER_PHONE);
   });
 
   it('leaves an account name the customer chose alone', async () => {

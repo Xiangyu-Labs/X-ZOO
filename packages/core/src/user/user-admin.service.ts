@@ -386,6 +386,7 @@ async function loadDetail(ctx: Ctx, id: number): Promise<AdminUserDetail> {
     ...toListItem(row, groups.get(id) ?? [], labels.get(id) ?? []),
     // Unmasked, and only here: this route carries `user:customer:read` on a
     // single record, not on a page of ten thousand.
+    account: row.account,
     phone: row.phone,
     realName: row.realName,
     birthday: iso(row.birthday),
@@ -405,7 +406,9 @@ type Ref = { id: number; name: string };
 function toListItem(row: repo.UserRow, groups: Ref[], labels: Ref[]): AdminUserListItem {
   return {
     id: toId(row.id),
-    account: row.account,
+    // Phone-derived login names (including historical numbers) must not
+    // undermine the list's masking policy. The detail view remains explicit.
+    account: row.account.replace(/1[3-9]\d{9}/g, (value) => maskPhone(value) ?? ''),
     phone: maskPhone(row.phone),
     nickname: row.nickname,
     avatarUrl: row.avatarUrl,

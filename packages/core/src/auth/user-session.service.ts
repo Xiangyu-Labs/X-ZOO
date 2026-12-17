@@ -1,4 +1,5 @@
 import type { ClientPlatform } from '@shop/contracts/conventions';
+import type { DbOrTx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { randomToken } from '../kernel/ids';
@@ -48,11 +49,11 @@ export interface ResolvedSession {
 export class UserSessionService {
   constructor(private readonly ttlMs: number = DEFAULT_USER_SESSION_TTL_MS) {}
 
-  async issue(ctx: Ctx, input: IssueInput): Promise<IssuedSession> {
+  async issue(ctx: Ctx, input: IssueInput, db: DbOrTx = ctx.db): Promise<IssuedSession> {
     const token = randomToken(48);
     const now = ctx.clock.now();
     const expiresAt = new Date(now.getTime() + (input.ttlMs ?? this.ttlMs));
-    const sessionId = await repo.insert(ctx.db, {
+    const sessionId = await repo.insert(db, {
       userId: input.userId,
       tokenHash: sha256Hex(token),
       passwordVersion: input.passwordVersion,
@@ -92,7 +93,12 @@ export class UserSessionService {
       return null;
     }
 
-    await repo.touch(ctx.db, session.id, now);
+    if (
+      !session.lastSeenAt ||
+      now.getTime() - session.lastSeenAt.getTime() >= repo.SEEN_WINDOW_MS
+    ) {
+      await repo.touch(ctx.db, session.id, now);
+    }
     return { sessionId: session.id, userId: session.userId, platform: session.platform };
   }
 
