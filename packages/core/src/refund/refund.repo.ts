@@ -136,6 +136,7 @@ export interface OrderItemRow {
   unitPrice: string;
   totalAmount: string;
   refundedQuantity: number;
+  refundedShippedQuantity: number;
   refundedAmount: string;
   shippedQuantity: number;
   snapshot: { productName: string; productImageUrl: string; specText: string };
@@ -152,6 +153,7 @@ export async function listOrderItems(db: DbOrTx, orderId: number): Promise<Order
       unitPrice: orderItems.unitPrice,
       totalAmount: orderItems.totalAmount,
       refundedQuantity: orderItems.refundedQuantity,
+      refundedShippedQuantity: orderItems.refundedShippedQuantity,
       refundedAmount: orderItems.refundedAmount,
       shippedQuantity: orderItems.shippedQuantity,
       snapshot: orderItems.snapshot,
@@ -170,6 +172,23 @@ export async function listOpenItemIds(db: DbOrTx, orderId: number): Promise<numb
     .innerJoin(refunds, eq(refunds.id, refundItems.refundId))
     .where(and(eq(refunds.orderId, orderId), eq(refundItems.isOpen, true)));
   return rows.map((r) => r.orderItemId);
+}
+
+// Include only the units not yet reflected in order_items.refunded_quantity.
+export async function fullyHeldItemIds(db: DbOrTx, orderId: number): Promise<Set<number>> {
+  const held = await db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .innerJoin(refundItems, eq(refundItems.orderItemId, orderItems.id))
+    .innerJoin(refunds, eq(refunds.id, refundItems.refundId))
+    .where(
+      and(
+        eq(orderItems.orderId, orderId),
+        eq(refundItems.isOpen, true),
+        sql`${orderItems.refundedQuantity}+case when ${refunds.kind}='refund_only' and ${refunds.status} in ('approved','processing','failed','unknown') then 0 else ${refundItems.quantity} end >= ${orderItems.quantity}`,
+      ),
+    );
+  return new Set(held.map((line) => line.id));
 }
 
 /** The money already committed to open requests, which the ceiling must include. */
@@ -300,8 +319,8 @@ export async function markOrderRefunded(
  *
  * `countsUnits` in `refund.rules.ts` is the same table in TypeScript.
  */
-const countedUnits = (orderItemId: number) => sql<number>`(
-  select coalesce(sum(${refundItems.quantity}), 0)::int
+const countedUnits = (orderItemId: number, shippedOnly = false) => sql<number>`(
+  select coalesce(sum(${shippedOnly ? sql`coalesce(${refundItems.quantity}-${refundItems.unshippedQuantity},0)` : refundItems.quantity}),0)::int
     from ${refundItems}
     join ${refunds} on ${refunds.id} = ${refundItems.refundId}
    where ${refundItems.orderItemId} = ${orderItemId}
@@ -362,6 +381,8 @@ export async function recomputeItemRefundedQuantity(
   bound: UnitBound,
 ): Promise<ConditionalUpdateResult> {
   const counted = countedUnits(orderItemId);
+  const returned = countedUnits(orderItemId, true);
+
   const ceiling =
     bound === 'approval'
       ? sql`${orderItems.quantity} - ${shippedSinceApplied(refundId, orderItemId)}`
@@ -369,8 +390,14 @@ export async function recomputeItemRefundedQuantity(
         ? sql`greatest(${orderItems.quantity} - ${orderItems.shippedQuantity}, ${orderItems.refundedQuantity})`
         : sql`${orderItems.quantity}`;
   return conditionalUpdate(tx, orderItems, {
-    where: and(eq(orderItems.id, orderItemId), sql`${counted} <= ${ceiling}`),
-    set: { refundedQuantity: counted },
+    where: and(
+      eq(orderItems.id, orderItemId),
+      sql`${counted} <= ${ceiling}`,
+      ...(bound === 'approval'
+        ? [sql`${counted}-${returned} <= ${orderItems.quantity}-${orderItems.shippedQuantity}`]
+        : []),
+    ),
+    set: { refundedQuantity: counted, refundedShippedQuantity: returned },
   });
 }
 
@@ -427,6 +454,7 @@ export async function insertRefund(tx: Tx, input: NewRefundInput): Promise<Refun
 }
 
 export interface NewRefundItemInput {
+  unshippedQuantity?: number;
   refundId: number;
   orderItemId: number;
   quantity: number;
@@ -441,6 +469,46 @@ export interface NewRefundItemInput {
 export async function insertRefundItems(tx: Tx, rows: NewRefundItemInput[]): Promise<void> {
   if (rows.length === 0) return;
   await tx.insert(refundItems).values(rows.map((r) => ({ ...r, isOpen: true })));
+}
+
+export async function includeZeroCancellations(
+  tx: Tx,
+  refundId: number,
+  lines: readonly { orderItemId: number; quantity: number }[],
+) {
+  if (!lines.length) return;
+  await tx
+    .insert(refundItems)
+    .values(
+      lines.map((line) => ({
+        ...line,
+        refundId,
+        amount: '0.00',
+        isOpen: false,
+        unshippedQuantity: line.quantity,
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [refundItems.refundId, refundItems.orderItemId],
+      set: {
+        quantity: sql`${refundItems.quantity}+excluded.quantity`,
+        unshippedQuantity: sql`coalesce(${refundItems.unshippedQuantity},0)+excluded.quantity`,
+      },
+    });
+  const extra = lines.reduce((n, line) => n + line.quantity, 0);
+  await tx
+    .update(refunds)
+    .set({ quantity: sql`${refunds.quantity}+${extra}` })
+    .where(eq(refunds.id, refundId));
+  for (const line of lines) {
+    const updated = await recomputeItemRefundedQuantity(
+      tx,
+      refundId,
+      line.orderItemId,
+      'whole-line',
+    );
+    if (!updated.won) throw new Error('零价商品数量核对失败');
+  }
 }
 
 export async function findRefund(db: DbOrTx, id: number): Promise<RefundRow | null> {

@@ -469,6 +469,7 @@ export async function adminCreate(
     }
 
     const priced = await priceRequest(tx, order, paidAmount, {
+      kind: input.kind,
       lines: input.lines,
       includeFreight: input.includeFreight,
       // A 退货退款 gives back what the goods are worth; only a 仅退款 settles.

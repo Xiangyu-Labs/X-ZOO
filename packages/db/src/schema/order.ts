@@ -299,6 +299,9 @@ export const orderItems = pgTable(
     /** `quantity * unitPrice - discountAmount`. Stored so refunds never re-derive it. */
     totalAmount: money().notNull(),
     refundedQuantity: integer().notNull().default(0),
+    /** Already dispatched units included in refundedQuantity, never subtract twice. */
+    refundedShippedQuantity: integer().notNull().default(0),
+
     refundedAmount: money().notNull().default('0.00'),
     shippedQuantity: integer().notNull().default(0),
     snapshot: jsonb().$type<OrderItemSnapshot>().notNull(),
@@ -322,6 +325,10 @@ export const orderItems = pgTable(
     check(
       'order_items_shipped_within_quantity',
       sql`${t.shippedQuantity} >= 0 and ${t.shippedQuantity} <= ${t.quantity}`,
+    ),
+    check(
+      'order_items_refunded_shipped_bound',
+      sql`${t.refundedShippedQuantity} between 0 and ${t.refundedQuantity}`,
     ),
     check('order_items_refunded_amount_within_total', sql`${t.refundedAmount} <= ${t.totalAmount}`),
   ],

@@ -378,6 +378,7 @@ export const orderItem = z.object({
   discountAmount: money,
   totalAmount: money,
   refundedQuantity: z.number().int().min(0),
+  refundedShippedQuantity: z.number().int().min(0).optional(),
   shippedQuantity: z.number().int().min(0),
   /**
    * What each checkout rule took off this line, in the order applied — the

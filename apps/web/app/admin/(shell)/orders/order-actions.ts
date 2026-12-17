@@ -30,7 +30,11 @@ export function teamForming(order: Pick<AdminOrderListItem, 'groupbuyTeamStatus'
 export function hasShippableLine(order: Pick<AdminOrderListItem, 'items'>): boolean {
   return order.items.some(
     (item) =>
-      item.quantity - item.shippedQuantity - item.refundedQuantity > 0 &&
+      item.quantity -
+        item.shippedQuantity -
+        item.refundedQuantity +
+        (item.refundedShippedQuantity ?? 0) >
+        0 &&
       (item.productKind === 'physical' || item.productKind === 'virtual_manual'),
   );
 }

@@ -238,6 +238,8 @@ export const refundItems = pgTable(
       .notNull()
       .references(() => orderItems.id, { onDelete: 'restrict' }),
     quantity: integer().notNull(),
+    /** Frozen cancellations only; null means a legacy row whose split has not been attested. */
+    unshippedQuantity: integer(),
     /** This line's share of `refunds.amount`. The shares add up to it exactly. */
     amount: money().notNull(),
     /** Mirrors the parent refund's open-ness. See the table comment. */
@@ -249,6 +251,7 @@ export const refundItems = pgTable(
       .on(t.orderItemId)
       .where(sql`is_open`),
     index('refund_items_order_item_idx').on(t.orderItemId),
+    check('refund_items_unshipped_bound', sql`${t.unshippedQuantity} between 0 and ${t.quantity}`),
     check('refund_items_quantity_positive', sql`${t.quantity} >= 1`),
     check('refund_items_amount_non_negative', sql`${t.amount} >= 0`),
   ],

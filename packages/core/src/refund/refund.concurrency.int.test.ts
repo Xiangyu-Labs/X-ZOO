@@ -806,6 +806,87 @@ describe('shipping the last unshipped units while a 仅退款 is approved', () =
       .where(eq(orderItems.id, order.itemIds[0]!))
       .then((rows) => rows[0]!);
 
+  it('keeps the other unit dispatchable when a shipped unit is returned', async () => {
+    await harness.ctx.config.set(refundConfig, {
+      returnName: '售后部',
+      returnPhone: '13800000000',
+      returnAddress: '浙江省杭州市西湖区文一西路 1 号',
+    });
+    const order = await paidOrder([{ quantity: 2, unitPrice: '50.00', totalAmount: '100.00' }], {
+      shippedQuantities: [1],
+    });
+    const applied = await service.apply(racer(userActor(order.userId)), {
+      ...applyBody(order, [{ orderItemId: order.itemIds[0]!, quantity: 1 }]),
+      kind: 'return_and_refund',
+    });
+    const id = Number(applied.id);
+    gateway.behaviour.refundStatus = 'SUCCESS';
+    await admin.adminApprove(racer(adminActor(order.adminId)), { id: String(id) });
+    await admin.adminReceiveReturn(racer(adminActor(order.adminId)), { id: String(id) });
+    expect((await service.executeRefund(racer(), id)).status).toBe('succeeded');
+    expect((await orderRow(order.orderId)).status).toBe('paid');
+    expect(releases).toHaveLength(0);
+    await shipOrder(racer(adminActor(order.adminId)), {
+      orderId: order.orderId,
+      operatorAdminId: order.adminId,
+      body: {
+        deliveryMode: 'express',
+        expressCompanyId: String(await expressCompany()),
+        trackingNo: 'SF-RETURN-1',
+        lines: [{ orderItemId: String(order.itemIds[0]!), quantity: 1 }],
+      },
+    });
+    expect((await theLine(order)).shippedQuantity).toBe(2);
+  });
+
+  it('restocks only the two cancellations on a partially shipped line', async () => {
+    const order = await paidOrder([{ quantity: 3, unitPrice: '10.00', totalAmount: '30.00' }], {
+      shippedQuantities: [1],
+    });
+    const id = await applied(order, 2);
+    await admin.adminApprove(racer(adminActor(order.adminId)), { id: String(id) });
+    gateway.behaviour.refundStatus = 'SUCCESS';
+    expect((await service.executeRefund(racer(), id)).status).toBe('succeeded');
+    expect(releases).toHaveLength(1);
+    expect(releases[0]!.lines).toEqual([{ skuId: order.skuIds[0], quantity: 2 }]);
+    expect((await orderRow(order.orderId)).status).toBe('shipped');
+  });
+
+  it('accounts for an unshipped free line exactly once on financial closure', async () => {
+    const order = await paidOrder([
+      { quantity: 1, unitPrice: '10.00', totalAmount: '10.00' },
+      { quantity: 1, unitPrice: '2.00', totalAmount: '0.00' },
+    ]);
+    const id = await applied(order);
+    await admin.adminApprove(racer(adminActor(order.adminId)), { id: String(id) });
+    gateway.behaviour.refundStatus = 'SUCCESS';
+    expect((await service.executeRefund(racer(), id)).status).toBe('succeeded');
+    await service.executeRefund(racer(), id);
+    expect(releases).toHaveLength(1);
+    expect(releases[0]!.lines).toEqual(
+      expect.arrayContaining(order.skuIds.map((skuId) => ({ skuId, quantity: 1 }))),
+    );
+    expect((await orderRow(order.orderId)).status).toBe('refunded');
+    expect(await repo.listRefundItems(harness.ctx.db, id)).toHaveLength(2);
+  });
+
+  it('does not award freight while a held line still has unclaimed units', async () => {
+    const order = await paidOrder([
+      { quantity: 2, unitPrice: '10.00', totalAmount: '20.00' },
+      { quantity: 1, unitPrice: '10.00', totalAmount: '10.00' },
+    ]);
+    await applied(order, 1);
+    const buyer = racer(userActor(order.userId));
+    const offered = await service.applicableItems(buyer, { orderId: String(order.orderId) });
+    expect(offered.freightRefundable).toBe(false);
+    await expect(
+      service.apply(buyer, {
+        ...applyBody(order, [{ orderItemId: order.itemIds[1]!, quantity: 1 }]),
+        includeFreight: true,
+      }),
+    ).rejects.toMatchObject({ code: 'REFUND_FREIGHT_NOT_REFUNDABLE' });
+  });
+
   for (const shipFirst of [true, false]) {
     it(`has exactly one winner when ${shipFirst ? 'the warehouse' : 'the operator'} goes first`, async () => {
       const order = await paidOrder([{ quantity: 1, unitPrice: '100.00', totalAmount: '100.00' }]);

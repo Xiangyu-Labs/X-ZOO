@@ -261,6 +261,7 @@ function toOrderItem(
     discountAmount: row.discountAmount,
     totalAmount: row.totalAmount,
     refundedQuantity: row.refundedQuantity,
+    refundedShippedQuantity: row.refundedShippedQuantity,
     shippedQuantity: row.shippedQuantity,
     // Written at create; a line whose snapshot has no `adjustments` shows none.
     adjustments: snapshot.adjustments ?? [],

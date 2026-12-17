@@ -77,7 +77,13 @@ export function ShipPanel({
       (order?.items ?? [])
         .map((item) => ({
           item,
-          remaining: Math.max(0, item.quantity - item.shippedQuantity - item.refundedQuantity),
+          remaining: Math.max(
+            0,
+            item.quantity -
+              item.shippedQuantity -
+              item.refundedQuantity +
+              (item.refundedShippedQuantity ?? 0),
+          ),
         }))
         .filter((entry) => entry.remaining > 0),
     [order],

@@ -158,6 +158,7 @@ export async function refundSystemInitiated(
     quantity += remaining;
     lines.push({
       refundId: 0,
+      unshippedQuantity: remaining,
       orderItemId: item.id,
       quantity: remaining,
       amount: lineAmount.toString(),

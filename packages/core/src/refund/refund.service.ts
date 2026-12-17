@@ -140,11 +140,12 @@ export async function refundableFor(
   paidAmount: string,
 ): Promise<RefundableItemsResult> {
   const orderId = order.id;
-  const [items, openIds, openTotal, freightTaken] = await Promise.all([
+  const [items, openIds, openTotal, freightTaken, fullyHeld] = await Promise.all([
     repo.listOrderItems(ctx.db, orderId),
     repo.listOpenItemIds(ctx.db, orderId),
     repo.openRefundTotal(ctx.db, orderId),
     repo.freightClaimed(ctx.db, orderId),
+    repo.fullyHeldItemIds(ctx.db, orderId),
   ]);
   const open = new Set(openIds);
 
@@ -193,7 +194,8 @@ export async function refundableFor(
     freightRefundable:
       freightRefundable(order.fulfillmentStatus) &&
       Money.parse(paidAmount).isPositive() &&
-      !freightTaken,
+      !freightTaken &&
+      openIds.every((id) => fullyHeld.has(id)),
     items: lines,
   };
 }
@@ -242,6 +244,7 @@ export async function apply(ctx: Ctx, body: RefundApplyBody): Promise<RefundDeta
     }
     // Named field by field: the buyer never sets an amount (REFUND-005).
     const priced = await priceRequest(tx, order, paidAmount, {
+      kind: body.kind,
       lines: body.lines,
       includeFreight: body.includeFreight,
     });
@@ -325,6 +328,7 @@ export async function priceRequest(
   order: repo.OrderRefundRow,
   paidAmount: string,
   wanted: {
+    kind: RefundKind;
     lines: readonly RefundLine[];
     includeFreight: boolean;
     amount?: string | undefined;
@@ -380,8 +384,16 @@ export async function priceRequest(
         );
     amount = amount.add(lineAmount);
     quantity += units;
+    // Freeze each physical allocation under the same order lock as dispatch.
+    const shipped = Math.max(0, item.shippedQuantity - item.refundedShippedQuantity);
+    const unshipped = Math.max(0, remaining - shipped);
+    const unshippedQuantity =
+      wanted.kind === 'return_and_refund'
+        ? Math.max(0, units - shipped)
+        : Math.min(units, unshipped);
     lines.push({
       refundId: 0,
+      unshippedQuantity,
       orderItemId: item.id,
       quantity: units,
       amount: lineAmount.toString(),
@@ -391,7 +403,7 @@ export async function priceRequest(
   const freight =
     wanted.includeFreight && !zeroPaid
       ? refundableFreight(order, items, asked, {
-          held: new Set(await repo.listOpenItemIds(tx, orderId)),
+          held: await repo.fullyHeldItemIds(tx, orderId),
           claimed: await repo.freightClaimed(tx, orderId),
         })
       : null;
@@ -932,6 +944,23 @@ export async function settleRefundSucceeded(
     });
   }
 
+  // Financial closure also cancels any otherwise stranded free, unshipped units.
+  if (
+    order.paidAmount &&
+    amount.isPositive() &&
+    Money.parse(order.refundedAmount).add(amount).eq(Money.parse(order.paidAmount))
+  ) {
+    const open = new Set(await repo.listOpenItemIds(tx, row.orderId));
+    const items = await repo.listOrderItems(tx, row.orderId);
+    const extra = items.flatMap((item) => {
+      if (open.has(item.id) || !Money.parse(item.totalAmount).isZero()) return [];
+      const unshipped =
+        item.quantity - item.shippedQuantity - item.refundedQuantity + item.refundedShippedQuantity;
+      return unshipped > 0 ? [{ orderItemId: item.id, quantity: unshipped }] : [];
+    });
+    await repo.includeZeroCancellations(tx, refundId, extra);
+  }
+
   const lines = await repo.listRefundItems(tx, refundId);
   for (const item of lines) {
     await repo.addItemRefundedAmount(tx, item.orderItemId, item.amount);
@@ -1040,8 +1069,10 @@ async function restock(
   );
   const stockLines = input.lines.flatMap((line) => {
     const item = items.get(line.orderItemId);
-    if (!item || item.shippedQuantity > 0) return [];
-    return [{ skuId: item.skuId, quantity: line.quantity }];
+    if (!item) return [];
+    // Historical rows without an attested split retain the old conservative rule.
+    const quantity = line.unshippedQuantity ?? (item.shippedQuantity === 0 ? line.quantity : 0);
+    return quantity > 0 ? [{ skuId: item.skuId, quantity }] : [];
   });
   if (stockLines.length === 0) return;
 

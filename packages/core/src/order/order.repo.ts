@@ -128,10 +128,10 @@ export async function reviewedItemIds(
  * The dispatch counter also reserves units for an approved 仅退款. Only
  * settled lines release a lifetime allowance or permanently finish shipping.
  */
-export function settledRefundUnits(): SQL<number> {
+export function settledRefundUnits(unshippedOnly = false): SQL<number> {
   // Explicit aliases: Drizzle strips column qualifiers in a single-table
   // select, which would otherwise bind the outer id to the refund subquery.
-  return sql<number>`(select coalesce(sum(ri.quantity), 0)::int
+  return sql<number>`(select coalesce(sum(${unshippedOnly ? sql`coalesce(ri.unshipped_quantity,ri.quantity)` : sql`ri.quantity`}), 0)::int
     from ${refundItems} ri join ${refunds} r on r.id = ri.refund_id
     where ri.order_item_id = order_items.id and r.status = 'succeeded')`;
 }
