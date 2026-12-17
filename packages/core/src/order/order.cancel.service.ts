@@ -1,3 +1,4 @@
+import { clearOrderJobs } from './order.queue';
 import type { OrderCancelBody, OrderDetail } from '@shop/contracts/order/schemas';
 import type { Tx } from '@shop/db';
 import * as coupon from '../coupon';
@@ -119,7 +120,23 @@ export async function cancelOrder(ctx: Ctx, input: CancelInput): Promise<CancelO
   // is not a promise that it will still be closed under the lock — step 2 is
   // what makes that true — it is a promise that nothing we opened is still
   // collectible.
-  refuseOn(await closeOrderPayments(ctx, input.orderId));
+  if (input.onlyIfExpired) {
+    const order = await repo.findOrder(ctx.db, input.orderId);
+    if (!order) throw new DomainError('ORDER_NOT_FOUND');
+    if (
+      order.status !== 'pending_payment' ||
+      order.payExpiresAt === null ||
+      order.payExpiresAt > now
+    )
+      return { cancelled: false, status: order.status };
+  }
+  const gateway = await closeOrderPayments(ctx, input.orderId);
+  if (gateway === 'paid' && input.onlyIfExpired && !strict) {
+    const current = await repo.findOrder(ctx.db, input.orderId);
+    if (current && current.status !== 'pending_payment')
+      return { cancelled: false, status: current.status };
+  }
+  refuseOn(gateway);
 
   const outcome = await ctx.withTx(async (tx): Promise<CancelOutcome> => {
     const order = await repo.lockOrder(tx, input.orderId);
@@ -199,8 +216,7 @@ export async function cancelOrder(ctx: Ctx, input: CancelInput): Promise<CancelO
     // The delayed auto-cancel and the 未付款提醒 have nothing left to do.
     // Dropping them is a courtesy: both jobs re-read the order and would
     // simply find it cancelled.
-    await ctx.queue.cancel(autoCancelKey(input.orderId));
-    await ctx.queue.cancel(unpaidReminderKey(input.orderId));
+    await clearOrderJobs(ctx, [autoCancelKey(input.orderId), unpaidReminderKey(input.orderId)]);
     ctx.logger.info({ orderId: input.orderId, reason: input.reason }, 'order cancelled');
   }
   return outcome;
@@ -295,6 +311,7 @@ export async function sweepExpiredOrders(ctx: Ctx, options: { limit?: number } =
     limit: options.limit ?? autoCancelSweepLimit,
   });
 
+  await repo.rotateExpiryPage(ctx.db, ids, ctx.clock.now());
   const states = await mapWithLimit(ids, SWEEP_CLOSE_CONCURRENCY, async (orderId) => {
     try {
       return await closeOrderPayments(ctx, orderId);

@@ -347,6 +347,20 @@ export async function countByStatus(
  * `orders_pay_expires_idx (pay_expires_at) WHERE status = 'pending_payment'`
  * exists for exactly this query.
  */
+export async function rotateExpiryPage(db: DbOrTx, ids: readonly number[], now: Date) {
+  if (ids.length === 0) return;
+  await db
+    .update(orders)
+    .set({ expiryCheckedAt: now })
+    .where(
+      and(
+        inArray(orders.id, [...ids]),
+        eq(orders.status, 'pending_payment'),
+        lte(orders.payExpiresAt, now),
+      ),
+    );
+}
+
 export async function listExpiredUnpaid(
   db: DbOrTx,
   args: { now: Date; limit: number },
@@ -361,7 +375,11 @@ export async function listExpiredUnpaid(
         isNull(orders.deletedAt),
       ),
     )
-    .orderBy(asc(orders.payExpiresAt))
+    .orderBy(
+      sql`${orders.expiryCheckedAt} asc nulls first`,
+      asc(orders.payExpiresAt),
+      asc(orders.id),
+    )
     .limit(args.limit);
   return rows.map((row) => row.id);
 }
@@ -538,6 +556,14 @@ export type StatusLogValues = typeof orderStatusLogs.$inferInsert;
 
 export async function insertStatusLog(tx: Tx, values: StatusLogValues): Promise<void> {
   await tx.insert(orderStatusLogs).values(values);
+}
+
+export async function insertPriceLog(tx: Tx, values: StatusLogValues): Promise<number> {
+  const [created] = await tx
+    .insert(orderStatusLogs)
+    .values(values)
+    .returning({ id: orderStatusLogs.id });
+  return created!.id;
 }
 
 export async function countStatusLogs(

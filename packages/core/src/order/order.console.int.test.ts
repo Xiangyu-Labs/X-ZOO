@@ -26,7 +26,12 @@ import { installFulfilmentHooks } from './order.fulfil.effects';
 import { resetFulfilmentPorts } from './order.fulfil.ports';
 import { orderStateMachine } from './order.state-machine';
 import { orderPermissions } from './permissions';
-import { onOrderPaid, registerOrderStateMachine, resetOrderPorts } from './ports';
+import {
+  onOrderPaid,
+  registerAftersalePolicy,
+  registerOrderStateMachine,
+  resetOrderPorts,
+} from './ports';
 
 /**
  * The admin order console, against a real PostgreSQL.
@@ -540,7 +545,9 @@ describe('改价', () => {
 
     const [row] = await priceChangeEffects();
     expect(row).toMatchObject({ scope: 'notification', status: 'pending' });
-    expect(row?.scopeId).toBe(`order_price_changed:order-price:${placed.orderId}:40.00`);
+    expect(row?.scopeId.startsWith(`order_price_changed:order-price:${placed.orderId}:`)).toBe(
+      true,
+    );
     expect(row?.payload).toMatchObject({
       event: 'order_price_changed',
       userId: placed.userId,
@@ -591,11 +598,13 @@ describe('改价', () => {
     // The same 改价 twice leaves the total, and the buyer, alone.
     expect((await reprice('10.00')).payableAmount).toBe('50.00');
 
-    expect((await priceChangeEffects()).map((row) => row.scopeId).sort()).toEqual([
-      `order_price_changed:order-price:${placed.orderId}:40.00`,
-      `order_price_changed:order-price:${placed.orderId}:50.00`,
-      `order_price_changed:order-price:${placed.orderId}:60.00`,
-    ]);
+    expect(await priceChangeEffects()).toHaveLength(3);
+    expect((await reprice('20.00')).payableAmount).toBe('40.00');
+    const events = await priceChangeEffects();
+    expect(new Set(events.map((row) => row.scopeId)).size).toBe(4);
+    expect(
+      events.map((row) => (row.payload as { data: { amount: string } }).data.amount).sort(),
+    ).toEqual(['40.00', '40.00', '50.00', '60.00']);
   });
 });
 
@@ -715,6 +724,28 @@ async function complete(placed: Placed): Promise<void> {
     .set({ status: 'completed', fulfillmentStatus: 'fulfilled' })
     .where(eq(orders.id, placed.orderId));
 }
+
+it('keeps a completed order visible through the inclusive aftersale deadline', async () => {
+  registerAftersalePolicy({ windowDays: async () => 7 });
+  const placed = await placeOrder();
+  await complete(placed);
+  const key = String(placed.orderId);
+  await harness.ctx.db
+    .update(orders)
+    .set({ receivedAt: new Date(NOW) })
+    .where(eq(orders.id, placed.orderId));
+  harness.clock.advance(7 * 86_400_000);
+  const admin = asAdmin(await makeAdmin());
+  await expect(order.orderConsole.adminDelete(admin, { id: key })).rejects.toMatchObject({
+    code: 'ORDER_NOT_DELETABLE',
+  });
+  expect(await order.orderConsole.adminDeleteMany(admin, { ids: [key] })).toEqual({
+    deleted: 0,
+    skippedIds: [key],
+  });
+  harness.clock.advance(1);
+  expect((await order.orderConsole.adminDelete(admin, { id: key })).deleted).toBe(true);
+});
 
 async function fileRefund(
   placed: Placed,

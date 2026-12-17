@@ -67,6 +67,17 @@ export function installFulfilmentHooks(): void {
     await ctx.queue.cancel(autoReceiveKey(orderId));
   });
   onOrderPaid.register('order:auto-deliver', async (tx, ctx, event) => {
+    const zero = event.paidAmount.isZero();
+    await repo.insertStatusLog(tx, {
+      orderId: event.orderId,
+      changeType: 'paid',
+      fromStatus: 'pending_payment',
+      toStatus: 'paid',
+      operatorKind: zero ? 'system' : 'gateway',
+      message: zero ? '零元订单结算成功' : '支付成功',
+      createdAt: event.at,
+    });
+
     await recordEffect(tx, ctx, {
       scope: 'order',
       scopeId: String(event.orderId),

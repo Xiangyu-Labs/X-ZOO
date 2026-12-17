@@ -1,3 +1,5 @@
+import { clearOrderJobs } from './order.queue';
+import { aftersaleOpen } from './order.aftersale';
 import type { ClientPlatform } from '@shop/contracts/conventions';
 import {
   adminOrderTabFilter,
@@ -30,7 +32,12 @@ import { SHOP_DAY_MS, shopDateTime, shopDay, shopDayStart } from '../kernel/shop
 import { notify } from '../notification';
 import { maskPhone } from '../user';
 import { closeOrderPayments, openPaymentState } from './order.cancel.service';
-import { kindStatesFor, type OrderKindState, type PaymentState } from './ports';
+import {
+  aftersaleWindowDays,
+  kindStatesFor,
+  type OrderKindState,
+  type PaymentState,
+} from './ports';
 import { orderFulfilConfig } from './order.fulfil.config';
 import { orderPermissions } from './permissions';
 import * as fulfilRepo from './order.fulfil.repo';
@@ -458,6 +465,38 @@ function refuseRepriceOn(state: PaymentState): void {
   if (state === 'unknown') throw new DomainError('ORDER_PAYMENT_STATE_UNKNOWN');
 }
 
+async function quotedPrice(db: DbOrTx, order: repo.OrderRow, body: OrderPriceBody) {
+  const orderId = order.id;
+  const items = await repo.listItems(db, [orderId]);
+  // Checkout's goods-level discounts stay on their lines (ORDER-012); only the
+  // last 改价 is taken out before the new one goes on.
+  const shares = checkoutShares(items, order.operatorDiscount);
+  const outcome = rules.reprice({
+    lines: items.map((item, index) => ({
+      orderItemId: item.id,
+      quantity: item.quantity,
+      unitPrice: Money.parse(item.unitPrice),
+      checkoutDiscount: shares[index] ?? Money.ZERO,
+    })),
+    freightAmount: Money.parse(body.freightAmount ?? order.freightAmount),
+    operatorDiscount: Money.parse(body.operatorDiscount),
+  });
+  if (outcome.kind === 'too-large') {
+    throw new DomainError('ORDER_PRICE_INVALID', {
+      details: { maximum: outcome.maximum.toString() },
+    });
+  }
+
+  return outcome;
+}
+
+function samePrice(order: repo.OrderRow, body: OrderPriceBody) {
+  return (
+    Money.parse(order.freightAmount).eq(Money.parse(body.freightAmount ?? order.freightAmount)) &&
+    Money.parse(order.operatorDiscount).eq(Money.parse(body.operatorDiscount))
+  );
+}
+
 export async function adminAdjustPrice(
   ctx: Ctx,
   params: { id: string },
@@ -466,6 +505,12 @@ export async function adminAdjustPrice(
   const operator = operatorOf(ctx);
   const orderId = fromId(params.id);
 
+  const prior = await repo.findOrder(ctx.db, orderId);
+  if (!prior || prior.deletedAt !== null) throw new DomainError('ORDER_NOT_FOUND');
+  if (prior.status !== 'pending_payment')
+    throw new DomainError('ORDER_PRICE_NOT_ADJUSTABLE', { details: { status: prior.status } });
+  if (samePrice(prior, body)) return adminDetail(ctx, params);
+  await quotedPrice(ctx.db, prior, body);
   refuseRepriceOn(await closeOrderPayments(ctx, orderId));
 
   await ctx.withTx(async (tx) => {
@@ -477,25 +522,8 @@ export async function adminAdjustPrice(
     // A payment started after the close above is open again: same refusal.
     refuseRepriceOn(await openPaymentState(ctx, tx, orderId));
 
-    const items = await repo.listItems(tx, [orderId]);
-    // Checkout's goods-level discounts stay on their lines (ORDER-012); only the
-    // last 改价 is taken out before the new one goes on.
-    const shares = checkoutShares(items, order.operatorDiscount);
-    const outcome = rules.reprice({
-      lines: items.map((item, index) => ({
-        orderItemId: item.id,
-        quantity: item.quantity,
-        unitPrice: Money.parse(item.unitPrice),
-        checkoutDiscount: shares[index] ?? Money.ZERO,
-      })),
-      freightAmount: Money.parse(body.freightAmount ?? order.freightAmount),
-      operatorDiscount: Money.parse(body.operatorDiscount),
-    });
-    if (outcome.kind === 'too-large') {
-      throw new DomainError('ORDER_PRICE_INVALID', {
-        details: { maximum: outcome.maximum.toString() },
-      });
-    }
+    const outcome = await quotedPrice(tx, order, body);
+    if (samePrice(order, body)) return;
 
     const applied = await fulfilRepo.applyRepricing(tx, {
       orderId,
@@ -514,7 +542,7 @@ export async function adminAdjustPrice(
       });
     }
 
-    await repo.insertStatusLog(tx, {
+    const changeId = await repo.insertPriceLog(tx, {
       orderId,
       changeType: 'price_adjusted',
       message: `改价 ${order.payableAmount} -> ${outcome.payableAmount.toString()}${
@@ -530,15 +558,11 @@ export async function adminAdjustPrice(
     // comes from the locked row read before the update, so it is the amount the
     // buyer actually saw.
     //
-    // The subject carries the **resulting amount**, not just the order id, for
-    // the same reason two partial refunds of one order need two keys. An order
-    // is legitimately repriced more than once — each 改价 replaces the last
-    // one — so a per-order key would deduplicate every
-    // change after the first into silence. Keyed on the amount, a save that
-    // leaves the total where it was is the one thing that notifies once.
+    // A price may recur. Identify the committed change, not its amount.
+    if (Money.parse(order.payableAmount).eq(outcome.payableAmount)) return;
     await notify(tx, ctx, {
       event: 'order_price_changed',
-      subject: { scope: 'order-price', id: `${orderId}:${outcome.payableAmount.toString()}` },
+      subject: { scope: 'order-price', id: `${orderId}:${changeId}` },
       userId: order.userId,
       data: {
         orderId,
@@ -632,9 +656,15 @@ export async function adminDelete(ctx: Ctx, params: { id: string }): Promise<{ d
   const adminId = requireAdminId(ctx);
   const orderId = fromId(params.id);
 
+  const windowDays = await aftersaleWindowDays(ctx);
   const result = await ctx.withTx(async (tx) => {
-    const order = await repo.findOrder(tx, orderId);
+    const order = await repo.lockOrder(tx, orderId);
     if (!order) throw new DomainError('ORDER_NOT_FOUND');
+    if (order.status === 'completed' && aftersaleOpen(order, windowDays, ctx.clock.now()))
+      throw new DomainError('ORDER_NOT_DELETABLE', {
+        message: '订单仍在售后期内，暂不能删除',
+        details: { status: order.status, aftersale: true },
+      });
     const deleted = await fulfilRepo.softDeleteOrder(tx, { orderId, at: ctx.clock.now() });
     if (!deleted.won) {
       if (order.deletedAt === null && (await repo.orderHasOpenRefund(tx, orderId))) {
@@ -655,7 +685,7 @@ export async function adminDelete(ctx: Ctx, params: { id: string }): Promise<{ d
     return { deleted: true };
   });
   // A refunded order can still have its 自动确认收货 waiting from when it shipped.
-  await ctx.queue.cancel(autoReceiveKey(orderId));
+  await clearOrderJobs(ctx, [autoReceiveKey(orderId)]);
   return result;
 }
 
@@ -670,13 +700,19 @@ export async function adminDeleteMany(
 ): Promise<OrderDeletionsResult> {
   const adminId = requireAdminId(ctx);
   const at = ctx.clock.now();
-  const ids = [...new Set(body.ids.map(fromId))];
+  const ids = [...new Set(body.ids.map(fromId))].sort((a, b) => a - b);
+  const windowDays = await aftersaleWindowDays(ctx);
 
   const deletedIds: number[] = [];
   const result = await ctx.withTx(async (tx) => {
     const skippedIds: string[] = [];
     let deleted = 0;
     for (const orderId of ids) {
+      const row = await repo.lockOrder(tx, orderId);
+      if (!row || (row.status === 'completed' && aftersaleOpen(row, windowDays, at))) {
+        skippedIds.push(toId(orderId));
+        continue;
+      }
       const result = await fulfilRepo.softDeleteOrder(tx, { orderId, at });
       if (!result.won) {
         skippedIds.push(toId(orderId));
@@ -694,7 +730,7 @@ export async function adminDeleteMany(
     }
     return { deleted, skippedIds };
   });
-  for (const orderId of deletedIds) await ctx.queue.cancel(autoReceiveKey(orderId));
+  await clearOrderJobs(ctx, deletedIds.map(autoReceiveKey));
   return result;
 }
 

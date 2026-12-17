@@ -1,3 +1,4 @@
+import { enqueueByDeadline } from './order.queue';
 import { createHash } from 'node:crypto';
 import type { OrderDetail } from '@shop/contracts/order/schemas';
 import type {
@@ -547,7 +548,7 @@ export async function recordReceiptSchedule(tx: Tx, ctx: Ctx, orderId: number, a
 // The durable effect is authoritative. This fast path only saves a poll interval.
 export async function trySchedule(ctx: Ctx, orderId: number, run: () => Promise<void>) {
   try {
-    await run();
+    await enqueueByDeadline(run());
   } catch (error) {
     ctx.logger.warn({ err: error, orderId }, 'order schedule deferred to the durable dispatcher');
   }

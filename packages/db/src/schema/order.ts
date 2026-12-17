@@ -149,6 +149,7 @@ export const orders = pgTable(
     customForm: jsonb().$type<Record<string, unknown>>(),
     /** Deadline for `pending_payment`; the auto-cancel job reads it. */
     payExpiresAt: instant(),
+    expiryCheckedAt: instant(),
     /** Deadline for `shipped` → `received`; the auto-confirm job reads it. */
     autoReceiveAt: instant(),
     shippedAt: instant(),

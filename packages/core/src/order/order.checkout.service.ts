@@ -11,7 +11,7 @@ import type { DbOrTx } from '@shop/db';
 import * as coupon from '../coupon';
 import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
-import { SummarizedError } from '../kernel/error-summary';
+import { enqueueByDeadline } from './order.queue';
 import { fromId, generateOrderNo, toId, toIdOrNull } from '../kernel/ids';
 import { Money } from '../kernel/money';
 import { notify } from '../notification';
@@ -76,27 +76,6 @@ import {
 
 const AUTO_CANCEL_JOB = 'order.autoCancel';
 const UNPAID_REMINDER_JOB = 'order.remindUnpaid';
-
-// BullMQ uses an offline queue: a disconnected Redis can hold an add without
-// rejecting. Bound the post-commit fast path as well as the Worker retry.
-// The original command may still run later, so keep the same durable jobId.
-async function enqueueByDeadline(enqueue: Promise<void>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new SummarizedError('order queue timed out', '订单定时任务排队超时，请检查队列连接'),
-        ),
-      1000,
-    );
-  });
-  try {
-    await Promise.race([enqueue, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * A committed order and its deadlines survive a lost connection to the queue.

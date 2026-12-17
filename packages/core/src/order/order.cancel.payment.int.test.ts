@@ -470,6 +470,29 @@ describe('when the gateway will not answer', () => {
     expect(await stockOf(plain.skuId)).toBe(10);
   });
 
+  it('does not close a payment merely because the timeout job arrived early', async () => {
+    const shopper = await makeOrder();
+    await openTheSheet(shopper);
+    const calls = gateway.calls.length;
+    expect((await order.autoCancel(harness.ctx, { orderId: shopper.orderId })).cancelled).toBe(
+      false,
+    );
+    expect(gateway.calls).toHaveLength(calls);
+    expect((await attemptsOf(shopper.orderId))[0]!.status).toBe('submitted');
+  });
+
+  it('moves past a stalled first page without releasing its reservation', async () => {
+    const silent = await makeOrder({ coupon: true });
+    await openTheSheet(silent);
+    const plain = await makeOrder();
+    harness.clock.set(AFTER_WINDOW);
+    gateway.behaviour.dropNext = true;
+    expect((await order.sweepExpiredOrders(harness.ctx, { limit: 1 })).skipped).toBe(1);
+    expect((await order.sweepExpiredOrders(harness.ctx, { limit: 1 })).cancelled).toBe(1);
+    expect((await orderRow(plain.orderId)).status).toBe('cancelled');
+    await expectNothingReleased(silent);
+  });
+
   it('cancels the skipped order on the next sweep, once the gateway is back', async () => {
     const shopper = await makeOrder();
     await openTheSheet(shopper);
