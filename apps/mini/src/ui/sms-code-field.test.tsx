@@ -24,6 +24,27 @@ function Harness({
 }
 
 describe('SmsCodeField', () => {
+  it('keeps cooldowns by phone and clears the old code when editing the number', async () => {
+    vi.useFakeTimers();
+    let done!: (wait: number) => void;
+    const onSend = () =>
+      new Promise<number>((resolve) => {
+        done = resolve;
+      });
+    render(<Harness onSend={onSend} initialPhone="13800138000" />);
+    fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '012345' } });
+    fireEvent.click(screen.getByRole('button', { name: '获取验证码' }));
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13900139000' } });
+    await act(async () => {
+      done(60);
+      await Promise.resolve();
+    });
+    expect((screen.getByLabelText('验证码') as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('button', { name: '获取验证码' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800138000' } });
+    expect(screen.getByRole('button', { name: '60 秒后重发' })).toBeTruthy();
+  });
+
   afterEach(() => vi.useRealTimers());
 
   it('checks the number before sending', () => {

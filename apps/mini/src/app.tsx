@@ -11,7 +11,7 @@ import {
   installUpdateManager,
   useLaunchContext,
 } from '@/platform';
-import { onSessionChange, startSession } from '@/session/session';
+import { onIdentityChange, startSession } from '@/session/session';
 import './app.scss';
 
 const queryClient = createQueryClient();
@@ -19,9 +19,7 @@ installQueryAdapters();
 
 // A shopper who signs out (or whose session ends) leaves nothing of theirs in the cache: the
 // next one on this phone must not see the last one's cart or orders.
-onSessionChange((session, previous) => {
-  if (previous.status === 'signed-in' && session.status !== 'signed-in') queryClient.clear();
-});
+onIdentityChange(() => queryClient.clear());
 
 /**
  * The app shell: providers, and what runs once at launch, none of which blocks the first page:

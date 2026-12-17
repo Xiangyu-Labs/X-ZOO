@@ -17,6 +17,9 @@ const go = (route: StorefrontRoute) => () => navigate(route);
  */
 export default function SettingsPage() {
   const signedIn = useSession((state) => state.session.status === 'signed-in');
+  const retry = useSession(
+    ({ session }) => session.status === 'signed-out' && session.cleanupFailed,
+  );
 
   async function signOut(everywhere: boolean) {
     const ok = await confirm({
@@ -31,7 +34,9 @@ export default function SettingsPage() {
     try {
       await logout({ everywhere });
     } catch {
-      toast.text('未能确认全部设备退出，请检查网络后重试');
+      toast.text(
+        everywhere ? '未能确认全部设备退出，请检查网络后重试' : '本机登录信息未能清除，请重试',
+      );
       return;
     }
     toast.success(everywhere ? '已退出全部设备' : '已退出本机');
@@ -53,6 +58,11 @@ export default function SettingsPage() {
           <Cell title="隐私政策" onClick={go({ route: 'agreement', params: { key: 'privacy' } })} />
           <Cell title="注销账号" onClick={go({ route: 'cancellation', params: {} })} />
         </CellGroup>
+        {retry ? (
+          <Button size="lg" block onClick={() => signOut(false)}>
+            重试清除本机登录信息
+          </Button>
+        ) : null}
         {signedIn ? (
           <View className="settings__actions">
             <Button variant="outline" size="lg" block onClick={() => signOut(false)}>

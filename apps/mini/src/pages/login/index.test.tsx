@@ -1,6 +1,9 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Taro from '@tarojs/taro';
 import { TOKEN_KEY, useSession, useSessionNotice } from '@/session/session';
+import { useAppConfigStore } from '@/app-config';
+import { appConfigFixture } from '@/test/app-config-fixture';
 import { profileFixture, rejected } from '@/test/account-fixture';
 import { holdRequests, serveApi } from '@/test/fake-api';
 import { renderPage } from '@/test/render';
@@ -58,7 +61,10 @@ describe('登录 · 其他方式 · 密码登录', () => {
       password: 'secret-1',
       bindToken: 'bind-1',
     });
-    expect(taroFake.storage.get(TOKEN_KEY)).toBe('pw-token');
+    expect(JSON.parse(String(taroFake.storage.get(TOKEN_KEY)))).toMatchObject({
+      v: 2,
+      token: 'pw-token',
+    });
     // Signed in, the page goes home (no redirect).
     await waitFor(() =>
       expect(
@@ -180,7 +186,66 @@ describe('登录 · 手机号快速登录', () => {
   });
 });
 
+it('keeps a successful login when the return navigation fails and retries only navigation', async () => {
+  const redirect = vi.spyOn(Taro, 'switchTab').mockRejectedValueOnce(new Error('busy'));
+  try {
+    useSession.setState({ session: { status: 'signed-in', token: 'signed' } });
+    const seen = serveApi({});
+    await renderPage(<LoginPage />);
+    const again = await screen.findByRole('button', { name: '重新返回' });
+    expect(screen.queryByLabelText('密码')).toBeNull();
+    fireEvent.click(again);
+    await waitFor(() => expect(redirect).toHaveBeenCalledTimes(2));
+    expect(seen).toHaveLength(0);
+  } finally {
+    redirect.mockRestore();
+  }
+});
+
 describe('登录 · 短信验证码', () => {
+  it('offers independent SMS without WeChat, validates both inputs and sends leading zeroes', async () => {
+    const old = useAppConfigStore.getState();
+    try {
+      useAppConfigStore.setState({
+        config: {
+          ...appConfigFixture,
+          auth: { ...appConfigFixture.auth, wechatMini: false, phone: true },
+        },
+      });
+      useSession.setState({ session: { status: 'failed', message: '微信登录暂未开放' } });
+      const seen = serveApi({
+        'POST /api/v1/auth/sessions/sms': () => ({
+          status: 201,
+          body: { ...session, registered: false },
+        }),
+      });
+      await renderPage(<LoginPage />);
+      expect(screen.queryByText('微信一键登录')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '短信验证码登录' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: '我已阅读并同意用户协议和隐私政策' }));
+      type('手机号', '12800138000');
+      type('验证码', '012345');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '登录' }));
+      });
+      expect(screen.getByText('请输入正确的手机号')).toBeTruthy();
+      type('手机号', '13800138000');
+      type('验证码', '0123');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '登录' }));
+      });
+      expect(screen.getByText('请输入 6 位短信验证码')).toBeTruthy();
+      expect(seen).toHaveLength(0);
+      type('验证码', '012345');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '登录' }));
+      });
+      await waitFor(() => expect(seen[0]?.body).toEqual({ phone: '13800138000', code: '012345' }));
+    } finally {
+      useAppConfigStore.setState(old);
+    }
+  });
+
   it('opens on the SMS form from a 「短信验证码登录」 link, and keeps it while the code is checked', async () => {
     useSession.setState({ session: { status: 'phone-required', bindToken: 'bind-1' } });
     taroFake.routerParams = { mode: 'sms' };

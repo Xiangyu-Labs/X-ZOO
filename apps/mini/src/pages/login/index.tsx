@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Text, View } from '@tarojs/components';
 import { useAppConfig } from '@/app-config';
 import { assetUrl } from '@/lib/asset-url';
@@ -12,7 +12,7 @@ import {
 } from '@/platform';
 import {
   bindPhone,
-  bindPhoneWithSms,
+  loginWithSms,
   clearSessionNotice,
   sendLoginSms,
   startSession,
@@ -26,7 +26,7 @@ import { Button, buttonClassName } from '@/ui/button';
 import { CellGroup } from '@/ui/cell';
 import { toast } from '@/ui/feedback';
 import { PageShell } from '@/ui/page-shell';
-import { SmsCodeField } from '@/ui/sms-code-field';
+import { PHONE_PATTERN, SmsCodeField } from '@/ui/sms-code-field';
 import './index.scss';
 import { errorMessage } from '@/lib/error-message';
 
@@ -51,6 +51,8 @@ export default function LoginPage() {
   const notice = useSessionNotice((state) => state.notice);
   useEffect(() => clearSessionNotice, []);
   const config = useAppConfig();
+  const wechat = config?.auth.wechatMini !== false;
+  const sms = config?.auth.phone ?? session.status === 'phone-required';
   const [agreed, setAgreed] = useState(false);
   const [shake, setShake] = useState(0);
   const [mode, setMode] = useState<'wechat' | 'sms' | 'password'>(
@@ -64,19 +66,32 @@ export default function LoginPage() {
   // Leave once. A page opened first stays mounted under the tab it went to, and a later session
   // renewal (signed-in → signing-in → signed-in) must not pull the shopper back from where they are.
   const left = useRef(false);
+  const [returnError, setReturnError] = useState(false);
+  const leave = useCallback(
+    (home = false) => {
+      if (left.current) return;
+      left.current = true;
+      setReturnError(false);
+      const target = (!home && parseLoginRedirect(redirect)) || {
+        route: 'home' as const,
+        params: {},
+      };
+      void returnFromLogin(target)
+        .then(() => {
+          const hint = takeSignInHint();
+          if (hint) toast.long(hint);
+        })
+        .catch(() => {
+          left.current = false;
+          setReturnError(true);
+        });
+    },
+    [redirect],
+  );
   useEffect(() => {
-    if (session.status !== 'signed-in' || left.current) return;
-    left.current = true;
-    const target = parseLoginRedirect(redirect) ?? { route: 'home' as const, params: {} };
-    // A hint from the sign-in (a password sign-in whose WeChat link was refused) is shown once
-    // the shopper is on the page they were going to: here it would leave with this page.
-    void returnFromLogin(target)
-      .catch(() => undefined)
-      .then(() => {
-        const hint = takeSignInHint();
-        if (hint) toast.long(hint);
-      });
-  }, [session.status, redirect]);
+    if (session.status === 'signed-in' && !returnError) leave();
+  }, [leave, session.status, returnError]);
+  const posting = useRef(false);
 
   function needAgreement(): boolean {
     if (agreed) return false;
@@ -86,21 +101,45 @@ export default function LoginPage() {
   }
 
   async function submitSms() {
-    if (needAgreement()) return;
-    if (!/^\d{4,6}$/.test(code)) {
-      setCodeError('请输入短信验证码');
+    if (posting.current || needAgreement() || !sms) return;
+    if (!PHONE_PATTERN.test(phone)) {
+      setCodeError('请输入正确的手机号');
       return;
     }
+    if (!/^\d{6}$/.test(code)) {
+      setCodeError('请输入 6 位短信验证码');
+      return;
+    }
+    posting.current = true;
     setSubmitting(true);
     try {
-      await bindPhoneWithSms(phone, code);
+      await loginWithSms(phone, code);
     } catch (error) {
       setCodeError(errorMessage(error, '登录失败，请重试'));
     } finally {
+      posting.current = false;
       setSubmitting(false);
     }
   }
 
+  if (session.status === 'signed-in')
+    return (
+      <PageShell title="登录" bg="surface">
+        <View className="login__actions">
+          <Text>{returnError ? '登录成功，未能自动返回' : '登录成功，正在返回'}</Text>
+          {returnError ? (
+            <>
+              <Button block onClick={() => leave()}>
+                重新返回
+              </Button>
+              <Button block variant="text" onClick={() => leave(true)}>
+                回首页
+              </Button>
+            </>
+          ) : null}
+        </View>
+      </PageShell>
+    );
   const logo = assetUrl(config?.logo.login ?? config?.logo.square ?? null);
   const name = config?.name ?? '';
   const waiting = session.status === 'idle' || session.status === 'signing-in';
@@ -127,20 +166,23 @@ export default function LoginPage() {
             canSubmit={() => !needAgreement()}
             onCancel={() => setMode('wechat')}
           />
-        ) : mode === 'sms' && (session.status === 'phone-required' || submitting) ? (
+        ) : mode === 'sms' && (submitting || (sms && !waiting)) ? (
           // Kept while the code is checked (`signing-in`): swapping in the 登录中… buttons for
           // that moment made the page jump.
           <View className="login__form">
             <CellGroup inset={false}>
               <SmsCodeField
                 phone={phone}
-                onPhoneChange={setPhone}
+                onPhoneChange={(value) => {
+                  setPhone(value);
+                  setCodeError(undefined);
+                }}
                 code={code}
                 onCodeChange={(value) => {
                   setCodeError(undefined);
                   setCode(value);
                 }}
-                onSend={() => sendLoginSms(phone)}
+                onSend={() => (needAgreement() ? Promise.resolve(0) : sendLoginSms(phone))}
                 codeError={codeError}
               />
             </CellGroup>
@@ -148,21 +190,27 @@ export default function LoginPage() {
               <Button size="lg" block loading={submitting} onClick={() => submitSms()}>
                 登录
               </Button>
-              <Button variant="text" size="sm" onClick={() => setMode('wechat')}>
-                使用微信手机号登录
+              <Button
+                disabled={submitting}
+                variant="text"
+                size="sm"
+                onClick={() => setMode('wechat')}
+              >
+                {wechat ? '使用微信手机号登录' : '其他方式登录'}
               </Button>
             </View>
           </View>
         ) : (
           <View className="login__actions">
-            {session.status === 'phone-required' ? (
+            {!wechat ? null : session.status === 'phone-required' ? (
               agreed ? (
                 <platform.PhoneNumberButton
                   className={buttonClassName({ size: 'lg', block: true })}
                   onResult={(result) => {
                     if (!result.ok) {
-                      if (result.reason === 'unavailable') setMode('sms');
-                      if (isPrivacyRefusal(result.message)) toast.text(PRIVACY_REFUSED);
+                      if (result.reason === 'unavailable' && sms) setMode('sms');
+                      if (isPrivacyRefusal(result.message))
+                        toast.text(sms ? PRIVACY_REFUSED : '未同意隐私保护指引，可改用密码登录');
                       else if (result.reason !== 'denied') toast.text(result.message);
                       return;
                     }
@@ -187,7 +235,11 @@ export default function LoginPage() {
             ) : session.status === 'failed' ? (
               <>
                 <Text className="login__error">{session.message}</Text>
-                <Button size="lg" block onClick={() => startSession()}>
+                <Button
+                  size="lg"
+                  block
+                  onClick={() => (needAgreement() ? undefined : startSession())}
+                >
                   重新登录
                 </Button>
               </>
@@ -201,7 +253,7 @@ export default function LoginPage() {
                 {waiting ? '登录中…' : '微信一键登录'}
               </Button>
             )}
-            {session.status === 'phone-required' ? (
+            {sms && !waiting ? (
               <Button variant="outline" size="lg" block onClick={() => setMode('sms')}>
                 短信验证码登录
               </Button>

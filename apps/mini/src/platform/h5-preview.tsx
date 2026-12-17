@@ -31,9 +31,10 @@ function PhoneNumberButton({ children, className, onResult }: PhoneNumberButtonP
   );
 }
 
-function AvatarButton({ children, className, onResult }: AvatarButtonProps) {
+function AvatarButton({ children, disabled, className, onResult }: AvatarButtonProps) {
   return (
     <Button
+      disabled={disabled ?? false}
       {...BUTTON_ROLE}
       className={className ?? ''}
       onClick={() => generatedAvatar().then(onResult)}

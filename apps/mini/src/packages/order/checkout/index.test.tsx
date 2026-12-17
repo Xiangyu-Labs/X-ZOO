@@ -44,7 +44,7 @@ function serve(overrides: Routes = {}) {
 
 async function open(draft: CheckoutDraft = buyNow) {
   useCheckoutDraft.setState({ draft });
-  taroFake.storage.set('shop.session.token', 't1');
+  taroFake.storage.set('shop.session.token', JSON.stringify({ v: 2, token: 't1', userId: '7' }));
   await startSession();
   return renderPage(<CheckoutPage />);
 }
@@ -144,7 +144,6 @@ describe('确认订单', () => {
   });
 
   it('keeps the same form and submit key when a silent renewal replays a create', async () => {
-    taroFake.storage.set('shop.session.user', '7');
     let attempts = 0;
     const seen = serve({
       'POST /api/v1/orders': () => {
@@ -175,7 +174,7 @@ describe('确认订单', () => {
     fireEvent.change(screen.getByLabelText('订单备注'), { target: { value: '请周四送达' } });
     fireEvent.click(submitButton());
     await waitFor(() => expect(useSession.getState().session.status).toBe('signing-in'));
-    expect(screen.queryByLabelText('订单备注')).toBeNull();
+    expect((screen.getByLabelText('订单备注') as HTMLTextAreaElement).value).toBe('请周四送达');
     act(() => held.release());
     await waitFor(() => expect(attempts).toBe(2));
     await ready();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { View } from '@tarojs/components';
 import { isApiError } from '@shop/api-client';
 import { navigate } from '@/platform';
@@ -34,13 +34,15 @@ export function PasswordLoginForm({ canSubmit, onCancel }: PasswordLoginFormProp
   const [errors, setErrors] = useState<Errors>({});
   const [submitting, setSubmitting] = useState(false);
 
+  const lock = useRef(false);
   async function submit() {
-    if (!canSubmit()) return;
+    if (lock.current || !canSubmit()) return;
     const next: Errors = {};
     if (account.trim() === '') next.account = '请输入手机号或账号';
     if (password === '') next.password = '请输入密码';
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    lock.current = true;
     setSubmitting(true);
     try {
       await signInWithPassword(account.trim(), password);
@@ -49,11 +51,12 @@ export function PasswordLoginForm({ canSubmit, onCancel }: PasswordLoginFormProp
         setErrors({ password: error.message });
       } else if (isApiError(error) && error.code.startsWith('AUTH_CAPTCHA')) {
         // No slider in the mini-program: the shopper waits, or signs in another way.
-        toast.text('尝试次数较多，请稍后再试或使用短信验证码登录');
+        toast.text('尝试次数较多，请稍后再试或使用其他登录方式');
       } else {
         toast.text(errorMessage(error, '登录失败，请重试'));
       }
     } finally {
+      lock.current = false;
       setSubmitting(false);
     }
   }
@@ -63,6 +66,7 @@ export function PasswordLoginForm({ canSubmit, onCancel }: PasswordLoginFormProp
     <View className="login__form">
       <CellGroup inset={false}>
         <Field
+          disabled={submitting}
           label="账号"
           placeholder="手机号或账号"
           value={account}
@@ -74,6 +78,7 @@ export function PasswordLoginForm({ canSubmit, onCancel }: PasswordLoginFormProp
           }}
         />
         <Field
+          disabled={submitting}
           label="密码"
           password
           placeholder="请输入密码"
@@ -93,10 +98,11 @@ export function PasswordLoginForm({ canSubmit, onCancel }: PasswordLoginFormProp
           登录
         </Button>
         <View className="login__links">
-          <Button variant="text" size="sm" onClick={onCancel}>
+          <Button disabled={submitting} variant="text" size="sm" onClick={onCancel}>
             使用微信登录
           </Button>
           <Button
+            disabled={submitting}
             variant="text"
             size="sm"
             onClick={() => navigate({ route: 'passwordReset', params: {} })}

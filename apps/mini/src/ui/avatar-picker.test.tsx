@@ -1,13 +1,31 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { profileFixture } from '@/test/account-fixture';
+import { profileFixture, signIn, signOut } from '@/test/account-fixture';
 import { serveApi } from '@/test/fake-api';
 import { renderPage } from '@/test/render';
 import { taroFake } from '@/test/taro-fake/taro';
 import { AvatarPicker } from './avatar-picker';
 
 describe('AvatarPicker', () => {
+  it('discards a finished upload after the owner leaves', async () => {
+    signIn();
+    taroFake.upload = {
+      statusCode: 201,
+      data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/avatar/x.png"}',
+    };
+    const seen = serveApi({});
+    const result = await renderPage(<AvatarPicker src={null} />);
+    fireEvent.click(screen.getByRole('button', { name: '更换头像' }));
+    result.unmount();
+    signOut();
+    await vi.waitFor(() =>
+      expect(taroFake.calls.some((row) => row.api === 'uploadFile')).toBe(true),
+    );
+    expect(seen).toHaveLength(0);
+  });
+
   it("uploads WeChat's avatar and saves it to the profile", async () => {
+    signIn();
     taroFake.upload = {
       statusCode: 201,
       data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/avatar/x.png"}',

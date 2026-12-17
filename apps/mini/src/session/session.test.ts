@@ -42,6 +42,43 @@ const phoneRequired = {
 };
 
 describe('session', () => {
+  it('publishes only the latest password attempt and ignores a response after logout', async () => {
+    const { serveApi, signInWithPassword, useSession, logout } = await load();
+    let n = 0;
+    serveApi({
+      'POST /api/v1/auth/sessions/password': () => ({
+        status: 201,
+        body: { ...passwordSession, token: 'pw' + ++n, user: n === 2 ? other : user },
+      }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
+    });
+    await Promise.all([
+      signInWithPassword('13900000000', 'passphrase'),
+      signInWithPassword('13900000008', 'passphrase'),
+    ]);
+    expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'pw2' });
+    const late = signInWithPassword('13900000000', 'passphrase');
+    await logout();
+    await late;
+    expect(useSession.getState().session).toEqual({ status: 'signed-out' });
+  });
+  it('keeps an unconfirmed local cleanup visible and never restores it in the same launch', async () => {
+    const { taroFake, logout, startSession, serveApi, useSession } = await load();
+    const { storage } = await import('@/platform');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'stored', userId: '7' }),
+    );
+    serveApi({ 'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }) });
+    await startSession();
+    vi.spyOn(storage, 'removeChecked').mockReturnValueOnce(false);
+    await expect(logout()).rejects.toThrow('未能清除');
+    await startSession();
+    expect(useSession.getState().session).toEqual({ status: 'signed-out', cleanupFailed: true });
+    await logout();
+    expect(taroFake.storage.has('shop.session.token')).toBe(false);
+  });
+
   it('signs a known shopper in silently with the wx.login code, as wechat-mini', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
     const seen = serveApi({
@@ -56,8 +93,12 @@ describe('session', () => {
     expect(seen[0]?.headers['X-Client-Platform'] ?? seen[0]?.headers['x-client-platform']).toBe(
       'wechat-mini',
     );
-    expect(taroFake.storage.get('shop.session.token')).toBe('t1');
-    expect(taroFake.storage.get('shop.session.user')).toBe('7');
+    expect(JSON.parse(String(taroFake.storage.get('shop.session.token')))).toMatchObject({
+      v: 2,
+      token: 't1',
+      userId: '7',
+    });
+    expect(taroFake.storage.has('shop.session.user')).toBe(false);
   });
 
   it('reuses a stored token without calling wx.login', async () => {
@@ -166,8 +207,10 @@ describe('session', () => {
 
   it('renews an expired token once and replays the read that met it', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
-    taroFake.storage.set('shop.session.token', 'expired');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'expired', userId: '7' }),
+    );
     const count = { items: 2, quantity: 3, availableCount: 2, unavailableCount: 0 };
     const seen = serveApi({
       'GET /api/v1/cart/count': () =>
@@ -187,13 +230,19 @@ describe('session', () => {
       'GET /api/v1/cart/count',
     ]);
     expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'fresh' });
-    expect(taroFake.storage.get('shop.session.token')).toBe('fresh');
+    expect(JSON.parse(String(taroFake.storage.get('shop.session.token')))).toMatchObject({
+      v: 2,
+      token: 'fresh',
+      userId: '7',
+    });
   });
 
   it('replays a write too, and requests that 401 together share one renewal', async () => {
     const { serveApi, startSession, taroFake } = await load();
-    taroFake.storage.set('shop.session.token', 'expired');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'expired', userId: '7' }),
+    );
     const seen = serveApi({
       'DELETE /api/v1/cart/items/5': () =>
         seen.at(-1)?.headers['Authorization'] === 'Bearer fresh'
@@ -221,8 +270,10 @@ describe('session', () => {
 
   it('gives up after one replay: a second 401 stands and the shopper is signed out', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
-    taroFake.storage.set('shop.session.token', 'revoked');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'revoked', userId: '7' }),
+    );
     const seen = serveApi({
       'GET /api/v1/cart/count': () => ({
         status: 401,
@@ -246,8 +297,10 @@ describe('session', () => {
 
   it('does not sign in again and again when the server refuses even the session it just issued (#91)', async () => {
     const { onSessionChange, serveApi, startSession, taroFake, useSession } = await load();
-    taroFake.storage.set('shop.session.token', 'stale');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'stale', userId: '7' }),
+    );
     let issued = 0;
     // The server after a bad cold start: every token, new ones included, meets a 401.
     const seen = serveApi({
@@ -334,8 +387,10 @@ describe('session', () => {
   it('signs in once when an action asks for a session while a renewal is under way', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
     const { holdRequests } = await import('@/test/fake-api');
-    taroFake.storage.set('shop.session.token', 'expired');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'expired', userId: '7' }),
+    );
     const seen = serveApi({
       'GET /api/v1/cart/count': (_body, request) =>
         request.headers.Authorization === 'Bearer fresh'
@@ -362,8 +417,10 @@ describe('session', () => {
 
   it('does not renew when renewal ends at the phone step', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
-    taroFake.storage.set('shop.session.token', 'expired');
-    taroFake.storage.set('shop.session.user', '7');
+    taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'expired', userId: '7' }),
+    );
     const seen = serveApi({
       'GET /api/v1/cart/count': () => ({
         status: 401,
@@ -420,7 +477,11 @@ describe('session', () => {
     await signInWithPassword('13900000000', 'secret-1');
 
     expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'pw1' });
-    expect(taroFake.storage.get('shop.session.token')).toBe('pw1');
+    expect(JSON.parse(String(taroFake.storage.get('shop.session.token')))).toMatchObject({
+      v: 2,
+      token: 'pw1',
+      userId: '7',
+    });
     expect(seen).toHaveLength(2);
     expect(seen[1]?.body).toEqual({
       account: '13900000000',
@@ -540,8 +601,10 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
   /** A shopper of account 7 whose stored token the server no longer honours. */
   async function expiredAs7() {
     const loaded = await load();
-    loaded.taroFake.storage.set('shop.session.token', 'a-expired');
-    loaded.taroFake.storage.set('shop.session.user', '7');
+    loaded.taroFake.storage.set(
+      'shop.session.token',
+      JSON.stringify({ v: 2, token: 'a-expired', userId: '7' }),
+    );
     return loaded;
   }
 
@@ -570,7 +633,7 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
       'POST /api/v1/cart/items',
     ]);
     expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'a-fresh' });
-    expect(taroFake.storage.get('shop.session.user')).toBe('7');
+    expect(taroFake.storage.has('shop.session.user')).toBe(false);
     expect(loginPages(taroFake.calls)).toEqual([]);
     expect(useSessionNotice.getState().notice).toBeNull();
   });
@@ -715,6 +778,7 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
   it('replays nothing after renewing a token stored with no account beside it', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
     taroFake.storage.set('shop.session.token', 'legacy');
+    taroFake.storage.set('shop.session.user', '7'); // ambiguous, not proof of ownership
     const seen = serveApi({
       'POST /api/v1/cart/items': () => unauthenticated,
       'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
@@ -735,8 +799,10 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     const seen = serveApi({
       'POST /api/v1/cart/items': () => {
         // Meanwhile account 8 signed in on this phone (退出, then 密码登录).
-        taroFake.storage.set('shop.session.token', 'c-token');
-        taroFake.storage.set('shop.session.user', '8');
+        taroFake.storage.set(
+          'shop.session.token',
+          JSON.stringify({ v: 2, token: 'c-token', userId: '8' }),
+        );
         return unauthenticated;
       },
     });
@@ -757,8 +823,10 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     const { renewSession, serveApi, startSession, useSession, taroFake } = await expiredAs7();
     const seen = serveApi({
       'POST /api/v1/auth/sessions/wechat-mini': () => {
-        taroFake.storage.set('shop.session.token', 'later');
-        taroFake.storage.set('shop.session.user', '8');
+        taroFake.storage.set(
+          'shop.session.token',
+          JSON.stringify({ v: 2, token: 'later', userId: '8' }),
+        );
         useSession.setState({ session: { status: 'signed-in', token: 'later' } });
         return { status: 201, body: signedIn('discarded') };
       },

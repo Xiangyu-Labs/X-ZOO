@@ -83,9 +83,10 @@ function PhoneNumberButton({ children, className, disabled, onResult }: PhoneNum
   );
 }
 
-function AvatarButton({ children, className, label, onResult }: AvatarButtonProps) {
+function AvatarButton({ children, disabled, className, label, onResult }: AvatarButtonProps) {
   return (
     <Button
+      disabled={disabled ?? false}
       className={className ?? ''}
       openType="chooseAvatar"
       {...(label ? { ariaLabel: label } : {})}

@@ -6,7 +6,7 @@ import { useRefetchOnShow } from '@/data/use-refetch-on-show';
 import { DecorPage } from '@/features/decor/decor-page';
 import { DecorSkeleton } from '@/features/decor/decor-states';
 import { navigate, usePullToRefresh } from '@/platform';
-import { useSignedIn } from '@/session/session';
+import { useSession, sessionScope, useSignedIn } from '@/session/session';
 import { ErrorBlock } from '@/ui/error-block';
 import { Icon } from '@/ui/icon';
 import { NavBar } from '@/ui/nav-bar';
@@ -23,6 +23,10 @@ const ROUTE = { route: 'me', params: {} } as const;
  * (order counts move; not only once stale) and on pull-down.
  */
 export default function Me() {
+  const scope = useSession((state) => sessionScope(state.session));
+  return <MeContent key={scope} />;
+}
+function MeContent() {
   useTabPage('me');
   const signedIn = useSignedIn();
   const page = useRouteQuery('decor.pageUserCenter', {});

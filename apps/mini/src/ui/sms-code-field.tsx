@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Field } from './field';
 import { Button } from './button';
 import { errorMessage } from '@/lib/error-message';
 
 /** 11 digits starting with 1: what the server takes as a mainland mobile number. */
-export const PHONE_PATTERN = /^1\d{10}$/;
+export const PHONE_PATTERN = /^1[3-9]\d{9}$/;
 
 export interface SmsCodeFieldProps {
   phone: string;
@@ -39,6 +39,26 @@ export function SmsCodeField({
 }: SmsCodeFieldProps) {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [phoneError, setPhoneError] = useState<string | undefined>();
+  const active = useRef(phone);
+  const cooldowns = useRef(new Map<string, number>());
+  const pending = useRef(new Set<string>());
+  function refresh(next: string) {
+    const until = cooldowns.current.get(next) ?? 0;
+    const left = secondsTo(until);
+    setPhase(
+      pending.current.has(next)
+        ? { kind: 'sending' }
+        : left > 0
+          ? { kind: 'countdown', until, left }
+          : { kind: 'idle' },
+    );
+  }
+  useEffect(() => {
+    if (active.current === phone) return;
+    active.current = phone;
+    refresh(phone);
+    setPhoneError(undefined);
+  }, [phone]);
   const counting = phase.kind === 'countdown';
 
   // Counted from the deadline, not tick by tick: WeChat holds timers while the app is in the
@@ -61,18 +81,19 @@ export function SmsCodeField({
       setPhoneError('请输入正确的手机号');
       return;
     }
+    if (pending.current.has(phone) || (cooldowns.current.get(phone) ?? 0) > Date.now()) return;
+    pending.current.add(phone);
     setPhoneError(undefined);
     setPhase({ kind: 'sending' });
     try {
       const wait = await onSend();
-      setPhase(
-        wait > 0
-          ? { kind: 'countdown', until: Date.now() + wait * 1000, left: wait }
-          : { kind: 'idle' },
-      );
+      cooldowns.current.set(phone, Date.now() + Math.max(0, wait) * 1000);
     } catch (error) {
-      setPhase({ kind: 'idle' });
-      setPhoneError(errorMessage(error, '验证码发送失败，请稍后再试'));
+      if (active.current === phone)
+        setPhoneError(errorMessage(error, '验证码发送失败，请稍后再试'));
+    } finally {
+      pending.current.delete(phone);
+      if (active.current === phone) refresh(phone);
     }
   }
 
@@ -84,6 +105,11 @@ export function SmsCodeField({
         value={phone}
         onChange={(value) => {
           setPhoneError(undefined);
+          if (value !== phone) {
+            active.current = value;
+            refresh(value);
+            onCodeChange('');
+          }
           onPhoneChange(value);
         }}
         placeholder="请输入手机号"

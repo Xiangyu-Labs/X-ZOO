@@ -181,9 +181,10 @@ function PhoneNumberButton({ children, className, disabled, onResult }: PhoneNum
   );
 }
 
-function AvatarButton({ children, className, onResult }: AvatarButtonProps) {
+function AvatarButton({ children, disabled, className, onResult }: AvatarButtonProps) {
   return (
     <Button
+      disabled={disabled ?? false}
       {...BUTTON_ROLE}
       className={className ?? ''}
       onClick={async () => {

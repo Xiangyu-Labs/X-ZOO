@@ -59,6 +59,7 @@ export interface PhoneNumberButtonProps {
 export type AvatarResult = { ok: true; tempPath: string } | { ok: false; message: string };
 
 export interface AvatarButtonProps {
+  disabled?: boolean | undefined;
   children: ReactNode;
   className?: string | undefined;
   /** What a screen reader says (the button shows only the picture). */

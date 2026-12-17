@@ -21,6 +21,15 @@ export const storage = {
       // Storage full or unavailable: the session lives in memory for this launch only.
     }
   },
+  removeChecked(key: string): boolean {
+    try {
+      Taro.removeStorageSync(key);
+      const value: unknown = Taro.getStorageSync(key);
+      return value === undefined || value === null || value === '';
+    } catch {
+      return false;
+    }
+  },
   remove(key: string): void {
     try {
       Taro.removeStorageSync(key);

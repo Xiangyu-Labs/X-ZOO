@@ -37,7 +37,7 @@ export type Session =
   | { status: 'phone-required'; bindToken: string }
   | { status: 'failed'; message: string }
   /** Signed out on purpose: no silent sign-in until an action asks for one. */
-  | { status: 'signed-out' };
+  | { status: 'signed-out'; cleanupFailed?: boolean };
 
 export const TOKEN_KEY = 'shop.session.token';
 /** The account the stored token belongs to (its user id), kept beside it (AUTH-010). */
@@ -56,8 +56,33 @@ export function onSessionChange(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+// Increment for explicit login/logout intents, not for a transparent renewal.
+let operation = 0;
+let identity = 0;
+const boundaries = new Set<() => void>();
+export function onIdentityChange(listener: () => void): () => void {
+  boundaries.add(listener);
+  return () => boundaries.delete(listener);
+}
+export function identityStamp(): number {
+  return identity;
+}
+export function currentScope(): string {
+  return sessionScope(current());
+}
+
 function set(session: Session): void {
   const previous = current();
+  if (
+    sessionScope(session) !== sessionScope(previous) ||
+    (session.status === 'signed-in' &&
+      previous.status === 'signed-in' &&
+      session.token !== previous.token &&
+      !ownerOf(session.token))
+  ) {
+    identity += 1;
+    for (const fn of boundaries) fn();
+  }
   useSession.setState({ session });
   for (const listener of listeners) listener(session, previous);
 }
@@ -100,8 +125,30 @@ const owners = new Map<string, string>();
 function ownerOf(token: string): string | null {
   const known = owners.get(token);
   if (known) return known;
-  // Not seen by `signedIn` this launch: a stored token's account is stored beside it.
-  return storage.get(TOKEN_KEY) === token ? storage.get(USER_KEY) : null;
+  const stored = readStored();
+  return stored?.token === token ? stored.userId : null;
+}
+
+// A legacy bearer may finish the original request, never authorize a replay.
+// A separately saved user id could be from a different interrupted login.
+function readStored(): { token: string; userId: string | null } | null {
+  const raw = storage.get(TOKEN_KEY);
+  if (!raw) return null;
+  if (!raw.startsWith('{')) return { token: raw, userId: null };
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      value['v'] === 2 &&
+      typeof value['token'] === 'string' &&
+      value['token'] &&
+      typeof value['userId'] === 'string' &&
+      value['userId']
+    )
+      return { token: value['token'], userId: value['userId'] };
+  } catch {
+    /* Interrupted or unknown records are not credentials. */
+  }
+  return null;
 }
 
 /**
@@ -117,21 +164,22 @@ let signInHint: string | null = null;
 function signedIn(token: string, userId: string, hint: string | null = null): void {
   clearSessionNotice();
   signInHint = hint;
-  storage.set(TOKEN_KEY, token);
-  unproven.add(token);
-  if (userId) {
-    owners.set(token, userId);
-    storage.set(USER_KEY, userId);
-  } else {
-    storage.remove(USER_KEY);
+  const record = JSON.stringify({ v: 2, token, userId });
+  storage.set(TOKEN_KEY, record);
+  storage.remove(USER_KEY);
+  if (storage.get(TOKEN_KEY) !== record && !forgetStored()) {
+    revoke(token);
+    set({ status: 'signed-out', cleanupFailed: true });
+    throw new Error('无法确认本机登录信息已清除，请在设置中重试');
   }
+  unproven.add(token);
+  if (userId) owners.set(token, userId);
   set({ status: 'signed-in', token });
 }
 
-/** Forget the stored session (the in-memory state is the caller's to set). */
-function forgetStored(): void {
-  storage.remove(TOKEN_KEY);
+function forgetStored(): boolean {
   storage.remove(USER_KEY);
+  return storage.removeChecked(TOKEN_KEY);
 }
 
 type WechatLoginResult = ResponseOf<'auth.miniLogin'>;
@@ -169,26 +217,37 @@ async function signIn(): Promise<void> {
   }
   const state = current();
   if (state.status === 'signed-in' || state.status === 'phone-required') return;
-  const stored = storage.get(TOKEN_KEY);
+  if (state.status === 'signed-out' && state.cleanupFailed) return;
+  const stored = readStored();
   if (stored) {
-    // A token stored before AUTH-010 has no account beside it: `ownerOf` says `null`, and its
-    // first renewal replays nothing (see `renew`).
-    const owner = storage.get(USER_KEY);
-    if (owner) owners.set(stored, owner);
-    set({ status: 'signed-in', token: stored });
+    if (stored.userId) owners.set(stored.token, stored.userId);
+    set({ status: 'signed-in', token: stored.token });
     return;
   }
   await wechatSignIn();
 }
 
 async function wechatSignIn(): Promise<void> {
-  set({ status: 'signing-in' });
+  const turn = ++operation;
+  const pending: Session = { status: 'signing-in' };
+  set(pending);
   try {
     const code = await platform.login();
-    apply(await api.call('auth.miniLogin', { body: { code } }));
+    if (turn !== operation || current() !== pending) return;
+    const result = await api.call('auth.miniLogin', { body: { code } });
+    finishLogin(turn, pending, result);
   } catch (error) {
-    set({ status: 'failed', message: messageOf(error) });
+    if (turn === operation && current() === pending)
+      set({ status: 'failed', message: messageOf(error) });
   }
+}
+
+function finishLogin(turn: number, pending: Session, result: WechatLoginResult): void {
+  if (turn === operation && current() === pending) {
+    apply(result);
+    return;
+  }
+  if (result.session && result.session.token !== currentToken()) revoke(result.session.token);
 }
 
 interface Renewal {
@@ -216,6 +275,7 @@ let renewing: Promise<Renewal> | null = null;
 function renew(): Promise<Renewal> {
   renewing ??= (async (): Promise<Renewal> => {
     const before = currentToken();
+    const turn = operation;
     const owner = before ? ownerOf(before) : null;
     forgetStored();
     const pending: Session = { status: 'signing-in', renewingFor: owner };
@@ -225,12 +285,13 @@ function renew(): Promise<Renewal> {
       const code = await platform.login();
       result = await api.call('auth.miniLogin', { body: { code } });
     } catch (error) {
-      if (current() === pending) set({ status: 'failed', message: messageOf(error) });
+      if (turn === operation && current() === pending)
+        set({ status: 'failed', message: messageOf(error) });
       return { token: null, accountChanged: false };
     }
     const session = result.status === 'signed-in' ? result.session : null;
     // A sign-out or explicit login completed while WeChat was answering.
-    if (current() !== pending) {
+    if (turn !== operation || current() !== pending) {
       if (session && session.token !== currentToken()) revoke(session.token);
       return { token: null, accountChanged: false };
     }
@@ -334,8 +395,9 @@ installAuth({
     // needs a session starts again through `requireLogin`. `signed-out`, not `idle`: nothing is
     // signing in now, and an idle session reads as 登录中… with no 登录 to tap.
     if (current().status === 'signed-in') {
-      forgetStored();
-      set({ status: 'signed-out' });
+      operation += 1;
+      const ok = forgetStored();
+      set({ status: 'signed-out', ...(!ok ? { cleanupFailed: true } : {}) });
     }
   },
 });
@@ -347,14 +409,19 @@ installAuth({
 export async function bindPhone(phoneCode: string): Promise<void> {
   const state = current();
   if (state.status !== 'phone-required') return;
-  set({ status: 'signing-in' });
+  const turn = ++operation;
+  const pending: Session = { status: 'signing-in' };
+  set(pending);
   try {
-    apply(
+    finishLogin(
+      turn,
+      pending,
       await api.call('auth.miniPhoneLogin', {
         body: { bindToken: state.bindToken, phoneCode },
       }),
     );
   } catch (error) {
+    if (turn !== operation || current() !== pending) return;
     await afterBindFailure(error, state.bindToken);
   }
 }
@@ -376,17 +443,41 @@ export async function sendLoginSms(phone: string): Promise<number> {
 export async function bindPhoneWithSms(phone: string, code: string): Promise<void> {
   const state = current();
   if (state.status !== 'phone-required') return;
-  set({ status: 'signing-in' });
+  const turn = ++operation;
+  const pending: Session = { status: 'signing-in' };
+  set(pending);
   try {
-    apply(
+    finishLogin(
+      turn,
+      pending,
       await api.call('auth.oaPhoneLogin', { body: { bindToken: state.bindToken, phone, code } }),
     );
   } catch (error) {
+    if (turn !== operation || current() !== pending) return;
     await afterBindFailure(error, state.bindToken);
   }
 }
 
 /** A password login refused only for its `bindToken`; the password itself was right. */
+// Standalone SMS establishes an account session. A pending WeChat bind uses
+// the separate path above even if both mechanisms are enabled.
+export async function loginWithSms(phone: string, code: string): Promise<void> {
+  const state = current();
+  if (state.status === 'phone-required') return bindPhoneWithSms(phone, code);
+  if (state.status !== 'failed' && state.status !== 'signed-out') return;
+  const turn = ++operation;
+  try {
+    const result = await api.call('auth.smsLogin', { body: { phone, code } });
+    if (turn !== operation || state !== current()) {
+      if (result.token !== currentToken()) revoke(result.token);
+      return;
+    }
+    signedIn(result.token, result.user.id);
+  } catch (error) {
+    if (turn === operation && state === current()) throw error;
+  }
+}
+
 const LINK_REFUSED = new Set(['AUTH_WECHAT_BIND_EXPIRED', 'AUTH_WECHAT_ALREADY_BOUND']);
 
 /**
@@ -421,6 +512,7 @@ export function takeSignInHint(): string | null {
  */
 export async function signInWithPassword(account: string, password: string): Promise<void> {
   const state = current();
+  const turn = ++operation;
   const bindToken = state.status === 'phone-required' ? state.bindToken : undefined;
   let result: ResponseOf<'auth.passwordLogin'>;
   let hint: string | null = null;
@@ -429,9 +521,14 @@ export async function signInWithPassword(account: string, password: string): Pro
       body: bindToken ? { account, password, bindToken } : { account, password },
     });
   } catch (error) {
+    if (turn !== operation || current() !== state) return;
     if (!bindToken || !isApiError(error) || !LINK_REFUSED.has(error.code)) throw error;
     result = await api.call('auth.passwordLogin', { body: { account, password } });
     if (error.code === 'AUTH_WECHAT_ALREADY_BOUND') hint = LINK_REFUSED_HINT;
+  }
+  if (turn !== operation || current() !== state) {
+    if (currentToken() !== result.token) revoke(result.token);
+    return;
   }
   signedIn(result.token, result.user.id, hint);
 }
@@ -452,7 +549,13 @@ async function afterBindFailure(error: unknown, bindToken: string): Promise<void
     await wechatSignIn();
     return;
   }
-  if (isApiError(error) && (RETRYABLE.has(error.code) || error.status === 0)) {
+  if (
+    isApiError(error) &&
+    (RETRYABLE.has(error.code) ||
+      error.status === 0 ||
+      error.status === 400 ||
+      error.status === 422)
+  ) {
     set({ status: 'phone-required', bindToken });
     throw error;
   }
@@ -486,6 +589,7 @@ export async function requireLogin(redirect?: StorefrontRoute): Promise<boolean>
  * revokes every device's session. Keep the local login for retry if revocation is not confirmed.
  */
 export async function logout({ everywhere = false }: { everywhere?: boolean } = {}): Promise<void> {
+  const turn = ++operation;
   const before = currentToken();
   if (everywhere) {
     if (!before) throw new Error('请先登录后重试');
@@ -498,16 +602,17 @@ export async function logout({ everywhere = false }: { everywhere?: boolean } = 
       // Still sign out on this device.
     }
   }
+  if (turn !== operation) return;
   const active = currentToken();
   if (
     active &&
-    before &&
     active !== before &&
-    (!ownerOf(before) || ownerOf(active) !== ownerOf(before))
+    (!before || !ownerOf(before) || ownerOf(active) !== ownerOf(before))
   )
     return;
-  forgetStored();
+  const ok = forgetStored();
   clearSessionNotice();
   signInHint = null;
-  set({ status: 'signed-out' });
+  set({ status: 'signed-out', ...(!ok ? { cleanupFailed: true } : {}) });
+  if (!ok) throw new Error('本机登录信息未能清除，请重试');
 }
