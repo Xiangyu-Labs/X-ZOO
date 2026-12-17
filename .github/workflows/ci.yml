@@ -123,6 +123,11 @@ jobs:
           full=true
           case "$GITHUB_EVENT_NAME" in
             pull_request)
+              # Existing SQL is immutable even if its manifest is regenerated.
+              if ! git diff --quiet --no-renames --diff-filter=MDT "$BASE...$HEAD" -- 'packages/db/migrations/*.sql'; then
+                echo 'Do not edit shipped SQL. Append a migration.' >&2
+                exit 1
+              fi
               full=false
               code=false
               while IFS= read -r file; do

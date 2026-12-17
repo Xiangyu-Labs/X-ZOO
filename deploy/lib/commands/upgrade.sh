@@ -182,9 +182,14 @@ elif [ "$skip_migration" -eq 1 ]; then
   say 'skipping the migrations and the seed as requested: nothing needs to stop'
 else
   asked="$(mktemp)"
-  answer="$(NEXT_WORKER_IMAGE="$worker_candidate" \
-    compose --profile migrate run --rm --no-deps -T migrate node /app/db/src/pending.mjs 2>"$asked")" ||
+  if ! answer="$(NEXT_WORKER_IMAGE="$worker_candidate" \
+    compose --profile migrate run --rm --no-deps -T migrate node /app/db/src/pending.mjs 2>"$asked")"; then
+    if grep -Fxq migration-history-conflict "$asked"; then
+      rm -f "$asked"
+      die 'migration history diverged; no writers stopped or migrations attempted'
+    fi
     answer=''
+  fi
   pending="$(printf '%s\n' "$answer" | sed -n 's/^pending=//p' | tail -n1)"
   if ! [[ "$pending" =~ ^[0-9]+$ ]]; then
     pending='unknown'

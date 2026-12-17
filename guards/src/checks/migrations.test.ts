@@ -1,3 +1,6 @@
+import path from 'node:path';
+import { metadataProblems } from '../../../packages/db/scripts/inventory';
+import { migrationsDir } from '../lib/paths';
 import { describe, expect, it } from 'vitest';
 import { sequenceProblems, unmarkedDestructive } from './migrations';
 
@@ -100,4 +103,8 @@ describe('sequenceProblems', () => {
       'NNNN_snake_case.sql',
     );
   });
+});
+
+it('seals SQL and verifies the full schema inventory against the latest snapshot', () => {
+  expect(metadataProblems(path.dirname(migrationsDir))).toEqual([]);
 });

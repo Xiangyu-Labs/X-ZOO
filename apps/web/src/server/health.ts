@@ -1,3 +1,4 @@
+import { verifyHistory } from '@shop/db/history';
 import type { HealthPayload, ReadinessPayload } from '@shop/contracts/health/health.contract';
 import { effectsBacklogMs } from '@shop/core/effects';
 import { readyWorker, workerHealth, DomainError, type Ctx } from '@shop/core/kernel';
@@ -115,23 +116,9 @@ export async function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
   const [database, redis, migrations, worker] = await Promise.all([
     settled(() => ctx.db.execute('select 1')),
     settled(() => ctx.redis.ping()),
-    // Not "is the table there", and not "has anything been applied": the schema
-    // has to be at least the one this build was compiled against. An empty
-    // migrations table is a database that was created and never migrated,
-    // which is exactly the state a first deploy can leave behind.
-    //
-    // `>=` and not `=`, deliberately. A rollback puts the previous image in
-    // front of the newer schema and OPS-007 depends on that stack serving;
-    // migrations are additive, so a database ahead of the image is ready.
-    settled(async () => {
-      const result = await ctx.db.execute<{ n: number }>(
-        'select count(*)::int as n from drizzle.__drizzle_migrations',
-      );
-      const applied = result.rows[0]?.n ?? 0;
-      if (applied < EXPECTED_MIGRATIONS) {
-        throw new Error(`${applied} migration(s) applied, expected ${EXPECTED_MIGRATIONS}`);
-      }
-    }),
+    // Additive rollback is safe only for a true prefix, not a different
+    // branch with as many rows. SQL and journal times are sealed together.
+    settled(() => verifyHistory(ctx.db, 'ready')),
     settled(async () => {
       const health = workerHealth(
         process.env.QUEUE_NAME ?? 'shop',

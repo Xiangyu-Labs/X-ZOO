@@ -1,3 +1,4 @@
+import { migrationManifest } from '@shop/db/history';
 import { beatWorker, workerHealth, stopWorkerBeat, SCHEDULE_CHECK_MS } from '@shop/core/kernel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminAuthService, UserSessionService } from '@shop/core/auth';
@@ -35,26 +36,20 @@ const env: Env = {
   APP_VERSION: 'test',
 };
 
-/**
- * The test harness applies the migration SQL directly rather than through
- * drizzle's migrator (`packages/testing/src/harness/global-setup.ts`), so the
- * bookkeeping table the migrator maintains does not exist here. The readiness
- * check reads exactly that table, so the test has to stand in for the migrator
- * — which also makes "the schema was never migrated" a state it can produce.
- */
+/** Exercise both missing history and a legitimate additive successor. */
 async function recordMigrations(applied: number): Promise<void> {
-  await harness.ctx.db.execute('create schema if not exists drizzle');
-  await harness.ctx.db.execute(`create table if not exists drizzle.__drizzle_migrations (
-      id serial primary key,
-      hash text not null,
-      created_at bigint
-    )`);
-  await harness.ctx.db.execute('delete from drizzle.__drizzle_migrations');
-  for (let index = 0; index < applied; index += 1) {
-    await harness.ctx.db.execute(
-      `insert into drizzle.__drizzle_migrations (hash, created_at)
-       values ('fake-${String(index)}', 0)`,
-    );
+  const pool = harness.db.handle.pool;
+  await pool.query('delete from drizzle.__drizzle_migrations');
+  const last = migrationManifest.at(-1)!;
+  for (let i = 0; i < applied; i++) {
+    const row = migrationManifest[i] ?? {
+      hash: i.toString(16).padStart(64, '0'),
+      when: last.when + i + 1,
+    };
+    await pool.query('insert into drizzle.__drizzle_migrations (hash,created_at) values ($1,$2)', [
+      row.hash,
+      row.when,
+    ]);
   }
 }
 
@@ -266,6 +261,15 @@ describe('GET /api/v1/readyz', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it.each([
+    "update drizzle.__drizzle_migrations set hash=repeat('a',64) where id=(select min(id) from drizzle.__drizzle_migrations)",
+    'delete from drizzle.__drizzle_migrations where id=(select min(id)+1 from drizzle.__drizzle_migrations)',
+    'update drizzle.__drizzle_migrations set created_at=(select min(created_at) from drizzle.__drizzle_migrations)',
+  ])('rejects a divergent migration history: %s', async (sql) => {
+    await harness.db.handle.pool.query(sql);
+    expect((await readyzResponse()).status).toBe(503);
   });
 
   it('is ready against a schema newer than the build expects', async () => {

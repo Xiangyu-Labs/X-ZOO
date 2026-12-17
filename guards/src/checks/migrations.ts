@@ -1,3 +1,4 @@
+import { metadataProblems } from '../../../packages/db/scripts/inventory';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineCheck, fail, result, type Finding } from '../framework';
@@ -138,6 +139,8 @@ export const migrations = defineCheck(
   'migrations are numbered without a gap or a repeat, and every destructive statement is marked, so the unattended rollback stays safe',
   () => {
     const findings: Finding[] = [];
+    for (const issue of metadataProblems(path.dirname(migrationsDir)))
+      findings.push(fail(rel(migrationsDir), issue));
     const files = fs.existsSync(migrationsDir)
       ? fs
           .readdirSync(migrationsDir)

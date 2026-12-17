@@ -1,12 +1,8 @@
 # Business schema
 
-86 tables and 69 enums across 17 domain files, one file per domain in
-`src/schema/<domain>.ts`.
-
-`auth.ts` (admins, roles, role permissions, admin roles, admin and storefront
-sessions) and `system.ts` (config values, audit log, generic job
-infrastructure) are the kernel's tables and are described in those files, not
-here.
+The generated inventory below is the complete release checklist. The
+manual sections explain selected invariants, transitions and recovery
+semantics; they are not an exhaustive list of objects.
 
 Conventions in force everywhere: `timestamptz` (no epoch integers), real
 `boolean`, `numeric(12,2)` money read and written as strings, `jsonb` with a TS
@@ -19,25 +15,31 @@ instead of comma-separated id columns, `NULL` instead of `''` or `0` for
 
 ## 1. Table inventory
 
-| Domain         | Tables | Names                                                                                                                                                                                                                                                                                                                                                                                                     |
-| -------------- | -----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reference`    |      3 | `cities`, `express_companies`, `agreements`                                                                                                                                                                                                                                                                                                                                                               |
-| `user`         |      9 | `users`, `user_addresses`, `user_groups`, `user_groups_map`, `user_label_categories`, `user_labels`, `user_labels_map`, `user_invoice_profiles`, `user_cancellation_requests`                                                                                                                                                                                                                             |
-| `storage`      |      2 | `attachment_categories`, `attachments`                                                                                                                                                                                                                                                                                                                                                                    |
-| `shipping`     |      6 | `shipping_templates`, `shipping_template_regions`, `shipping_template_region_cities`, `shipping_template_free_rules`, `shipping_template_free_rule_cities`, `shipping_template_no_delivery_cities`                                                                                                                                                                                                        |
-| `catalog`      |     18 | `product_categories`, `products`, `product_categories_map`, `product_descriptions`, `product_recommendations`, `product_specs`, `product_spec_values`, `product_skus`, `product_virtual_cards`, `product_label_categories`, `product_labels`, `product_labels_map`, `product_param_templates`, `product_params`, `product_protections`, `product_protections_map`, `product_favorites`, `product_reviews` |
-| `cart`         |      1 | `cart_items`                                                                                                                                                                                                                                                                                                                                                                                              |
-| `coupon`       |      5 | `coupon_templates`, `coupon_template_products`, `coupon_template_categories`, `product_gift_coupons`, `user_coupons`                                                                                                                                                                                                                                                                                      |
-| `order`        |      6 | `orders`, `order_items`, `order_status_logs`, `shipments`, `shipment_items`, `order_invoices` (the side-effect ledger is the generic `effects` table in `system.ts`)                                                                                                                                                                                                                                      |
-| `payment`      |      4 | `payment_attempts`, `payment_callbacks`, `payment_exceptions`, `capital_flows`                                                                                                                                                                                                                                                                                                                            |
-| `refund`       |      3 | `refunds`, `refund_items`, `refund_logs`                                                                                                                                                                                                                                                                                                                                                                  |
-| `groupbuy`     |      4 | `groupbuy_activities`, `groupbuy_activity_skus`, `groupbuy_groups`, `groupbuy_members`                                                                                                                                                                                                                                                                                                                    |
-| `presale`      |      4 | `presale_activities`, `presale_activity_skus`, `presale_orders`, `presale_stock_ledger`                                                                                                                                                                                                                                                                                                                   |
-| `cms`          |      3 | `article_categories`, `articles`, `article_contents`                                                                                                                                                                                                                                                                                                                                                      |
-| `notification` |      4 | `notification_templates`, `notification_messages`, `notification_deliveries`, `sms_logs`                                                                                                                                                                                                                                                                                                                  |
-| `wechat`       |      7 | `wechat_identities`, `wechat_oa_menus`, `wechat_auto_replies`, `wechat_qrcode_categories`, `wechat_qrcodes`, `wechat_qrcode_scans`, `wechat_media`                                                                                                                                                                                                                                                        |
-| `stats`        |      3 | `product_events`, `user_visits`, `search_logs`                                                                                                                                                                                                                                                                                                                                                            |
-| **Total**      | **82** |                                                                                                                                                                                                                                                                                                                                                                                                           |
+Snapshot `0054_worker_replay_receipts`: **111 tables**, **71 enums**. Includes all application domains, including auth, system and platform tables. Excludes PostgreSQL extensions and the migration bookkeeping schema.
+
+Generated by `pnpm --filter @shop/db db:manifest`; apply release notes and recovery checks separately.
+
+- **auth** (8): `admin_api_tokens`, `admin_roles`, `admins`, `audit_logs`, `oauth_clients`, `role_permissions`, `roles`, `user_sessions`.
+- **cart** (1): `cart_items`.
+- **catalog-promotion** (1): `product_promotions`.
+- **catalog** (19): `catalog_view_cursors`, `product_categories`, `product_categories_map`, `product_descriptions`, `product_favorites`, `product_label_categories`, `product_labels`, `product_labels_map`, `product_param_templates`, `product_params`, `product_protections`, `product_protections_map`, `product_recommendations`, `product_reviews`, `product_skus`, `product_spec_values`, `product_specs`, `product_virtual_cards`, `products`. Enums: `product_labels_style`, `product_reviews_status`, `product_virtual_cards_state`, `products_freight_mode`, `products_kind`, `products_purchase_limit_mode`, `products_status`.
+- **cms** (3): `article_categories`, `article_contents`, `articles`. Enums: `article_categories_status`, `articles_status`.
+- **coupon** (5): `coupon_template_categories`, `coupon_template_products`, `coupon_templates`, `product_gift_coupons`, `user_coupons`. Enums: `coupon_templates_claim_mode`, `coupon_templates_scope`, `coupon_templates_status`, `coupon_templates_validity_mode`, `user_coupons_source_kind`, `user_coupons_status`.
+- **decor** (2): `decor_documents`, `decor_revisions`. Enums: `decor_designation`, `decor_documents_kind`.
+- **flash-sale** (2): `flash_sale_activities`, `flash_sale_activity_skus`. Enums: `flash_sale_activities_status`.
+- **groupbuy** (5): `groupbuy_activities`, `groupbuy_activity_skus`, `groupbuy_groups`, `groupbuy_members`, `groupbuy_view_receipts`. Enums: `groupbuy_activities_status`, `groupbuy_groups_status`, `groupbuy_members_role`, `groupbuy_members_status`.
+- **notification** (4): `notification_deliveries`, `notification_messages`, `notification_templates`, `sms_logs`. Enums: `notification_templates_audience`, `sms_logs_status`.
+- **order** (6): `order_invoices`, `order_items`, `order_status_logs`, `orders`, `shipment_items`, `shipments`. Enums: `order_invoices_header_type`, `order_invoices_invoice_type`, `order_invoices_status`, `order_status_logs_change_type`, `order_status_logs_operator_kind`, `orders_fulfillment_status`, `orders_kind`, `orders_platform`, `orders_refund_status`, `orders_status`, `shipments_delivery_mode`, `shipments_status`.
+- **payment** (5): `capital_flows`, `payment_attempts`, `payment_callbacks`, `payment_exceptions`, `wechat_trade_orders`. Enums: `capital_flows_direction`, `capital_flows_kind`, `payment_attempts_channel`, `payment_attempts_provider`, `payment_attempts_status`, `payment_callbacks_kind`, `payment_exceptions_reason`, `payment_exceptions_status`, `wechat_trade_orders_confirm_source`.
+- **presale** (4): `presale_activities`, `presale_activity_skus`, `presale_orders`, `presale_stock_ledger`. Enums: `presale_activities_payment_mode`, `presale_activities_status`, `presale_orders_stage`, `presale_stock_ledger_reason`.
+- **reference** (3): `agreements`, `cities`, `express_companies`. Enums: `agreements_code`.
+- **refund** (4): `refund_items`, `refund_logs`, `refund_obligations`, `refunds`. Enums: `refunds_kind`, `refunds_return_stage`, `refunds_status`.
+- **shipping** (6): `shipping_template_free_rule_cities`, `shipping_template_free_rules`, `shipping_template_no_delivery_cities`, `shipping_template_region_cities`, `shipping_template_regions`, `shipping_templates`. Enums: `shipping_templates_charge_mode`.
+- **stats** (3): `product_events`, `search_logs`, `user_visits`. Enums: `product_events_kind`.
+- **storage** (6): `attachment_categories`, `attachment_scan_receipts`, `attachment_writes`, `attachments`, `image_backfills`, `private_attachment_keys`. Enums: `attachments_driver`, `attachments_kind`.
+- **system** (3): `config_values`, `effects`, `failed_jobs`.
+- **user** (9): `user_addresses`, `user_cancellation_requests`, `user_groups`, `user_groups_map`, `user_invoice_profiles`, `user_label_categories`, `user_labels`, `user_labels_map`, `users`. Enums: `user_cancellation_requests_status`, `user_invoice_profiles_header_type`, `user_invoice_profiles_invoice_type`, `users_password_algo`, `users_register_source`, `users_status`.
+- **wechat** (12): `content_security_checks`, `wechat_auto_replies`, `wechat_identities`, `wechat_media`, `wechat_mini_codes`, `wechat_oa_delivery_receipts`, `wechat_oa_menu_receipts`, `wechat_oa_menus`, `wechat_qrcode_categories`, `wechat_qrcode_scans`, `wechat_qrcodes`, `wechat_union_owners`. Enums: `content_security_checks_status`, `content_security_checks_subject`, `wechat_auto_replies_match_mode`, `wechat_auto_replies_reply_type`, `wechat_auto_replies_trigger`, `wechat_identities_platform`, `wechat_media_kind`, `wechat_qrcodes_status`.
 
 ### Required extension
 
@@ -202,7 +204,11 @@ See §6.3 — the deposit half is declared but not yet driven by any flow.
 
 ## 3. Invariants the database enforces
 
-Every one of these is exercised by `scripts/check-constraints.sql`.
+Run `scripts/check-constraints.sql` against a disposable migrated database.
+The authoritative assertions are the individually named SQLSTATE + constraint
+pairs in the script, including 0033 purchase and notification receipts. This
+design summary is not an exhaustive test matrix. A passing write or the wrong
+error is a failure, not a skipped test.
 
 | #   | Invariant                                    | Mechanism                                                                          |
 | --- | -------------------------------------------- | ---------------------------------------------------------------------------------- |

@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { applyMigrations } from './migrator';
 
 import { createDb } from './client';
 
@@ -8,12 +8,12 @@ import { createDb } from './client';
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is required');
-  const { db, close } = createDb(url, { max: 1 });
+  const handle = createDb(url, { max: 1 });
   try {
-    await migrate(db, { migrationsFolder: path.resolve(import.meta.dirname, '../migrations') });
+    await applyMigrations(handle, path.resolve(import.meta.dirname, '../migrations'));
     process.stdout.write('migrations applied\n');
   } finally {
-    await close();
+    await handle.close();
   }
 }
 

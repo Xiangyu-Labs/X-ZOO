@@ -1,7 +1,7 @@
-import fs from 'node:fs';
+import { committedMigrations } from './migrator';
 import path from 'node:path';
 
-import { sql } from 'drizzle-orm';
+import { verifyHistory } from './history';
 
 import { createDb } from './client';
 
@@ -23,47 +23,18 @@ import { createDb } from './client';
  * against live writers. An image without this file fails to run it instead,
  * which is the safe answer.
  *
- * The rule is drizzle's own (`PgDialect.migrate`): take the newest row of
- * `drizzle.__drizzle_migrations` by `created_at`, and every journal entry whose
- * `when` is later than that row's `created_at` is applied. Nothing compares
- * hashes or tags, so neither does this.
+ * A mismatched digest or timestamp is not a pending migration: refuse to
+ * stop writers or run migrations on a divergent history.
  */
-
-interface JournalEntry {
-  tag: string;
-  when: number;
-}
-
-function readJournal(): JournalEntry[] {
-  const file = path.resolve(import.meta.dirname, '../migrations/meta/_journal.json');
-  const journal = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries?: JournalEntry[] };
-  if (!Array.isArray(journal.entries)) throw new Error(`${file} has no entries`);
-  return journal.entries;
-}
-
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is required');
-  const entries = readJournal();
+  const entries = committedMigrations(path.resolve(import.meta.dirname, '../migrations'));
   const { db, close } = createDb(url, { max: 1 });
   try {
-    const last = await db.transaction(
-      async (tx) => {
-        const table = await tx.execute<{ present: boolean }>(
-          sql`select to_regclass('drizzle.__drizzle_migrations') is not null as present`,
-        );
-        if (!table.rows[0]?.present) return null;
-        // `order by … desc limit 1`, not `max()`: the migrator's own query, which
-        // puts a NULL `created_at` first, and the two must agree on that row.
-        const newest = await tx.execute<{ created_at: string | number | null }>(
-          sql`select created_at from drizzle.__drizzle_migrations order by created_at desc limit 1`,
-        );
-        const row = newest.rows[0];
-        return row ? Number(row.created_at) : null;
-      },
-      { accessMode: 'read only' },
-    );
-    const pending = entries.filter((entry) => last === null || last < entry.when);
+    const pending = await db.transaction((tx) => verifyHistory(tx, 'upgrade', entries), {
+      accessMode: 'read only',
+    });
     process.stdout.write(`pending=${pending.length}\n`);
     for (const entry of pending) process.stdout.write(`migration=${entry.tag}\n`);
   } finally {
@@ -72,6 +43,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  console.error(error instanceof Error ? error.message : 'migration check failed');
   process.exit(1);
 });

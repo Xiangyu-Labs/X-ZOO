@@ -1,0 +1,277 @@
+[
+  {
+    "tag": "0000_init",
+    "when": 1790030693371,
+    "hash": "3f05081becdb31fffbd6258c0531525b46482af37fc07a083e2c03a32a1dda14"
+  },
+  {
+    "tag": "0001_wechat_mini_codes",
+    "when": 1790088725415,
+    "hash": "677de6b3f0febd8a5ee4fd0df3d30d849629425d430d68dcc6a9300715f2e11a"
+  },
+  {
+    "tag": "0002_audit_actor_kind",
+    "when": 1790125983954,
+    "hash": "b441ceb331f64ea56391542c0b3cc17e41e30623885a5a68700f616292e7aad9"
+  },
+  {
+    "tag": "0003_attachments_url_idx",
+    "when": 1790167444522,
+    "hash": "05451898b7d992c40e3e82784748dbafd490e0c9913f8e7beacdffb4c9fed153"
+  },
+  {
+    "tag": "0004_decor",
+    "when": 1790176561240,
+    "hash": "c18f384d24b4786ed84d145104e9e21f2b30aaff01595d808bc7fbcf3199d8db"
+  },
+  {
+    "tag": "0005_groupbuy_virtual_fill_off",
+    "when": 1790176600000,
+    "hash": "5d43239179de3b8b5ee75cfbd971bc83d8e35af835cc944266b966398788605b"
+  },
+  {
+    "tag": "0006_mini_shipping_management",
+    "when": 1790176700000,
+    "hash": "1d8f2cb70bf16dd773f4296d382d06f86ab649e768d201dd00520539096917f1"
+  },
+  {
+    "tag": "0007_content_security",
+    "when": 1790178077508,
+    "hash": "0aefd6d152ba23b9345836fa84e980114c1886e3eae6787da32e350a2cbe694c"
+  },
+  {
+    "tag": "0008_drop_legacy_diy",
+    "when": 1790226617361,
+    "hash": "d87e25276109c302d8fd0eb5257c699bfb277f57c999e8ebc229500a7ffb06b1"
+  },
+  {
+    "tag": "0009_drop_cutover_leftover_config",
+    "when": 1790240000000,
+    "hash": "867dc7770700c17ea1207ed3dafad0382995bd2d5df404848c12991dfb61e933"
+  },
+  {
+    "tag": "0010_api_tokens",
+    "when": 1790245572676,
+    "hash": "f3878bebd0c5160713ca9fc08cc71bc2960a3ad536018ab1779254ebbf7cd0d1"
+  },
+  {
+    "tag": "0011_order_operator_discount",
+    "when": 1790249647497,
+    "hash": "d24646f95ab1019817de8392e8544a2b6f54ad7fbd03e130983b165b6c4560a6"
+  },
+  {
+    "tag": "0012_order_reprice_permission",
+    "when": 1790249823674,
+    "hash": "8b2579feb05a8891032a5947db8420148edf3cdc912c443c5dcafa90c6de29c2"
+  },
+  {
+    "tag": "0013_editor_permission_requirements",
+    "when": 1790250202754,
+    "hash": "75d9fa06cf68df8febde89c91b77e03b8d6d662dad57bcb4fd0005b0909325ae"
+  },
+  {
+    "tag": "0014_refund_zero_amount",
+    "when": 1790296043650,
+    "hash": "3e05ef10dc65d0ae1cd8a15a1e3be1f85fe855e4670f05830c6066835293e6c9"
+  },
+  {
+    "tag": "0015_admin_user_permission_requirements",
+    "when": 1790296143650,
+    "hash": "46b3165dc0719c63e8a42b841462bdf5aaca82cf126ccfe1d55674e84877180b"
+  },
+  {
+    "tag": "0016_invoice_voided_timeline",
+    "when": 1790332003303,
+    "hash": "b76b5529dc8d898f4617f941850cf64d78b56c48eea58ed539828e9b78f87a61"
+  },
+  {
+    "tag": "0017_stats_sales_permission",
+    "when": 1790815908340,
+    "hash": "7415d68e06f816264be4f3cf1cba958716b4fb8922084f95f6b7f11d08ca4f16"
+  },
+  {
+    "tag": "0018_coupon_grant_permission_requirements",
+    "when": 1790825953995,
+    "hash": "e373562e6a5a77320f353274b42872f80437e96302c79f5e931dce91b1dc6c05"
+  },
+  {
+    "tag": "0019_effect_outcome",
+    "when": 1790835825647,
+    "hash": "c349ee4cd26f46dec0c2b1fa232f00f1c10d4db831319860dec1cce161c41447"
+  },
+  {
+    "tag": "0020_last_error_summary",
+    "when": 1790838533106,
+    "hash": "37a2f3f3c929f0631a75e303fac088b828a7a88869f88768201e936808a48902"
+  },
+  {
+    "tag": "0021_coupon_template_picker_requirements",
+    "when": 1790841528446,
+    "hash": "0f8b52ba3066384c291d8ad24e3bcd2d3cefa7448f8cf7e1936a3b9cfe28a279"
+  },
+  {
+    "tag": "0022_error_summary_failed_jobs_oa_menu",
+    "when": 1790843471026,
+    "hash": "4c3bc14852e3c42ae268d48197b83f2f4c44ef6ef80d7104b7f58c9cbb837d39"
+  },
+  {
+    "tag": "0023_admin_initiated_refunds",
+    "when": 1791360335972,
+    "hash": "997c6e33624c78a0d2a0c9eae782cf1ee62598eff722c0ecf1c4cb9df92075af"
+  },
+  {
+    "tag": "0024_legacy_attach_storage_keys",
+    "when": 1791809716399,
+    "hash": "42cdf7d4a07854ea410dd96e699c7cea19c6c000b0108f226802a02eac7d578d"
+  },
+  {
+    "tag": "0025_product_video_poster",
+    "when": 1792242140994,
+    "hash": "450657de72e1ea29fa2ceedd76a14a241d640864e9a10426d86b241c244f4513"
+  },
+  {
+    "tag": "0026_product_description_blocks",
+    "when": 1792242680947,
+    "hash": "1a0f40745dd834a4af7dbd1b509ef45acdbf172410efdb4d56b0f56c3d5ba072"
+  },
+  {
+    "tag": "0027_product_promotions",
+    "when": 1794229638022,
+    "hash": "9cdce47dc4195ba9bdd9a8b7a38dc2aa9c4752b1ac1369c5513fac7bf9b94190"
+  },
+  {
+    "tag": "0028_audit_failures",
+    "when": 1794641929379,
+    "hash": "b6df83500f2923302aea1c3737962c81215b8cfefa06831438a6424f8f3e7ff9"
+  },
+  {
+    "tag": "0029_flash_sale",
+    "when": 1794904663009,
+    "hash": "96f660ed8770df05348239e829a7d98dfe3cabbd05f540c4122cddeb4ab31f55"
+  },
+  {
+    "tag": "0030_refund_hidden_by_user",
+    "when": 1794913289999,
+    "hash": "24e21e7f197596dc5cd4b735a1406592fb05f031e4881e1641c0516a632faf85"
+  },
+  {
+    "tag": "0031_soft_deleted_unique",
+    "when": 1794917200601,
+    "hash": "0602950cdb4a825300ab545634b35f1f6b2e28b1707dee03572b88e1ad16ba0a"
+  },
+  {
+    "tag": "0032_missing_indexes",
+    "when": 1794918082954,
+    "hash": "d7e8a03c5bf946658237927e27bd5fe8447119bb3010e747edba49e0cb19399f"
+  },
+  {
+    "tag": "0033_durable_delivery_receipts",
+    "when": 1797471426275,
+    "hash": "583cfd4298a81c17e65ab412ee741078c48ca7d09fe9fed66e47f8f88ae6f51b"
+  },
+  {
+    "tag": "0034_private_attachments",
+    "when": 1797487591938,
+    "hash": "65582a23d595fea4d4c090c42b03e012853e5dc94c27957cafdfb3e09b165581"
+  },
+  {
+    "tag": "0035_payment_submission_guard",
+    "when": 1797488542778,
+    "hash": "48c6cfbe9c050a0d2d934064c2914b6b3011520dbf7f300ed9bc4dd33c62c89f"
+  },
+  {
+    "tag": "0036_refunded_unit_allocation",
+    "when": 1797489226493,
+    "hash": "475fea6294f8eb93e04f46bbc3bd3955f88bb597752d64c0731769167b565632"
+  },
+  {
+    "tag": "0037_shipment_operations",
+    "when": 1797489453785,
+    "hash": "acf77487793a217f278bda5fdfc90844438fe099bbc24d8ef92933e2cd27b77a"
+  },
+  {
+    "tag": "0038_rotate_expiry_checks",
+    "when": 1797489653358,
+    "hash": "8734c201a8dfe58f6d21ff1d5146b6c5631bc3582d915e1f8238647b0470e7d5"
+  },
+  {
+    "tag": "0039_shipment_reporting",
+    "when": 1797489800958,
+    "hash": "f8272e44e7b075a6e8236d15da15149cb023dba2ddf985f3e9017b2035828cfb"
+  },
+  {
+    "tag": "0040_coupon_entitlement_guard",
+    "when": 1797491798633,
+    "hash": "0829c385268f04882ddf2249958ad29c7457d10df60436586d54016ab88f522d"
+  },
+  {
+    "tag": "0041_card_pool_integrity",
+    "when": 1797492197355,
+    "hash": "ac1720cbefdaf9e3306149fa2439625b0ced2dfe1efcf4f27c852f574f740aa3"
+  },
+  {
+    "tag": "0042_product_edit_version",
+    "when": 1797492398798,
+    "hash": "1c22e2c85548c59fe735e28ec7da77b1069356a6b819595b3f418dfc1733094e"
+  },
+  {
+    "tag": "0043_storefront_action_keys",
+    "when": 1797493893188,
+    "hash": "e464f165a59e14acda98ffa94e71910b2e440c52391605ad8f7852e5c72de4bf"
+  },
+  {
+    "tag": "0044_system_refund_obligations",
+    "when": 1797494316204,
+    "hash": "257b5f681bf50c5edd62198842f691146fb58504f953dacc4e1bd5a7dfb6a6d0"
+  },
+  {
+    "tag": "0045_presale_shipping_promise",
+    "when": 1797495309414,
+    "hash": "19456e183e04b0638e4b893b61dc84bed2c57ad091f3b811ee6a728718d62921"
+  },
+  {
+    "tag": "0046_presale_actual_returns",
+    "when": 1797495670460,
+    "hash": "52eabcefb90abec3c2eb51719e8941b7eea26c8054058e4144ea895448de5ac1"
+  },
+  {
+    "tag": "0047_campaign_window_progress",
+    "when": 1797496032881,
+    "hash": "c355cc1cefbf656a1952b34ba4e3b60461b4f5555c6bdd7011f126d81370560c"
+  },
+  {
+    "tag": "0048_durable_view_folds",
+    "when": 1797496133242,
+    "hash": "89e63d183668074ea43564f98ed7b06944ce5d563b37af26010d899cf1c6def8"
+  },
+  {
+    "tag": "0049_admin_authority_versions",
+    "when": 1797496459639,
+    "hash": "4a15a51e95ca3829290b62b05d143dd9d82383f50a2342014df1775a0b3cab91"
+  },
+  {
+    "tag": "0050_wechat_app_identity_scope",
+    "when": 1797497709230,
+    "hash": "03cca227ec5a0083bffb9982bea0f59927e763bd2db8edc3b894f1d90ff26454"
+  },
+  {
+    "tag": "0051_oa_menu_receipts",
+    "when": 1797498326490,
+    "hash": "10f4947dbdbdf3933ce18f33636268a55c5211d78205f1c7dad97140290c5d7b"
+  },
+  {
+    "tag": "0052_oa_callback_receipts",
+    "when": 1797498795818,
+    "hash": "8e20887629e53b01330ef8e610ac844c5f78f9d8a6e3c4fc482e2486b9091db3"
+  },
+  {
+    "tag": "0053_effect_lease_generations",
+    "when": 1797499023875,
+    "hash": "604d9a866d5d5eb6584a33a4233ce565f3423d46b4cfc9613cac8f0b6e63f6c9"
+  },
+  {
+    "tag": "0054_worker_replay_receipts",
+    "when": 1797499606305,
+    "hash": "a95e061025112070704737caeff9188cb77072798034a8a40833068c264a9157"
+  }
+]

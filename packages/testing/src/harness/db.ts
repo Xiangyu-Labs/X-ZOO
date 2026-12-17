@@ -55,9 +55,9 @@ export interface TestDatabase {
  * Clones the template into a fresh database. Call it once per test file from
  * `beforeAll`, and `drop()` from `afterAll`.
  */
-export async function createTestDatabase(): Promise<TestDatabase> {
+export async function createTestDatabase(options: { empty?: boolean } = {}): Promise<TestDatabase> {
   const adminUrl = pgAdminUrl();
-  const template = requireEnv('SHOP_TEST_TEMPLATE');
+  const template = options.empty ? 'template0' : requireEnv('SHOP_TEST_TEMPLATE');
   const name = `shop_t_${randomBytes(6).toString('hex')}`;
 
   const admin = new pg.Client({ connectionString: adminUrl });

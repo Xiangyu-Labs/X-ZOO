@@ -1,4 +1,5 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { createDb } from '@shop/db';
+import { applyMigrations } from '@shop/db/migrator';
 import path from 'node:path';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
 import pg from 'pg';
@@ -44,11 +45,6 @@ function migrationsDir(): string {
   return path.resolve(import.meta.dirname, '../../../db/migrations');
 }
 
-/** Where `packages/db` keeps its schema files. */
-function schemaDir(): string {
-  return path.resolve(import.meta.dirname, '../../../db/src/schema');
-}
-
 async function startPostgres(): Promise<string> {
   if (process.env.SHOP_TEST_PG_URL) return process.env.SHOP_TEST_PG_URL;
   pgContainer = await new GenericContainer(PG_IMAGE)
@@ -89,43 +85,6 @@ async function startRedis(): Promise<string> {
   return `redis://${redisContainer.getHost()}:${redisContainer.getMappedPort(6379)}`;
 }
 
-/** Committed `.sql` migrations, in filename order. Empty until `0000_init` lands. */
-async function readMigrations(): Promise<string[]> {
-  try {
-    const files = (await readdir(migrationsDir()))
-      .filter((f) => f.endsWith('.sql'))
-      .sort((a, b) => a.localeCompare(b));
-    return Promise.all(files.map((f) => readFile(path.join(migrationsDir(), f), 'utf8')));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * No committed migration yet? Build the DDL straight from the schema files
- * with drizzle-kit's programmatic API — the same diff `drizzle-kit generate`
- * would write, but held in memory so nothing generated is ever committed.
- *
- * The moment `packages/db/migrations/0000_init.sql` exists this branch stops
- * being taken and the harness replays the real migrations instead.
- */
-async function ddlFromSchema(): Promise<string[]> {
-  const { generateDrizzleJson, generateMigration } = await import('drizzle-kit/api');
-  const files = (await readdir(schemaDir()))
-    .filter((f) => f.endsWith('.ts') && !f.startsWith('_') && !f.endsWith('.test.ts'))
-    .sort((a, b) => a.localeCompare(b));
-
-  const tables: Record<string, unknown> = {};
-  for (const file of files) {
-    const mod = (await import(path.join(schemaDir(), file))) as Record<string, unknown>;
-    for (const [name, value] of Object.entries(mod)) tables[`${file}:${name}`] = value;
-  }
-
-  const empty = generateDrizzleJson({}, undefined, undefined, 'snake_case');
-  const current = generateDrizzleJson(tables, empty.id, undefined, 'snake_case');
-  return generateMigration(empty, current);
-}
-
 async function buildTemplate(pgUrl: string): Promise<void> {
   const admin = new pg.Client({ connectionString: pgUrl });
   await admin.connect();
@@ -136,26 +95,12 @@ async function buildTemplate(pgUrl: string): Promise<void> {
     await admin.end();
   }
 
-  const template = new pg.Client({ connectionString: templateUrl(pgUrl) });
-  await template.connect();
+  const template = createDb(templateUrl(pgUrl), { max: 1 });
   try {
-    // Catalog search uses pg_trgm, so it must exist in the template.
-    await template.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
-
-    const migrations = await readMigrations();
-    const statements =
-      migrations.length > 0
-        ? migrations.flatMap((sql) => sql.split('--> statement-breakpoint'))
-        : await ddlFromSchema();
-
-    for (const statement of statements) {
-      const trimmed = statement.trim();
-      if (trimmed.length === 0) continue;
-      await template.query(trimmed);
-    }
-    process.env.SHOP_TEST_SCHEMA_SOURCE = migrations.length > 0 ? 'migrations' : 'schema-diff';
+    await applyMigrations(template, migrationsDir());
+    process.env.SHOP_TEST_SCHEMA_SOURCE = 'migrations';
   } finally {
-    await template.end();
+    await template.close();
   }
 }
 
