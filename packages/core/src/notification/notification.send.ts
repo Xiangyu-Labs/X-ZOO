@@ -1,3 +1,4 @@
+import { prepare } from './notification.prepare';
 import type { NotificationChannel } from '@shop/contracts/notification/schemas';
 import { toMiniPath } from '@shop/contracts/system/storefront-routes';
 import type { Ctx } from '../kernel/context';
@@ -80,13 +81,14 @@ export async function sendWechatOa(ctx: Ctx, input: SendContext): Promise<Channe
   if (missingFields('wechatOa', config).includes('templateId')) {
     return { kind: 'skipped', reason: 'no template id' };
   }
-  if (input.userId === null) return { kind: 'skipped', reason: 'no user' };
+  const { userId } = input;
+  if (userId === null) return { kind: 'skipped', reason: 'no user' };
 
-  const openid = await findOpenid(ctx.db, input.userId, 'oa');
+  const openid = await prepare(() => findOpenid(ctx.db, userId, 'oa'));
   if (openid === null) return { kind: 'skipped', reason: 'user has no oa openid' };
 
   const url = absoluteLink(
-    await publicOrigin(ctx),
+    await prepare(() => publicOrigin(ctx)),
     render(config.linkUrl ?? input.event.link ?? '', input.data),
   );
 
@@ -117,12 +119,13 @@ export async function sendWechatMini(ctx: Ctx, input: SendContext): Promise<Chan
   if (missingFields('wechatMini', config).includes('templateId')) {
     return { kind: 'skipped', reason: 'no template id' };
   }
-  if (input.userId === null) return { kind: 'skipped', reason: 'no user' };
+  const { userId } = input;
+  if (userId === null) return { kind: 'skipped', reason: 'no user' };
 
-  const openid = await findOpenid(ctx.db, input.userId, 'mini');
+  const openid = await prepare(() => findOpenid(ctx.db, userId, 'mini'));
   if (openid === null) return { kind: 'skipped', reason: 'user has no mini openid' };
 
-  const { miniProgramState } = await ctx.config.get(notificationConfig);
+  const { miniProgramState } = await prepare(() => ctx.config.get(notificationConfig));
   // Fitted to each field's type: one over-long `thing` fails the whole message.
   const fields = renderSubscribeFields(config.fields, input.data);
   if (Object.keys(fields).length === 0) return { kind: 'skipped', reason: 'no rendered fields' };
@@ -161,13 +164,14 @@ export async function sendSms(ctx: Ctx, input: SendContext): Promise<ChannelOutc
   if (missingFields('sms', config).length > 0) {
     return { kind: 'skipped', reason: 'no template code' };
   }
-  if (input.userId === null) return { kind: 'skipped', reason: 'no user' };
+  const { userId } = input;
+  if (userId === null) return { kind: 'skipped', reason: 'no user' };
 
   const port = resolveSmsPort();
   if (!port) return { kind: 'skipped', reason: 'no sms provider registered' };
 
   const result = await port.send(ctx, {
-    userId: input.userId,
+    userId,
     templateCode: config.templateCode,
     ...(config.signName ? { signName: config.signName } : {}),
     params: renderSmsParams(config.params, input.data),
@@ -397,7 +401,9 @@ export function renderInApp(
   data: Record<string, string>,
 ): { title: string; content: string } {
   const config = channels.inApp;
-  const title = render(config?.title || event.defaults.title, data);
+  const title = Array.from(render(config?.title || event.defaults.title, data))
+    .slice(0, 255)
+    .join('');
   const content = render(config?.body || event.defaults.body, data);
   return { title, content };
 }

@@ -26,6 +26,8 @@ import { wechatRefusal } from './wechat.errcodes';
 
 export type WechatApp = 'oa' | 'mini';
 
+// No delivery request left this process. The caller may safely release its ticket.
+export class WechatPreparationError extends Error {}
 export interface WechatSendResult {
   ok: boolean;
   /** WeChat's own `errcode`; `0` on success. */
@@ -385,10 +387,16 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
    * `form` (built afresh for each attempt, since a sent body is spent) makes it
    * a multipart upload.
    */
-  async function authedCall<T>(app: WechatApp, req: WechatCall, form?: () => FormData): Promise<T> {
+  async function authedCall<T>(
+    app: WechatApp,
+    req: WechatCall,
+    form?: () => FormData,
+    stage?: (submitted: boolean) => void,
+  ): Promise<T> {
     const config = await load();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const token = await acquire(app);
+      stage?.(true);
       const result = await request(
         config.apiBaseUrl,
         { ...req, query: { ...req.query, access_token: token } },
@@ -396,6 +404,7 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
       );
       const envelope = envelopeOf(result);
       if (envelope.errcode !== undefined && TOKEN_ERRCODES.has(envelope.errcode) && attempt === 0) {
+        stage?.(false);
         await invalidate(app);
         continue;
       }
@@ -437,11 +446,16 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
     body: unknown,
     what: string,
   ): Promise<WechatSendResult> {
+    let submitted = false;
     try {
       const envelope = envelopeOf(
-        await authedCall(app, { method: 'POST', path, body }),
+        await authedCall(app, { method: 'POST', path, body }, undefined, (value) => {
+          submitted = value;
+        }),
       ) as WechatEnvelope & { msgid?: number | string };
-      const errcode = envelope.errcode ?? 0;
+      const errcode = envelope.errcode;
+      if (typeof errcode !== 'number' || !Number.isSafeInteger(errcode))
+        throw unreadable(path, 200);
       const result: WechatSendResult = {
         ok: errcode === 0,
         errcode,
@@ -452,7 +466,9 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
         ctx.logger.warn({ what, errcode, errmsg: result.errmsg }, 'wechat send failed');
       return result;
     } catch (error) {
-      // Transport failures keep throwing: that is the case a retry fixes.
+      if (!submitted)
+        throw new WechatPreparationError('微信通知准备失败，稍后重试', { cause: error });
+      // A request without an authoritative receipt must not be resent blindly.
       ctx.logger.warn({ err: error, what }, 'wechat send transport failure');
       throw error;
     }

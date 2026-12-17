@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
-import { createWechatClient, resetWechatTokenFlight } from './wechat.client';
+import {
+  createWechatClient,
+  resetWechatTokenFlight,
+  WechatPreparationError,
+} from './wechat.client';
 import { wechatConfig } from './wechat.config';
 
 /**
@@ -53,6 +57,21 @@ afterEach(() => {
 });
 
 describe('what the WeChat client says when WeChat says no', () => {
+  it('distinguishes failed preparation from an incomplete delivery receipt', async () => {
+    const message = { touser: 'user', templateId: 'mini', data: { thing1: { value: '通知' } } };
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ access_token: 'test', expires_in: 7200 }))
+      .mockResolvedValueOnce(Response.json({}));
+    const client = createWechatClient(ctxWith());
+    await expect(client.sendTemplateMessage(message)).rejects.toBeInstanceOf(
+      WechatPreparationError,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(client.sendTemplateMessage(message)).rejects.toBeInstanceOf(DomainError);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
   it('a refused token refresh names the cause and the errcode, and logs the errmsg', async () => {
     answer(JSON.stringify({ errcode: 40125, errmsg: 'invalid appsecret, rid: 66f1' }));
     const error = await thrown(createWechatClient(ctxWith()).accessToken('oa'));

@@ -134,20 +134,35 @@ export function createTencentSmsSender(options: TencentSmsOptions): SmsSender {
         const parsed = ((await response.json()) as TencentResponse).Response ?? {};
         // A request-level failure (bad signature, no balance) is `Error`; a per-number one
         // (template not approved, frequency limit) is the number's own `Code`.
-        if (parsed.Error) {
+        if (
+          parsed.Error &&
+          (typeof parsed.Error.Code !== 'string' ||
+            !parsed.Error.Code.trim() ||
+            parsed.SendStatusSet?.length)
+        )
+          return { ok: false, providerCode: 'TRANSPORT', error: '短信回执不完整' };
+        if (parsed.Error?.Code) {
           return {
             ok: false,
-            providerCode: parsed.Error.Code ?? String(response.status),
+            providerCode: parsed.Error.Code,
             error: parsed.Error.Message ?? '腾讯云短信接口返回失败',
           };
         }
         const status = parsed.SendStatusSet?.[0];
-        if (status?.Code === 'Ok') {
+        if (
+          !status ||
+          parsed.SendStatusSet?.length !== 1 ||
+          typeof status.Code !== 'string' ||
+          !status.Code.trim() ||
+          (!response.ok && status.Code === 'Ok')
+        )
+          return { ok: false, providerCode: 'TRANSPORT', error: '短信回执不完整' };
+        if (status.Code === 'Ok') {
           return { ok: true, ...(status.SerialNo ? { messageId: status.SerialNo } : {}) };
         }
         return {
           ok: false,
-          providerCode: status?.Code ?? String(response.status),
+          providerCode: status.Code,
           error: status?.Message ?? '腾讯云短信接口返回失败',
         };
       } catch (error) {

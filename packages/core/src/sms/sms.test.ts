@@ -140,6 +140,12 @@ describe('createAliyunSmsSender', () => {
     });
   });
 
+  it('requires an explicit status before retrying a message', async () => {
+    const sender = createAliyunSmsSender({ ...options, fetchImpl: async () => new Response('{}') });
+    expect(
+      await sender.send({ phone: '13800138000', templateId: 'TEST', params: [] }),
+    ).toMatchObject({ ok: false, providerCode: 'TRANSPORT' });
+  });
   it('turns a transport failure into a result too', async () => {
     // A DNS failure at 3am must be a 502 the shopper can retry, not a 500 and
     // a page of stack trace in the log.
@@ -428,6 +434,15 @@ describe('createTencentSmsSender', () => {
     });
   });
 
+  it('requires an explicit status before retrying a message', async () => {
+    const sender = createTencentSmsSender({
+      ...options,
+      fetchImpl: async () => new Response('{}'),
+    });
+    expect(
+      await sender.send({ phone: '13800138000', templateId: 'TEST', params: [] }),
+    ).toMatchObject({ ok: false, providerCode: 'TRANSPORT' });
+  });
   it('turns a transport failure into a result too', async () => {
     const sender = createTencentSmsSender({
       ...options,

@@ -27,6 +27,7 @@ import { wechatMiniLoginUsable, wechatOaLoginUsable } from './wechat.site-auth';
 
 export {
   createWechatClient,
+  WechatPreparationError,
   getWechatClient,
   resetWechatTokenFlight,
   type MiniSession,

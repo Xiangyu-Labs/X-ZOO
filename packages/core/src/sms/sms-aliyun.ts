@@ -131,12 +131,18 @@ export function createAliyunSmsSender(options: AliyunSmsOptions): SmsSender {
       try {
         const response = await doFetch(url, { method: 'GET', signal: controller.signal });
         const body = (await response.json()) as AliyunResponse;
+        if (
+          typeof body.Code !== 'string' ||
+          !body.Code.trim() ||
+          (!response.ok && body.Code === 'OK')
+        )
+          return { ok: false, providerCode: 'TRANSPORT', error: '短信回执不完整' };
         if (body.Code === 'OK') {
           return { ok: true, ...(body.BizId ? { messageId: body.BizId } : {}) };
         }
         return {
           ok: false,
-          providerCode: body.Code ?? String(response.status),
+          providerCode: body.Code,
           error: body.Message ?? '阿里云短信接口返回失败',
         };
       } catch (error) {

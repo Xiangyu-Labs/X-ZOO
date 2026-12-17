@@ -24,6 +24,7 @@ import {
   placeholdersIn,
   render,
   renderFields,
+  renderSubscribeFields,
   renderRoute,
   renderSmsParams,
   WECHAT_FIELD_LIMIT,
@@ -132,12 +133,6 @@ export function explainPreview(input: PreviewInput): NotificationTemplatePreview
       sink.warnings.push('小程序：跳转页面缺少参数，消息会打开小程序首页');
     }
     const fields = renderWechatFields('小程序', config?.fields, data, sink);
-    for (const field of fields) {
-      const problem = subscribeFieldProblem(field.key, field.value);
-      if (problem) {
-        sink.warnings.push(`小程序字段 ${field.key}：${problem}，微信会拒收整条消息（47003）`);
-      }
-    }
     wechatMini = { enabled, templateId, page: route ? toMiniPath(route) : null, fields };
   }
 
@@ -238,7 +233,16 @@ function renderWechatFields(
       warnings.push(`${label}字段 ${key} 超过 ${WECHAT_FIELD_LIMIT} 字，发送时会被截断`);
     }
   }
-  const rendered = renderFields(fields, data);
+  const rendered =
+    label === '小程序' ? renderSubscribeFields(fields, data) : renderFields(fields, data);
+  if (label === '小程序')
+    for (const [key, template] of entries) {
+      const raw = render(template, data);
+      if (!raw || rendered[key]?.value === raw) continue;
+      warnings.push(
+        `小程序字段 ${key}：${rendered[key] ? '已按微信规则调整，预览显示发送值' : '清理后为空，发送时会被去掉'}`,
+      );
+    }
   if (entries.length > 0 && Object.keys(rendered).length === 0) {
     warnings.push(`${label}：所有字段渲染后都为空，不会发送`);
   } else if (entries.length === 0) {

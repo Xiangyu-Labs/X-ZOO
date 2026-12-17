@@ -1,3 +1,4 @@
+import { prepare } from './notification.prepare';
 import { resolveSender, smsSenderUsable, type SmsSendResult } from '../sms';
 import { findUserPhone } from '../user';
 import type { SmsPort } from './notification.ports';
@@ -17,11 +18,12 @@ import type { SmsPort } from './notification.ports';
  */
 export const providerSmsPort: SmsPort = {
   async send(ctx, input) {
-    if (!(await smsSenderUsable(ctx))) return { ok: false, skipped: 'no sms provider registered' };
-    const phone = await findUserPhone(ctx.db, input.userId);
+    if (!(await prepare(() => smsSenderUsable(ctx))))
+      return { ok: false, skipped: 'no sms provider registered' };
+    const phone = await prepare(() => findUserPhone(ctx.db, input.userId));
     if (phone === null) return { ok: false, skipped: 'user has no phone' };
 
-    const sender = await resolveSender(ctx);
+    const sender = await prepare(() => resolveSender(ctx));
     let result: SmsSendResult;
     try {
       result = await sender.send({

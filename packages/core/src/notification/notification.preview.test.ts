@@ -88,8 +88,12 @@ describe('explainPreview', () => {
       '公众号：跳转链接是相对路径，但站点设置里没有对外域名，发送时会去掉链接',
       '公众号字段 keyword1 渲染后为空，发送时会被去掉',
       '公众号：所有字段渲染后都为空，不会发送',
-      '小程序字段 thing2：超过 20 个字（现在 21 个），微信会拒收整条消息（47003）',
-      '小程序字段 character_string1：只能是字母、数字和符号，不能有汉字或空格，微信会拒收整条消息（47003）',
+      '小程序字段 thing2：已按微信规则调整，预览显示发送值',
+      '小程序字段 character_string1：已按微信规则调整，预览显示发送值',
+    ]);
+    expect(result.wechatMini?.fields).toEqual([
+      { key: 'thing2', value: '一'.repeat(19) + '…' },
+      { key: 'character_string1', value: 'SO1' },
     ]);
   });
 

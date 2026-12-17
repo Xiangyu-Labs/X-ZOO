@@ -1,3 +1,5 @@
+import { NotificationPreparationError } from './notification.prepare';
+import { channelProblems } from './notification.channels';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { admins, adminRoles, rolePermissions, roles } from '@shop/db/schema/auth';
@@ -309,6 +311,51 @@ describe('fan-out', () => {
 });
 
 describe('a channel that fails', () => {
+  it('bounds the rendered title by database characters while rejecting overlong templates', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 86 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    const content = '礼🎁'.repeat(150);
+    const inApp = { enabled: true, title: content, body: '已付款' };
+    expect(channelProblems({ channels: ['inApp'] }, { inApp })).toMatchObject([
+      { channel: 'inApp', missing: ['title'] },
+    ]);
+    await harness.ctx.db
+      .update(notificationTemplates)
+      .set({ channels: { inApp: { ...inApp, title: '{{orderNo}}' } } })
+      .where(eq(notificationTemplates.code, 'order_paid'));
+    await record({
+      event: 'order_paid',
+      subject: { scope: 'order', id: 87 },
+      userId,
+      data: { orderNo: content },
+    });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+    expect(
+      (await messagesFor('userId', userId)).some(
+        (msg) => msg.title === Array.from(content).slice(0, 255).join(''),
+      ),
+    ).toBe(true);
+  });
+  it('can retry a preflight read that failed before the sender ran', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 88 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    await enableSms('order_paid');
+    const fail = smsPort(() => {
+      throw new NotificationPreparationError('offline');
+    });
+    registerSmsPort(fail);
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 89 }, userId });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ retried: 1 });
+    harness.clock.advance(60000);
+    const recovered = smsPort(() => ({ ok: true }));
+    registerSmsPort(recovered);
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+    expect(recovered.calls).toBe(1);
+    expect(await messagesFor('userId', userId)).toHaveLength(2);
+  });
+
   it('never treats an interrupted external reservation as a send, even after the lease expires', async () => {
     const userId = await makeUser();
     await record({ event: 'order_paid', subject: { scope: 'order', id: 92 }, userId });

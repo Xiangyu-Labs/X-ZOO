@@ -74,6 +74,15 @@ export function channelProblems(
       });
       continue;
     }
+    if (channel === 'inApp' && Array.from(channels.inApp?.title ?? '').length > 255) {
+      problems.push({
+        channel,
+        kind: 'incomplete',
+        missing: ['title'],
+        message: '站内信标题模板不能超过 255 个字',
+      });
+      continue;
+    }
     const missing = missingFields(channel, config);
     if (missing.length > 0) {
       problems.push({

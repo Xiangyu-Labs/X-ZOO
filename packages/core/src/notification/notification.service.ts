@@ -1,3 +1,5 @@
+import { NotificationPreparationError } from './notification.prepare';
+import { WechatPreparationError } from '../wechat';
 import { randomUUID } from 'node:crypto';
 import type { NotificationChannel } from '@shop/contracts/notification/schemas';
 import type { Tx } from '@shop/db';
@@ -347,6 +349,10 @@ async function runChannel(
     }
     return result;
   } catch (error) {
+    if (error instanceof NotificationPreparationError || error instanceof WechatPreparationError) {
+      ctx.logger.warn({ err: error, channel }, 'notification preparation failed');
+      return { kind: 'failed', reason: 'notification preparation failed' };
+    }
     const result = outcomeOfThrown(channel, error);
     if (result.kind === 'failed' && wechatCode(result.reason) === null) {
       ctx.logger.warn({ err: error, channel }, 'notification provider result unconfirmed');
