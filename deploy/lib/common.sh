@@ -236,5 +236,5 @@ psql_q() {
   # shellcheck disable=SC2016  # the point: $POSTGRES_USER is expanded by the
   # shell inside the container, from the container's own environment.
   compose exec -T postgres sh -c \
-    'exec psql -v ON_ERROR_STOP=1 -qtAX -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' _ "$1"
+    'exec psql -v ON_ERROR_STOP=1 -qtAX -U "$POSTGRES_USER" -d "${2:-$POSTGRES_DB}" -c "$1"' _ "$1" "${2:-}"
 }

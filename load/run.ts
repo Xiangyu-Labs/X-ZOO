@@ -654,6 +654,7 @@ async function main() {
   process.env.SHOP_TEST_REDIS_URL = redisUrl;
   const harness = await dep('@shop/testing/global-setup');
   await harness.setup();
+  cleanups.push({ name: 'test harness', fn: () => harness.teardown() });
   const databaseUrl = await cloneDatabase(pgUrl);
 
   const { startFakeWechatGateway } = await dep('@shop/testing/wechat');

@@ -392,7 +392,18 @@ export async function paymentStatus(ctx: Ctx, outTradeNo: string): Promise<Payme
   const order = await repo.findOrderForPayment(ctx.db, attempt.orderId);
   if (!order || order.userId !== userId) throw new DomainError('PAYMENT_ATTEMPT_NOT_FOUND');
 
+  const exceptions = await repo.exceptionStatuses(ctx.db, attempt.orderId, attempt.id);
+  const resolution: PaymentStatusResult['exceptionRefund'] = exceptions.some(
+    ({ status }) => status === 'refund_failed' || status === 'ignored',
+  )
+    ? 'review'
+    : exceptions.some(({ status }) => status !== 'refunded')
+      ? 'pending'
+      : exceptions.length
+        ? 'refunded'
+        : undefined;
   return {
+    ...(resolution ? { exceptionRefund: resolution } : {}),
     outTradeNo: attempt.outTradeNo,
     orderId: toId(attempt.orderId),
     status: attemptStatus(attempt.status),

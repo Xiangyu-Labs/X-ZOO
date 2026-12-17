@@ -11,9 +11,16 @@ import type { DbOrTx } from '@shop/db';
 import * as coupon from '../coupon';
 import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
+import { SummarizedError } from '../kernel/error-summary';
 import { fromId, generateOrderNo, toId, toIdOrNull } from '../kernel/ids';
 import { Money } from '../kernel/money';
 import { notify } from '../notification';
+import {
+  dispatchEffectsOnce,
+  recordEffect,
+  registerEffectHandler,
+  type EffectKey,
+} from '../effects';
 import {
   resolveCatalogPort,
   resolveFreightPort,
@@ -70,6 +77,61 @@ import {
 const AUTO_CANCEL_JOB = 'order.autoCancel';
 const UNPAID_REMINDER_JOB = 'order.remindUnpaid';
 
+// BullMQ uses an offline queue: a disconnected Redis can hold an add without
+// rejecting. Bound the post-commit fast path as well as the Worker retry.
+// The original command may still run later, so keep the same durable jobId.
+async function enqueueByDeadline(enqueue: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new SummarizedError('order queue timed out', '订单定时任务排队超时，请检查队列连接'),
+        ),
+      1000,
+    );
+  });
+  try {
+    await Promise.race([enqueue, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A committed order and its deadlines survive a lost connection to the queue.
+ * Use the original absolute deadline even when the dispatcher retries later.
+ * Cancellation and reminder have independent rows: one failure cannot block
+ * or duplicate the other.
+ */
+export function installCheckoutEffects(): void {
+  for (const job of [AUTO_CANCEL_JOB, UNPAID_REMINDER_JOB]) {
+    registerEffectHandler('order', job, async (ctx, effect) => {
+      const orderId = Number(effect.scopeId);
+      const order = await repo.findOrder(ctx.db, orderId);
+      if (!order || order.status !== 'pending_payment' || order.deletedAt !== null) return;
+      const now = ctx.clock.nowMs();
+      if (
+        job === UNPAID_REMINDER_JOB &&
+        (!order.payExpiresAt || order.payExpiresAt.getTime() <= now)
+      )
+        return;
+      const { at } = effect.payload as { at: number };
+      await enqueueByDeadline(
+        ctx.queue.enqueue(
+          job,
+          { orderId: toId(orderId) },
+          {
+            delay: Math.max(0, at - now),
+            dedupeKey:
+              job === AUTO_CANCEL_JOB ? autoCancelKey(orderId) : unpaidReminderKey(orderId),
+          },
+        ),
+      );
+    });
+  }
+}
+
 /** The dedupe key that stops a retried submit queueing two cancellations. */
 export function autoCancelKey(orderId: number): string {
   return `order-auto-cancel:${orderId}`;
@@ -100,6 +162,7 @@ export function unpaidReminderDelayMinutes(
 interface DraftLine {
   /** `null` for 立即购买, which never touches the cart. */
   cartItemId: number | null;
+  purchasedCouponIds?: number[];
   sku: SkuForSale;
   quantity: number;
   itemKey: string;
@@ -380,6 +443,17 @@ async function buildDraft(
     perProduct.set(productId, (perProduct.get(productId) ?? 0) + line.quantity);
   }
 
+  const couponQuantities = new Map<number, number>();
+  for (const sku of skus.values()) {
+    if (sku.productKind === 'virtual_coupon')
+      couponQuantities.set(sku.productId, perProduct.get(sku.productId) ?? 0);
+  }
+  const purchasedCoupons = await coupon.quotePurchases(
+    db,
+    userId,
+    couponQuantities,
+    ctx.clock.now(),
+  );
   const lines: DraftLine[] = requested.map((line) => {
     const sku = skus.get(line.skuId);
     const productId = sku?.productId ?? -1;
@@ -393,6 +467,9 @@ async function buildDraft(
     const unitPrice = Money.parse(sku.unitPrice);
     return {
       cartItemId: line.cartItemId,
+      ...(sku.productKind === 'virtual_coupon'
+        ? { purchasedCouponIds: purchasedCoupons.get(sku.productId)! }
+        : {}),
       sku,
       quantity: line.quantity,
       itemKey: itemKeyOf(line.skuId),
@@ -697,6 +774,7 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
             totalAmount: line.subtotal.sub(share).toString(),
             snapshot: {
               ...snapshotOf(line.sku),
+              ...(line.purchasedCouponIds ? { purchasedCouponIds: line.purchasedCouponIds } : {}),
               adjustments: lineAdjustmentsOf(draft.discount, index),
             },
           };
@@ -770,23 +848,24 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
       const payment = resolvePaymentPort();
       if (draft.payableAmount.isZero() && payment?.settleZeroAmountOrder) {
         await payment.settleZeroAmountOrder(tx, ctx, order.id);
-        return {
-          orderId: order.id,
-          replayed: false,
-          payWindowMinutes: 0,
-          remindAfterMinutes: null,
-        };
+        return { orderId: order.id, schedules: [] };
       }
 
-      return {
-        orderId: order.id,
-        replayed: false,
-        payWindowMinutes: draft.payWindowMinutes,
-        remindAfterMinutes: unpaidReminderDelayMinutes(
-          draft.payWindowMinutes,
-          draft.unpaidReminderMinutes,
-        ),
-      };
+      const schedules: EffectKey[] = [];
+      const reminder = unpaidReminderDelayMinutes(
+        draft.payWindowMinutes,
+        draft.unpaidReminderMinutes,
+      );
+      for (const [eventType, minutes] of [
+        [AUTO_CANCEL_JOB, draft.payWindowMinutes],
+        [UNPAID_REMINDER_JOB, reminder],
+      ] as const) {
+        if (minutes === null || minutes <= 0) continue;
+        const key = { scope: 'order', scopeId: toId(order.id), eventType };
+        await recordEffect(tx, ctx, { ...key, payload: { at: now.getTime() + minutes * 60_000 } });
+        schedules.push(key);
+      }
+      return { orderId: order.id, schedules };
     });
 
   // The replay. A concurrent twin blocks on the index entry until this
@@ -805,30 +884,21 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
       key: body.idempotencyKey,
     });
     if (existing === null) throw error;
-    return { orderId: existing, replayed: true, payWindowMinutes: 0, remindAfterMinutes: null };
+    return { orderId: existing, schedules: [] };
   });
 
-  // After the commit: a queue is not transactional, and an enqueue inside the
-  // transaction can be delivered before — or without — the row it refers to.
-  // A replay, or a zero-amount order checkout already paid (window 0), has
-  // nothing to cancel and nothing to remind about.
-  if (!outcome.replayed && outcome.payWindowMinutes > 0) {
-    const delay = outcome.payWindowMinutes * 60_000;
-    await ctx.queue.enqueue(
-      AUTO_CANCEL_JOB,
-      { orderId: toId(outcome.orderId) },
-      { delay, dedupeKey: autoCancelKey(outcome.orderId) },
-    );
-  }
-  if (!outcome.replayed && outcome.remindAfterMinutes !== null) {
-    await ctx.queue.enqueue(
-      UNPAID_REMINDER_JOB,
-      { orderId: toId(outcome.orderId) },
-      {
-        delay: outcome.remindAfterMinutes * 60_000,
-        dedupeKey: unpaidReminderKey(outcome.orderId),
-      },
-    );
+  // Preserve immediate scheduling on a healthy queue. A lost enqueue is now
+  // retried by the normal effects dispatcher. Even a failure claiming a row
+  // after commit must never turn a successful purchase into a failed response.
+  for (const only of outcome.schedules) {
+    try {
+      await dispatchEffectsOnce(ctx, { batchSize: 1, only });
+    } catch (error) {
+      ctx.logger.warn(
+        { err: error, orderId: outcome.orderId, eventType: only.eventType },
+        'order schedule deferred to dispatcher',
+      );
+    }
   }
 
   return detailOf(ctx, { orderId: outcome.orderId, userId });

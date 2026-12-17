@@ -46,12 +46,15 @@ export {
   existingLiveTemplateIds,
   grantNewUser,
   grantOrderGifts,
+  grantOrderEntitlements,
+  quotePurchases,
   listOrderGifts,
   productScope,
   quote,
   redeem,
   release,
   revokeOrderGifts,
+  revokePurchasedUnits,
 } from './coupon.service';
 
 export type {

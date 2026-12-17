@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { cartItems } from '@shop/db/schema/cart';
 import { productSkus, products } from '@shop/db/schema/catalog';
 import { orderItems, orderStatusLogs, orders } from '@shop/db/schema/order';
@@ -230,6 +230,44 @@ const listQuery = (over: Partial<AdminOrderListQuery> = {}): AdminOrderListQuery
 // ---------------------------------------------------------------------------
 
 describe('the list', () => {
+  it.each(['createdTo', 'paidTo'] as const)(
+    'keeps the last microsecond and excludes midnight in both list and export (%s)',
+    async (field) => {
+      const admin = asAdmin(await makeAdmin());
+      const late = await placeOrder();
+      const next = await placeOrder();
+      for (const placed of [late, next]) {
+        await pay(placed);
+        const at =
+          placed === late
+            ? sql`'2026-06-30T23:59:59.999999+08:00'::timestamptz`
+            : sql`'2026-07-01T00:00:00+08:00'::timestamptz`;
+        await harness.ctx.db
+          .update(orders)
+          .set({ createdAt: at, paidAt: at })
+          .where(eq(orders.id, placed.orderId));
+      }
+      const through = { [field]: '2026-06-30T23:59:59+08:00' };
+      const listed = await order.orderConsole.adminList(admin, listQuery(through));
+      expect(listed.items.map((row) => row.id)).toEqual([String(late.orderId)]);
+      const sheet = await order.orderConsole.adminExport(admin, {
+        ...through,
+        kindOfExport: 'orders',
+        deleted: false,
+      });
+      expect(sheet.rowCount).toBe(1);
+      expect(sheet.content).toContain((await orderRow(late.orderId)).orderNo);
+      expect(
+        (
+          await order.orderConsole.adminList(
+            admin,
+            listQuery({ [field]: '2026-06-30T13:14:15+08:00' }),
+          )
+        ).total,
+      ).toBe(0);
+    },
+  );
+
   it('pages, filters by status and carries the line items', async () => {
     const adminId = await makeAdmin();
     const pending = await placeOrder();

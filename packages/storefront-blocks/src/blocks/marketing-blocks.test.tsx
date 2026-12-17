@@ -234,6 +234,25 @@ describe('GroupbuyList', () => {
 });
 
 describe('PresaleList', () => {
+  it('keeps sold-out and expired presales muted even when the countdown is hidden', () => {
+    vi.useFakeTimers();
+    let now = FIXTURE_NOW;
+    render(
+      <PresaleList
+        props={{ ...fixturePresaleList, showCountdown: false }}
+        data={{ campaigns: [{ ...fixturePresales[0]!, stock: 0 }, fixturePresales[1]!] }}
+        host={{ serverNow: () => now }}
+      />,
+    );
+    expect(screen.getByText('已售罄')).toBeTruthy();
+    expect(screen.getByText('去预订')).toBeTruthy();
+    now = Date.parse(fixturePresales[1]!.endAt);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByText('去预订')).toBeNull();
+    expect(screen.getByText('已结束')).toBeTruthy();
+  });
   it('shows the 预售价, the struck price and when it ships, and opens the product page', () => {
     const onLink = vi.fn();
     render(
@@ -278,6 +297,7 @@ describe('PresaleList', () => {
       vi.advanceTimersByTime(1_000);
     });
     expect(shown('52')).toBe('已结束');
+    expect(screen.getAllByText('去预订')).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -347,7 +367,7 @@ describe('FlashSaleList', () => {
     expect(screen.getByText('限时秒杀')).toBeTruthy();
     expect(screen.getAllByText('秒杀')).toHaveLength(3);
     expect(screen.getAllByText('秒杀价')).toHaveLength(3);
-    expect(screen.getAllByText('去抢购')).toHaveLength(2);
+    expect(screen.getAllByText('去抢购')).toHaveLength(1);
     expect(screen.getByText('¥69.00')).toBeTruthy();
     expect(screen.getByText('已抢光')).toBeTruthy();
     expect(screen.queryByText('预售')).toBeNull();
@@ -396,7 +416,8 @@ describe('FlashSaleList', () => {
       vi.advanceTimersByTime(1_000);
     });
     expect(button()).toBe(false);
-    expect(screen.getAllByText('去抢购')).toHaveLength(3);
+    expect(screen.getAllByText('去抢购')).toHaveLength(2);
+    expect(container.querySelector('[data-campaign="72"]')?.textContent).toContain('已结束');
     cleanup();
 
     now = FIXTURE_NOW;

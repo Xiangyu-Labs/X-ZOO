@@ -349,10 +349,8 @@ async function toLog(ctx: Ctx, row: EffectDetailRow): Promise<NotificationLog> {
  * What the row's last attempt did with each channel the event supports.
  *
  * The fan-out writes its outcome on the effect, and that is the answer. A row
- * without one was written before fan-outs recorded it, and the only other
- * witness is the channel's Redis claim: a claim means it went out, but no claim
- * means skipped, failed **or** sent more than seven days ago, so those read
- * 未知 rather than 已发送 or 失败.
+ * without one has only a durable per-recipient receipt to fall back on.
+ * Neither legacy claims nor pending or interrupted sends prove delivery.
  */
 async function logChannels(
   ctx: Ctx,

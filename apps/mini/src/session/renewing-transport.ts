@@ -9,6 +9,8 @@ export interface RenewalHooks {
   renew: (sent: string) => Promise<string | null>;
   /** A request sent with `token` got an answer other than 401: the server honours it. */
   accepted?: (token: string) => void;
+  /** The final 401 belongs to this bearer, which might be the replay's. */
+  rejected?: (token: string) => void;
 }
 
 function bearer(request: TransportRequest): string | null {
@@ -49,9 +51,13 @@ export function renewingTransport(inner: Transport, hooks: RenewalHooks): Transp
     if (!sent) return response;
 
     const token = await hooks.renew(sent);
-    if (!token || token === sent) return response;
+    if (!token || token === sent) {
+      hooks.rejected?.(sent);
+      return response;
+    }
     const replay = await inner(withToken(request, token));
     if (replay.status !== 401) hooks.accepted?.(token);
+    else hooks.rejected?.(token);
     return replay;
   };
 }

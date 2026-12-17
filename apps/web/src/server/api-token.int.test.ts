@@ -311,6 +311,12 @@ describe('the MCP endpoint', () => {
   /** `call_operation` loops back to `/admin-api`; here the loop ends at the route module. */
   const loopback: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
+    if (url.pathname === '/admin-api/orders') {
+      expect(url.searchParams.getAll('status')).toEqual(['paid', 'shipped']);
+      expect(url.searchParams.get('deleted')).toBe('false');
+      const { GET } = await import('../../app/admin-api/orders/route');
+      return GET(new Request(`${ORIGIN}${url.pathname}${url.search}`, init));
+    }
     expect(url.pathname).toBe('/admin-api/auth/me');
     const { GET } = await import('../../app/admin-api/auth/me/route');
     return GET(new Request(`${ORIGIN}${url.pathname}`, init));
@@ -352,6 +358,24 @@ describe('the MCP endpoint', () => {
     expect(response.headers.get('www-authenticate')).toContain(
       `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
     );
+  });
+
+  it('preserves repeated statuses from MCP through admin-ops to the orders route', async () => {
+    await seedAdmin();
+    const token = await mintToken(await consoleHeaders());
+    const response = await rpc(token, 'tools/call', {
+      name: 'call_operation',
+      arguments: {
+        id: 'order.adminList',
+        query: { status: ['paid', 'shipped'], page: 1, pageSize: 5, deleted: false },
+      },
+    });
+    const result = await resultOf<{ isError?: boolean; content: { text: string }[] }>(response);
+    expect(result.isError ?? false).toBe(false);
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+      status: 200,
+      data: { items: [], page: 1, pageSize: 5 },
+    });
   });
 
   it('lists its tools and runs an operation as the token’s admin', async () => {

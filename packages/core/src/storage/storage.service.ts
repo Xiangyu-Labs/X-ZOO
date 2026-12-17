@@ -606,6 +606,8 @@ async function storeFile(ctx: Ctx, args: StoreArgs): Promise<UploadResult> {
 
 /** The worker job that writes an upload's thumbnails (`image-variants.ts`). */
 export const GENERATE_IMAGE_VARIANTS_JOB = 'storage.generateImageVariants';
+/** BullMQ reads attempts when a producer adds the job, not when a worker consumes it. */
+export const IMAGE_VARIANT_ATTEMPTS = 3;
 
 /**
  * Asks the worker for the 480 / 960 px variants of a freshly stored picture.
@@ -619,7 +621,7 @@ async function requestImageVariants(ctx: Ctx, attachment: AttachmentItem): Promi
     await ctx.queue.enqueue(
       GENERATE_IMAGE_VARIANTS_JOB,
       { attachmentId: attachment.id },
-      { dedupeKey: `storage-variants:${attachment.id}` },
+      { dedupeKey: `storage-variants:${attachment.id}`, attempts: IMAGE_VARIANT_ATTEMPTS },
     );
   } catch (error) {
     ctx.logger.warn(

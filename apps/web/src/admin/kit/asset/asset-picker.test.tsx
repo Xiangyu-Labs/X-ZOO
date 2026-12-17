@@ -209,6 +209,16 @@ describe('AssetPicker — 新建分类', () => {
     // The tree shows it, selected.
     const created = await screen.findByText('视频');
     expect(created.closest('.ant-tree-treenode')).toHaveClass('ant-tree-treenode-selected');
+    // #124: reopen immediately, without cancelling the second dialog or reselecting the folder.
+    fireEvent.click(screen.getByRole('button', { name: /新建分类/ }));
+    const child = (await screen.findByLabelText('分类名称')).closest<HTMLElement>('.ant-modal')!;
+    expect(within(child).getByLabelText('分类名称')).toHaveValue('');
+    expect(within(child).getByText('视频')).toBeInTheDocument();
+    fireEvent.change(within(child).getByLabelText('分类名称'), { target: { value: '主图视频' } });
+    fireEvent.click(within(child).getByRole('button', { name: /确\s*定/ }));
+    await waitFor(() =>
+      expect(source.createCategory).toHaveBeenLastCalledWith({ name: '主图视频', parentId: '100' }),
+    );
   });
 
   it('is not offered to an admin who may not file folders', async () => {

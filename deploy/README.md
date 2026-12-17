@@ -511,9 +511,14 @@ To restore a dump over the live database:
 ./shop rollback --last-upgrade --restore data/backups/pre-upgrade-<stamp>.sql.gz
 ```
 
-`--restore` is never implied. It stops the writers, takes a safety dump of what it is about to
-overwrite, asks you to type `restore` (or takes `--yes`), restores, and runs the readiness gate.
-Every row written since the dump is gone.
+`--restore` is never implied. Use only a trusted shop dump. Confirm with `restore` (or `--yes`).
+The import and schema check run in a fresh database before any writer stops. Allow disk space
+for a second database, WAL and a safety dump. With writers stopped the two databases are
+renamed in one transaction. A failed readiness gate switches back to the original and keeps
+the rejected copy as `shop_failed_…`. On success, newer writes are no longer served, but the
+original database remains as `shop_original_…`. Keep it until reconciliation is complete.
+The manifest also restores `APP_VERSION`; explicit images without a known SHA report
+`unknown` rather than the release they replaced.
 
 **Uploads are not in the dump.** They live in the volume `x-zoo_uploads`. Back them up
 separately:

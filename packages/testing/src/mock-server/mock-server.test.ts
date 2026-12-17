@@ -143,6 +143,14 @@ describe('validating what the client sent', () => {
     ]);
   });
 
+  it('validates all repeated query members and the same array limit as the web handler', async () => {
+    const orders = (query: string) => fetch(`${server.url}/admin-api/orders?${query}`);
+    expect((await orders('status=paid&status=shipped')).status).toBe(200);
+    expect((await orders('status=wrong&status=shipped')).status).toBe(422);
+    expect((await orders(Array(40).fill('status=paid').join('&'))).status).toBe(422);
+    expect((await orders('page=1&page=2')).status).toBe(422);
+  });
+
   it('422s a missing body', async () => {
     const response = await get('/admin-api/auth/login', { method: 'POST' });
     expect(response.status).toBe(422);

@@ -22,6 +22,7 @@ import {
   type EffectFailure,
   type EffectListFilter,
   type EffectRow,
+  type Lease,
 } from './effects.repo';
 
 /**
@@ -62,6 +63,8 @@ export interface Effect extends EffectKey {
   payload: unknown;
   /** 1 on the first run. */
   attempts: number;
+  /** Present only while this handler owns a dispatcher claim. */
+  leaseUntil?: Date;
 }
 
 export type EffectHandler = (ctx: Ctx, effect: Effect) => Promise<void>;
@@ -102,10 +105,11 @@ export async function recordEffect(tx: Tx, ctx: Ctx, input: EffectInput): Promis
  */
 export async function recordEffectOutcome(
   ctx: Ctx,
-  effectId: number,
+  effect: Effect,
   outcome: unknown,
 ): Promise<void> {
-  await setOutcome(ctx.db, effectId, outcome);
+  if (effect.leaseUntil)
+    await setOutcome(ctx.db, { ...effect, leaseUntil: effect.leaseUntil }, outcome);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +150,8 @@ export function resetEffectHandlers(): void {
 // ---------------------------------------------------------------------------
 
 export interface DispatcherOptions {
+  /** A post-commit fast path may dispatch its own effect, never unrelated work. */
+  only?: EffectKey;
   /** Rows claimed per pass. */
   batchSize?: number;
   /**
@@ -211,19 +217,25 @@ export async function dispatchEffectsOnce(
   const batchSize = options.batchSize ?? DEFAULTS.batchSize;
   const leaseMs = options.leaseMs ?? DEFAULTS.leaseMs;
   const maxAttempts = options.maxAttempts ?? DEFAULTS.maxAttempts;
-  const now = ctx.clock.now();
-
-  const claimed = await withTx(ctx.db, (tx) => claimDue(tx, { limit: batchSize, now, leaseMs }));
-  const report: DispatchReport = { claimed: claimed.length, done: 0, retried: 0, parked: 0 };
-
-  for (const row of claimed) {
-    const effect: Effect = {
+  const report: DispatchReport = { claimed: 0, done: 0, retried: 0, parked: 0 };
+  // Lease one row just before the handler runs. The back of a serial batch
+  // must not spend its entire lease waiting for a slow first handler.
+  const seen: number[] = [];
+  for (let index = 0; index < batchSize; index += 1) {
+    const [row] = await withTx(ctx.db, (tx) =>
+      claimDue(tx, { limit: 1, now: ctx.clock.now(), leaseMs, only: options.only, skip: seen }),
+    );
+    if (!row) break;
+    seen.push(row.id);
+    report.claimed += 1;
+    const effect: Effect & Lease = {
       id: row.id,
       scope: row.scope,
       scopeId: row.scopeId,
       eventType: row.eventType,
       payload: row.payload,
       attempts: row.attempts,
+      leaseUntil: row.nextRunAt,
     };
     const handler = getEffectHandler(row.scope, row.eventType);
     const finishedAt = ctx.clock.now();
@@ -246,8 +258,7 @@ export async function dispatchEffectsOnce(
 
     try {
       await handler(ctx, effect);
-      await markDone(ctx.db, row.id, ctx.clock.now());
-      report.done += 1;
+      if (await markDone(ctx.db, effect, ctx.clock.now())) report.done += 1;
     } catch (error) {
       ctx.logger.warn(
         {
@@ -274,7 +285,7 @@ export async function dispatchEffectsOnce(
 
 async function settleFailure(
   db: DbOrTx,
-  effect: Effect,
+  effect: Effect & Lease,
   failure: EffectFailure,
   args: {
     maxAttempts: number;
@@ -285,7 +296,7 @@ async function settleFailure(
   },
 ): Promise<void> {
   if (effect.attempts >= args.maxAttempts) {
-    await markUnknown(db, effect.id, { ...failure, now: args.now });
+    if (!(await markUnknown(db, effect, { ...failure, now: args.now }))) return;
     args.report.parked += 1;
     args.ctx.logger.error(
       { effectId: effect.id, scope: effect.scope, eventType: effect.eventType, ...failure },
@@ -294,8 +305,8 @@ async function settleFailure(
     return;
   }
   const runAt = new Date(args.now.getTime() + backoffMs(effect.attempts, args.options));
-  await scheduleRetry(db, effect.id, { ...failure, runAt, now: args.now });
-  args.report.retried += 1;
+  if (await scheduleRetry(db, effect, { ...failure, runAt, now: args.now }))
+    args.report.retried += 1;
 }
 
 export interface DispatchRunOptions extends DispatcherOptions {

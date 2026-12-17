@@ -13,6 +13,7 @@ import { users } from '@shop/db/schema/user';
 import { createTestCtx, forkTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
 import type { Actor, Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
+import { shipOrder } from '../order';
 import { Money } from '../kernel/money';
 import { withTx } from '../kernel/tx';
 import { onOrderPaid, onOrderRefunded, resetOrderPorts } from '../order/ports';
@@ -363,8 +364,23 @@ describe('the last seat', () => {
     // Every loser's money is asked for back, and their stock is released.
     for (const entry of placed) {
       const row = rows.find((m) => m.orderId === entry.orderId)!;
-      if (row.status === 'refunded') expect(await refundRequests(entry.orderId)).toBe(1);
-      else expect(await refundRequests(entry.orderId)).toBe(0);
+      if (row.status === 'refunded') {
+        expect(await refundRequests(entry.orderId)).toBe(1);
+        await expect(
+          shipOrder(harness.ctx, {
+            orderId: entry.orderId,
+            body: {
+              deliveryMode: 'merchant_delivery',
+              lines: [],
+              courierName: '王五',
+              courierPhone: '13900000000',
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'ORDER_GROUPBUY_NOT_READY' });
+      } else {
+        expect(await refundRequests(entry.orderId)).toBe(0);
+        expect(await groupbuyKindHandler.readyToShip!(harness.ctx.db, entry.orderId)).toBe(true);
+      }
     }
 
     // Two seats sold out of six reservations; the other four went back.

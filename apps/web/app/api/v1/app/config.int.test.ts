@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AdminAuthService, UserSessionService } from '@shop/core/auth';
 import type { AppPublicConfig } from '@shop/contracts/system/app.schemas';
-import { configSave } from '@shop/core/system';
+import { configSave, registerAppConfigSource } from '@shop/core/system';
+import { wechatOaStorefront } from '@shop/core/wechat-oa';
 import { createTestCtx, type TestCtx } from '@shop/testing';
 import { setContainer, type Container } from '../../../../src/server/container';
 import type { Env } from '../../../../src/server/env';
@@ -88,6 +89,40 @@ describe('GET /api/v1/app/config — conditional', () => {
       expect(await response.text()).toBe('');
       expect(response.headers.get('etag')).toBe(tag);
     }
+  });
+
+  it('replaces a degraded copy on the first recovered read without a settings save', async () => {
+    await configSave(
+      harness.ctx,
+      { group: 'wechat-oa-runtime' },
+      { values: { subscribeOrderShip: 'tmpl-recovered' } },
+    );
+    const groups = ['wechat-oa-runtime'];
+    registerAppConfigSource('subscribeTemplates', {
+      groups,
+      read: async () => {
+        throw new Error('temporary outage');
+      },
+    });
+    let failed: Response;
+    try {
+      failed = await read();
+    } finally {
+      registerAppConfigSource('subscribeTemplates', {
+        groups,
+        read: wechatOaStorefront.allSubscribeTemplates,
+      });
+    }
+    expect(failed.status).toBe(200);
+    expect(((await failed.json()) as AppPublicConfig).subscribeTemplates.orderShip).toEqual([]);
+    const tag = failed.headers.get('etag')!;
+    const fresh = await read({ 'if-none-match': tag });
+    expect(fresh.status).toBe(200);
+    expect(fresh.headers.get('etag')).not.toBe(tag);
+    expect(((await fresh.json()) as AppPublicConfig).subscribeTemplates.orderShip).toEqual([
+      'tmpl-recovered',
+    ]);
+    expect((await read({ 'if-none-match': fresh.headers.get('etag')! })).status).toBe(304);
   });
 
   it.each([

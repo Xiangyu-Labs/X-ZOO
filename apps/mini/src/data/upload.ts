@@ -50,7 +50,7 @@ export async function uploadImage(
   if (response.status !== 401 && sent) hooks.accepted(sent);
   const payload = parse(response.body);
   if (response.status < 200 || response.status >= 300) {
-    if (response.status === 401) hooks.onUnauthorized();
+    if (response.status === 401 && sent && sent === hooks.getToken()) hooks.onUnauthorized();
     throw toApiError(response.status, payload, ROUTE_ID);
   }
   if (

@@ -5,6 +5,7 @@ import type {
   ArticleCategoryStatus,
   PublicArticleCategoryList,
 } from '@shop/contracts/cms/schemas';
+import type { Tx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId } from '../kernel/ids';
@@ -42,16 +43,11 @@ export async function list(
 }
 
 export async function create(ctx: Ctx, body: ArticleCategoryForm): Promise<ArticleCategory> {
-  const parentId = await resolveParent(ctx, body.parentId, null);
-  const row = await repo.insertCategory(ctx.db, {
-    parentId,
-    title: body.title,
-    intro: body.intro,
-    imageUrl: body.imageUrl,
-    status: body.status,
-    sortOrder: body.sortOrder,
+  return ctx.withTx(async (tx) => {
+    const parentId = await resolveParent(tx, body.parentId, null);
+    const row = await repo.insertCategory(tx, { ...body, parentId });
+    return toWire(row, row.articleCount);
   });
-  return toWire(row, row.articleCount);
 }
 
 export async function update(
@@ -60,20 +56,12 @@ export async function update(
   body: ArticleCategoryForm,
 ): Promise<ArticleCategory> {
   const id = fromId(params.id);
-  const existing = await repo.findCategory(ctx.db, id);
-  if (existing === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-
-  const parentId = await resolveParent(ctx, body.parentId, id);
-  const row = await repo.updateCategory(ctx.db, id, {
-    parentId,
-    title: body.title,
-    intro: body.intro,
-    imageUrl: body.imageUrl,
-    status: body.status,
-    sortOrder: body.sortOrder,
+  return ctx.withTx(async (tx) => {
+    const parentId = await resolveParent(tx, body.parentId, id);
+    const row = await repo.updateCategory(tx, id, { ...body, parentId });
+    if (row === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+    return toWire(row, await repo.categoryArticleCount(tx, id));
   });
-  if (row === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-  return toWire(row, await repo.categoryArticleCount(ctx.db, id));
 }
 
 export async function setStatus(
@@ -98,20 +86,17 @@ export async function setStatus(
  */
 export async function remove(ctx: Ctx, params: { id: string }): Promise<{ deleted: true }> {
   const id = fromId(params.id);
-  const existing = await repo.findCategory(ctx.db, id);
-  if (existing === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-
-  const [children, articles] = await Promise.all([
-    repo.categoryChildCount(ctx.db, id),
-    repo.categoryArticleCount(ctx.db, id),
-  ]);
-  if (children > 0 || articles > 0) {
-    throw new DomainError('CMS_CATEGORY_NOT_EMPTY', { details: { children, articles } });
-  }
-
-  const affected = await repo.softDeleteCategory(ctx.db, id, ctx.clock.now());
-  if (affected === 0) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-  return { deleted: true };
+  return ctx.withTx(async (tx) => {
+    const [existing] = await repo.lockCategories(tx, [id]);
+    if (!existing) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+    const children = await repo.categoryChildCount(tx, id);
+    const articles = await repo.categoryArticleCount(tx, id);
+    if (children > 0 || articles > 0)
+      throw new DomainError('CMS_CATEGORY_NOT_EMPTY', { details: { children, articles } });
+    const affected = await repo.softDeleteCategory(tx, id, ctx.clock.now());
+    if (!affected) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+    return { deleted: true as const };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -151,18 +136,23 @@ export async function publicList(ctx: Ctx): Promise<PublicArticleCategoryList> {
  *
  * `self` is the category being edited, or `null` on create.
  */
-async function resolveParent(ctx: Ctx, parentId: string | null, self: number | null) {
-  if (parentId === null) return null;
-  const wanted = fromId(parentId);
-  if (self !== null && wanted === self) throw new DomainError('CMS_CATEGORY_CYCLE');
-
-  const parent = await repo.findCategory(ctx.db, wanted);
-  if (parent === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+async function resolveParent(tx: Tx, parentId: string | null, self: number | null) {
+  const wanted = parentId === null ? null : fromId(parentId);
+  const locked = await repo.lockCategories(
+    tx,
+    [self, wanted].filter((id): id is number => id !== null),
+  );
+  if (self !== null && !locked.some((row) => row.id === self))
+    throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+  if (wanted === null) return null;
+  if (wanted === self) throw new DomainError('CMS_CATEGORY_CYCLE');
+  const parent = locked.find((row) => row.id === wanted);
+  if (!parent) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
   // The tree is two deep, so "a descendant of me" is exactly "a child of me".
   if (self !== null && parent.parentId === self) throw new DomainError('CMS_CATEGORY_CYCLE');
   if (parent.parentId !== null) throw new DomainError('CMS_CATEGORY_TOO_DEEP');
 
-  if (self !== null && (await repo.categoryChildCount(ctx.db, self)) > 0) {
+  if (self !== null && (await repo.categoryChildCount(tx, self)) > 0) {
     throw new DomainError('CMS_CATEGORY_TOO_DEEP');
   }
   return wanted;

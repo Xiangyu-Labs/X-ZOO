@@ -248,6 +248,60 @@ describe('购物车', () => {
     expect(client.getQueryState(product)?.isInvalidated).toBe(true);
   });
 
+  it('moves every batch, but retains every SKU that was not confirmed as favourited', async () => {
+    const items = Array.from({ length: 52 }, (_, i) =>
+      cartItemFixture({
+        id: String(501 + i),
+        skuId: String(901 + i),
+        productId: String(Math.min(51, i + 1)),
+      }),
+    );
+    const cart = serveCart(items, {
+      'POST /api/v1/me/favorites/batch': (body) => {
+        const { productIds } = body as { productIds: string[] };
+        return {
+          status: 201,
+          body: {
+            added: 0,
+            items: productIds.map((productId) => ({ productId, favorited: productId !== '51' })),
+          },
+        };
+      },
+    });
+    await signIn();
+    await renderPage(<Cart />);
+    fireEvent.click(await screen.findByText('管理'));
+    fireEvent.click(screen.getByText('移入收藏'));
+    await waitFor(() => expect(cart.items().map((item) => item.id)).toEqual(['551', '552']), {
+      timeout: 5000,
+    });
+    expect(
+      cart.seen
+        .filter((r) => r.key.endsWith('/favorites/batch'))
+        .map((r) => (r.body as { productIds: string[] }).productIds.length),
+    ).toEqual([50, 1]);
+  });
+
+  it('keeps an oversized selection out of coupon previews and checkout and deletes in batches', async () => {
+    const items = Array.from({ length: 201 }, (_, i) =>
+      cartItemFixture({ id: String(501 + i), skuId: String(901 + i), productId: String(i + 1) }),
+    );
+    const cart = serveCart(items);
+    await signIn();
+    await renderPage(<Cart />);
+    fireEvent.click(await screen.findByText('结算(402)'));
+    expect(useCheckoutDraft.getState().draft).toBeNull();
+    expect(cart.seen.some((r) => r.key.endsWith('/user-coupons/applicable'))).toBe(false);
+    fireEvent.click(screen.getByText('管理'));
+    fireEvent.click(screen.getByText('删除'));
+    await waitFor(() => expect(cart.items()).toHaveLength(0), { timeout: 5000 });
+    expect(
+      cart.seen
+        .filter((r) => r.key.endsWith('/items/removals'))
+        .map((r) => (r.body as { itemIds: string[] }).itemIds.length),
+    ).toEqual([200, 1]);
+  }, 15_000);
+
   it('changes a row’s spec in the SkuSheet', async () => {
     const { seen } = serveCart(rows(), {
       'GET /api/v1/catalog/products/12/skus': () => ({ body: skuMatrixFixture }),

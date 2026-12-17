@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   catalogAdminProductDetail,
+  catalogAdminProductList,
   catalogAdminVirtualCardImport,
   catalogAdminVirtualCardList,
   catalogAdminVirtualCardVoid,
@@ -94,7 +95,12 @@ describe('卡密库存', () => {
 
   it('asks before voiding a batch, saying how many cards go', async () => {
     const calls = stubApi();
-    renderAdmin(<VirtualCardsPage productId="9" />, { identity: cardAdmin });
+    const { queryClient } = renderAdmin(<VirtualCardsPage productId="9" />, {
+      identity: cardAdmin,
+    });
+    const listKey = [catalogAdminProductList.id, { query: { page: 2 } }];
+    queryClient.setQueryDefaults([catalogAdminProductList.id], { gcTime: Infinity });
+    queryClient.setQueryData(listKey, { items: [{ stock: 1 }] });
     await screen.findByText('8800-1234-5678');
 
     const checkboxes = screen.getAllByRole('checkbox');
@@ -107,6 +113,7 @@ describe('卡密库存', () => {
     await userEvent.click(within(popup).getByRole('button', { name: zhName('作废') }));
 
     await waitFor(() => {
+      expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
       const voided = calls.find((call) => call.method === 'POST' && call.url.includes('void'));
       expect(voided?.body).toEqual({ cardIds: ['7001'] });
     });
@@ -114,7 +121,12 @@ describe('卡密库存', () => {
 
   it('imports a pasted batch against the chosen SKU', async () => {
     const calls = stubApi();
-    renderAdmin(<VirtualCardsPage productId="9" />, { identity: cardAdmin });
+    const { queryClient } = renderAdmin(<VirtualCardsPage productId="9" />, {
+      identity: cardAdmin,
+    });
+    const listKey = [catalogAdminProductList.id, { query: { page: 2 } }];
+    queryClient.setQueryDefaults([catalogAdminProductList.id], { gcTime: Infinity });
+    queryClient.setQueryData(listKey, { items: [{ stock: 1 }] });
     await screen.findByText('8800-1234-5678');
 
     await userEvent.click(screen.getByRole('button', { name: zhName('导入卡密') }));
@@ -123,6 +135,7 @@ describe('卡密库存', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: zhName('导入') }));
 
     await waitFor(() => {
+      expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
       const upload = calls.find((call) => call.method === 'POST');
       expect(upload?.url).toContain('/products/9/virtual-cards');
       expect(upload?.body).toEqual({

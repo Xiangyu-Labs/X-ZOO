@@ -379,6 +379,31 @@ export async function listIssuableByMode(
     .orderBy(asc(couponTemplates.id));
 }
 
+export async function purchaseLinks(db: DbOrTx, productIds: number[]) {
+  if (!productIds.length) return [];
+  return db
+    .select({ productId: productGiftCoupons.productId, template: couponTemplates })
+    .from(productGiftCoupons)
+    .innerJoin(couponTemplates, eq(productGiftCoupons.templateId, couponTemplates.id))
+    .where(inArray(productGiftCoupons.productId, productIds))
+    .orderBy(asc(couponTemplates.id));
+}
+
+export async function purchaseReceipts(db: DbOrTx, orderId: number, userId: number) {
+  const t = userCoupons;
+  return db
+    .select({ orderItemId: t.sourceOrderItemId, unit: t.sourceUnit, templateId: t.templateId })
+    .from(t)
+    .where(
+      and(
+        eq(t.sourceKind, 'purchase'),
+        eq(t.sourceOrderId, orderId),
+        eq(t.userId, userId),
+        ne(t.status, 'revoked'),
+      ),
+    );
+}
+
 /**
  * "Buy this product, get this coupon" — the templates linked to any of `productIds`.
  *
@@ -812,7 +837,7 @@ export async function releaseUserCoupon(
 }
 
 /**
- * Takes back the unused gift coupons an order earned, and returns each one's
+ * Takes back unused gift and purchased coupons on a full refund, and returns each one's
  * unit to its template's supply — the inverse of `insertUserCoupon` +
  * `takeOneFromSupply` for a `gift_order` grant. One conditional `UPDATE`
  * decides which rows are this call's to revoke, so a replay revokes nothing
@@ -828,7 +853,7 @@ export async function revokeOrderGiftCoupons(
     .set({ status: 'revoked', updatedAt: args.now })
     .where(
       and(
-        eq(userCoupons.sourceKind, 'gift_order'),
+        inArray(userCoupons.sourceKind, ['gift_order', 'purchase']),
         eq(userCoupons.sourceOrderId, args.orderId),
         eq(userCoupons.status, 'unused'),
       ),
@@ -837,6 +862,27 @@ export async function revokeOrderGiftCoupons(
   for (const row of revoked)
     await returnOneToSupply(tx, { templateId: row.templateId, now: args.now });
   return revoked.length;
+}
+
+// A partial settlement takes back only units of the purchased coupon line,
+// never another product or an unrelated promotion. Settled units run from
+// the end of the line. Replaying the same balance is harmless.
+export async function revokePurchasedUnits(tx: Tx, orderItemId: number, keep: number, now: Date) {
+  const t = userCoupons;
+  const revoked = await tx
+    .update(t)
+    .set({ status: 'revoked', updatedAt: now })
+    .where(
+      and(
+        eq(t.sourceKind, 'purchase'),
+        eq(t.sourceOrderItemId, orderItemId),
+        gt(t.sourceUnit, keep),
+        eq(t.status, 'unused'),
+      ),
+    )
+    .returning({ templateId: t.templateId });
+  for (const row of revoked.sort((a, b) => a.templateId - b.templateId))
+    await returnOneToSupply(tx, { templateId: row.templateId, now });
 }
 
 /**
@@ -991,9 +1037,7 @@ export async function listUnusedBySource(
  * route safe — it is what makes a future caller that forgets to check return
  * nothing instead of somebody else's wallet.
  *
- * `sourceKind` is not filtered: `source_order_id` is only ever set by
- * `gift_order` (`user_coupons_gift_order_present` makes that a CHECK), so
- * naming the kind here would be a second spelling of the same fact.
+ * A purchased coupon is not a promotional gift and must not appear here.
  */
 export async function listOrderGiftCoupons(
   db: DbOrTx,
@@ -1002,7 +1046,13 @@ export async function listOrderGiftCoupons(
   return db
     .select()
     .from(userCoupons)
-    .where(and(eq(userCoupons.sourceOrderId, args.orderId), eq(userCoupons.userId, args.userId)))
+    .where(
+      and(
+        eq(userCoupons.sourceKind, 'gift_order'),
+        eq(userCoupons.sourceOrderId, args.orderId),
+        eq(userCoupons.userId, args.userId),
+      ),
+    )
     .orderBy(asc(userCoupons.id));
 }
 

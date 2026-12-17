@@ -12,7 +12,7 @@ import {
   noopQueue,
   systemActor,
   systemClock,
-  type ConfigCache,
+  redisConfigCache,
   type Ctx,
 } from '@shop/core/kernel';
 import { createBullQueue } from '@shop/core/kernel/queue-bullmq';
@@ -39,15 +39,6 @@ export interface WorkerContainer {
   close(): Promise<void>;
 }
 
-function asConfigCache(redis: Redis): ConfigCache {
-  return {
-    get: (key) => redis.get(key),
-    set: (key, value, _mode, ttl) => redis.set(key, value, 'PX', ttl),
-    del: (...keys) => redis.del(...keys),
-    publish: (channel, message) => redis.publish(channel, message),
-  };
-}
-
 export function buildWorkerContainer(env: Env = loadEnv()): WorkerContainer {
   const logger = createLogger({
     level: env.LOG_LEVEL,
@@ -70,7 +61,7 @@ export function buildWorkerContainer(env: Env = loadEnv()): WorkerContainer {
     db: dbHandle.db,
     redis,
     clock,
-    config: createConfigService({ db: dbHandle.db, cache: asConfigCache(redis), clock }),
+    config: createConfigService({ db: dbHandle.db, cache: redisConfigCache(redis), clock }),
     logger,
     // A job that enqueues another job gets a real queue; the default is a
     // no-op so a misconfigured process fails visibly rather than silently

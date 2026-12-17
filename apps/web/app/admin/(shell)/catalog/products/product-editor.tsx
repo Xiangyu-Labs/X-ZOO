@@ -35,7 +35,7 @@ import {
   groupbuyAdminActivityList,
   groupbuyAdminActivityDetail,
 } from '@shop/contracts/groupbuy/groupbuy.admin.contract';
-import { ProductPromotionField } from './product-promotion-field';
+import { ProductPromotionField, promotionInputOf } from './product-promotion-field';
 import { ApiError } from '@/admin/api/errors';
 import { callRoute } from '@/admin/api/call-route';
 import { LoadFailure } from '@/admin/kit/load-failure';
@@ -62,7 +62,14 @@ import {
 } from '../catalog-enums';
 import { SHIPPING_CHARGE_MODE } from '../../shipping/shipping-enums';
 import { DescriptionBlocksField } from './description-blocks-field';
-import { ParamEditor, SkuMatrixEditor, SpecEditor, blankSku } from './product-sku-editor';
+import {
+  ParamEditor,
+  SkuMatrixEditor,
+  SpecEditor,
+  blankSku,
+  editSpecRows,
+  type SpecEdit,
+} from './product-sku-editor';
 
 /** Its own chunk: the storefront blocks it draws with are not needed below `xl`. */
 const ProductPreview = dynamic(() => import('./product-preview'), { ssr: false });
@@ -110,7 +117,7 @@ async function loadProtectionOptions(keyword: string): Promise<RemoteSelectOptio
  */
 export function ProductEditorPage({ productId }: { productId?: string | undefined }) {
   const router = useRouter();
-  const { modal } = App.useApp();
+  const { modal, message } = App.useApp();
   const [promotionDirty, setPromotionDirty] = useState(false);
   const { listHref, keepList } = useListReturn('/admin/catalog/products');
   const [form] = Form.useForm();
@@ -273,6 +280,54 @@ export function ProductEditorPage({ productId }: { productId?: string | undefine
     [form],
   );
 
+  // Edit the shared value once across every SKU and promotion row. The code,
+  // concurrency baseline, pictures and unsaved prices stay with their SKU.
+  const editValue = useCallback(
+    (change: SpecEdit) => {
+      const { axis, from, to } = change;
+      const current = (form.getFieldValue('specs') as ProductSpecInput[] | undefined) ?? [];
+      if (current.filter((spec) => spec.name === axis).length !== 1) {
+        void message.warning('请先修改重复的规格名');
+        return;
+      }
+      const next = current.map((spec) =>
+        spec.name !== axis
+          ? spec
+          : {
+              ...spec,
+              values: spec.values.flatMap((item) =>
+                item.value !== from ? [item] : to === undefined ? [] : [{ ...item, value: to }],
+              ),
+            },
+      );
+      const rows = editSpecRows(
+        (form.getFieldValue('skus') as ProductSkuInput[] | undefined) ?? [],
+        change,
+      );
+      if (rows[0] && !rows.some((row) => row.isDefault)) rows[0] = { ...rows[0], isDefault: true };
+      const promotion =
+        (form.getFieldValue('promotion') as AdminProductForm['promotion']) ??
+        promotionInputOf(detail.data?.promotion);
+      form.setFieldsValue({
+        specs: next,
+        skus: rows,
+        ...(promotion.settings
+          ? {
+              promotion: {
+                ...promotion,
+                settings: {
+                  ...promotion.settings,
+                  skus: editSpecRows(promotion.settings.skus, change),
+                },
+              },
+            }
+          : {}),
+      });
+      setDirty(true);
+    },
+    [detail.data?.promotion, form, message],
+  );
+
   const fallbackCategoryTree = useMemo<TreeOption[]>(
     () =>
       (detail.data?.categoryIds ?? []).map((id, index) => ({
@@ -294,6 +349,7 @@ export function ProductEditorPage({ productId }: { productId?: string | undefine
         kind,
         showCost,
         setSpecs,
+        editValue,
         mayReadCategories,
         fallbackCategoryTree,
       });
@@ -338,6 +394,7 @@ export function ProductEditorPage({ productId }: { productId?: string | undefine
       kind,
       showCost,
       setSpecs,
+      editValue,
       promotionSkus,
       detail.data?.promotion,
       mayWrite,
@@ -494,6 +551,7 @@ function buildFields({
   kind,
   showCost,
   setSpecs,
+  editValue,
   mayReadCategories,
   fallbackCategoryTree,
 }: {
@@ -506,6 +564,7 @@ function buildFields({
   kind: ProductKind;
   showCost: boolean;
   setSpecs: (next: ProductSpecInput[]) => void;
+  editValue: (change: SpecEdit) => void;
   mayReadCategories: boolean;
   fallbackCategoryTree: TreeOption[];
 }): FieldSpec<Extract<keyof AdminProductForm, string>>[] {
@@ -674,6 +733,7 @@ function buildFields({
       visibleWhen: (values) => values.specMode === true,
       render: ({ value, onChange, disabled }) => (
         <SpecEditor
+          onEditValue={editValue}
           value={value as ProductSpecInput[] | undefined}
           onChange={onChange}
           disabled={disabled}
@@ -688,6 +748,7 @@ function buildFields({
       span: 24,
       render: ({ value, onChange, disabled }) => (
         <SkuMatrixEditor
+          onEditValue={editValue}
           value={value as ProductSkuInput[] | undefined}
           onChange={onChange}
           onSpecsChange={setSpecs}
@@ -782,11 +843,14 @@ function buildFields({
       kind: 'select',
       name: 'giftCouponIds',
       section: '营销',
-      label: '赠送优惠券 ID',
+      label: kind === 'virtual_coupon' ? '购买发放的优惠券 ID' : '赠送优惠券 ID',
       span: 12,
       mode: 'tags',
       options: [],
-      help: '下单后自动发放，输入优惠券 ID 回车确认',
+      help:
+        kind === 'virtual_coupon'
+          ? '每购买一件发放每种券各一张。输入优惠券 ID 后回车确认。'
+          : '下单后自动发放，输入优惠券 ID 回车确认',
     },
     {
       kind: 'number',

@@ -254,6 +254,8 @@ export interface OrderItemSnapshot {
   barCode?: string;
   weight?: string;
   volume?: string;
+  /** The exact templates sold as a virtual coupon product, frozen at checkout. */
+  purchasedCouponIds?: number[];
   /** Activity context, when `orders.kind <> 'normal'`. */
   activity?: { kind: 'groupbuy' | 'presale'; activityId: string; title: string };
   /** The 限时秒杀 that priced this line of an ordinary order (PROMO-004). */

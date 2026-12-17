@@ -7,7 +7,7 @@ import type { Ctx } from '../kernel/context';
 import { wechatMiniConfig } from '../system';
 import { resetWechatTokenFlight } from './wechat.client';
 import { wechatConfig } from './wechat.config';
-import { shareMiniCodeUrl } from './wechat.mini-code.service';
+import { cachePage, shareMiniCodeUrl } from './wechat.mini-code.service';
 
 /**
  * 小程序码 against a fake `api.weixin.qq.com`.
@@ -80,6 +80,17 @@ describe('the (page, scene) cache', () => {
     expect(rows).toHaveLength(1);
     expect(await harness.ctx.storage.exists(rows[0]!.storageKey)).toBe(true);
     expect(rows[0]!.url).toBe(first.url);
+  });
+
+  it('never serves another AppID’s cached code even for the same env, page and scene', async () => {
+    const first = await shareMiniCodeUrl(ctx(), PRODUCT);
+    // The local fake only recognises its own AppID. With the old key this
+    // returned the first image without checking the new app at all.
+    await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-different' });
+    await expect(shareMiniCodeUrl(ctx(), PRODUCT)).rejects.toMatchObject({ code: 'INTERNAL' });
+    await harness.ctx.config.set(wechatConfig, { miniAppId: oa.miniAppId });
+    expect((await shareMiniCodeUrl(ctx(), PRODUCT)).url).toBe(first.url);
+    expect(codeCalls()).toBe(1);
   });
 
   it('keys the cache on the pair, not on the page alone', async () => {
@@ -183,8 +194,8 @@ describe('SHARE-003 — the version a code opens comes from config', () => {
     expect(sentEnv()).toEqual(['release', 'trial']);
     const rows = await harness.ctx.db.select().from(wechatMiniCodes);
     expect(rows.map((row) => row.page).sort()).toEqual([
-      'pages/product/index',
-      'trial:pages/product/index',
+      cachePage('pages/product/index', 'release', oa.miniAppId),
+      cachePage('pages/product/index', 'trial', oa.miniAppId),
     ]);
   });
 });

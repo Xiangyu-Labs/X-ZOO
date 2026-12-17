@@ -149,6 +149,48 @@ describe('订单列表', () => {
     });
   });
 
+  it('clears stale status axes when selecting a tab and exports the actual list filters', async () => {
+    navigation.search =
+      'page=3&keyword=13800&status=completed&fulfillmentStatus=fulfilled&refundStatus=refunded&sort=paidAt:desc';
+    const calls = stubApi([adminOrderListItemExample], { exportFails: true });
+    renderAdmin(<OrdersPage />, { identity: staff });
+    await screen.findByText(adminOrderListItemExample.orderNo);
+    await userEvent.click(screen.getByRole('tab', { name: zhName('待付款') }));
+    const changed = new URL(
+      navigation.replace.mock.calls.at(-1)![0] as string,
+      'https://shop.example',
+    ).searchParams;
+    expect(changed.get('page')).toBe('1');
+    expect(changed.get('keyword')).toBe('13800');
+    for (const key of ['status', 'fulfillmentStatus', 'refundStatus'])
+      expect(changed.has(key)).toBe(false);
+    await waitFor(() =>
+      expect(
+        calls
+          .filter((c) => c.routeId === orderAdminList.id)
+          .at(-1)
+          ?.query.get('status'),
+      ).toBe('pending_payment'),
+    );
+    await userEvent.click(screen.getByRole('button', { name: zhName('导出 CSV') }));
+    await waitFor(() => expect(calls.some((c) => c.routeId === orderAdminExport.id)).toBe(true));
+    const list = calls.filter((c) => c.routeId === orderAdminList.id).at(-1)!.query;
+    const exported = calls.find((c) => c.routeId === orderAdminExport.id)!.query;
+    for (const key of [
+      'keyword',
+      'status',
+      'fulfillmentStatus',
+      'refundStatus',
+      'sortBy',
+      'sortOrder',
+    ]) {
+      expect(exported.getAll(key)).toEqual(list.getAll(key));
+    }
+    expect(exported.has('page')).toBe(false);
+    expect(exported.has('fulfillmentStatus')).toBe(false);
+    expect(exported.has('refundStatus')).toBe(false);
+  });
+
   it('follows the URL back to 全部 when the menu link drops the tab', async () => {
     navigation.search = 'tab=refunding';
     stubApi();

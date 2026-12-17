@@ -45,9 +45,19 @@ export type PartInputOf<K extends RouteId, P extends Part> =
       : never
     : undefined;
 
+// The handler builds an empty query object, but absent JSON is undefined.
+// An empty object satisfying the schema does not authorize omitting the body.
+type MayOmit<K extends RouteId, P extends Part> = P extends 'body'
+  ? undefined extends PartInputOf<K, P>
+    ? true
+    : false
+  : {} extends PartInputOf<K, P>
+    ? true
+    : false;
+
 type PartField<K extends RouteId, P extends Part> =
   P extends PartsOf<K>
-    ? {} extends PartInputOf<K, P>
+    ? MayOmit<K, P> extends true
       ? { [Q in P]?: PartInputOf<K, P> | undefined }
       : { [Q in P]: PartInputOf<K, P> }
     : { [Q in P]?: undefined };
@@ -57,9 +67,9 @@ type Simplify<T> = { [Key in keyof T]: T[Key] } & {};
 /**
  * The second argument of `client.call(id, input)`.
  *
- * A part the route declares is required when its schema has a required key
- * (`params: { id }`), optional when every key is optional or defaulted (a
- * `pageQuery`); a part it does not declare cannot be passed.
+ * A body is required unless the route accepts undefined. Queries and path
+ * parameters may be omitted when every key is defaulted or optional; a
+ * part the route does not declare cannot be passed.
  */
 export type InputOf<K extends RouteId> = Simplify<
   PartField<K, 'params'> & PartField<K, 'query'> & PartField<K, 'body'>

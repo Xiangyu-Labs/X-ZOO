@@ -99,7 +99,13 @@ export function OrdersPage() {
   const changeTab = (next: TabKey): void => {
     setTab(next);
     // Page 1: what was row 40 of 全部 is not row 40 of 售后中.
-    urlState.write({ tab: next === 'all' ? undefined : next, page: '1' });
+    urlState.write({
+      tab: next === 'all' ? undefined : next,
+      page: '1',
+      status: undefined,
+      fulfillmentStatus: undefined,
+      refundStatus: undefined,
+    });
   };
   // The detail's 返回 goes back to this exact list: tab, filters and page.
   const listSearch = useSearchParams().toString();
@@ -114,6 +120,28 @@ export function OrdersPage() {
   const canDelete = can('order:order:delete');
   const stats = useRouteQuery(orderAdminStatistics, {}, { enabled: canStats });
   const preset = TABS.find((entry) => entry.key === tab)?.query ?? {};
+  // Even a saved URL or a render before router.replace completes may still
+  // contain a conflicting status. The tab owns those axes while selected.
+  const filters = FILTERS.filter(
+    (spec) =>
+      !filterKeys(spec).some(
+        (name) =>
+          Object.hasOwn(preset, name) ||
+          (name === 'fulfillmentStatus' && Object.hasOwn(preset, 'status')),
+      ),
+  );
+  const changing = tab !== (isTab(urlTab) ? urlTab : 'all');
+  const tableState = changing
+    ? {
+        ...urlState,
+        read: (name: string) => {
+          if (name === 'page') return '1';
+          return ['status', 'fulfillmentStatus', 'refundStatus'].includes(name)
+            ? undefined
+            : urlState.read(name);
+        },
+      }
+    : urlState;
 
   return (
     <PageContainer
@@ -143,7 +171,7 @@ export function OrdersPage() {
         columns={[]}
         fixedQuery={preset}
         onRefresh={canStats ? () => stats.refetch() : undefined}
-        toolbar={<OrdersToolbar preset={preset} />}
+        toolbar={({ effectiveQuery }) => <OrdersToolbar query={effectiveQuery} />}
         batchActions={
           canDelete
             ? ({ selectedRowKeys, clear }) => (
@@ -169,7 +197,8 @@ export function OrdersPage() {
               )
             : undefined
         }
-        filters={FILTERS}
+        filters={filters}
+        urlState={tableState}
         renderCard={(row, selection) => (
           <OrderCard
             row={row}
@@ -188,10 +217,10 @@ export function OrdersPage() {
   );
 }
 
-function OrdersToolbar({ preset }: { preset: Record<string, unknown> }) {
+function OrdersToolbar({ query }: { query: Record<string, unknown> }) {
   return (
     <Space wrap>
-      <ExportButton preset={preset} />
+      <ExportButton query={query} />
       <SortSelect />
     </Space>
   );
@@ -260,30 +289,14 @@ function WorkQueue(props: {
  * response against its contract, so a route cannot answer with a binary stream.
  * The download is assembled here, with a BOM so Excel reads UTF-8.
  */
-function ExportButton({ preset }: { preset: Record<string, unknown> }) {
+function ExportButton({ query }: { query: Record<string, unknown> }) {
   const [busy, setBusy] = useState(false);
   const { message } = App.useApp();
-  const { read } = useNextUrlState();
-
-  /** The tab's preset plus whatever the filter bar holds — what the table shows. */
-  const exportQuery = (): Record<string, unknown> => {
-    const query: Record<string, unknown> = { ...preset };
-    for (const spec of FILTERS) {
-      for (const name of filterKeys(spec)) {
-        const value = read(name);
-        if (value === undefined || value === '') continue;
-        query[name] =
-          spec.kind === 'select' && spec.multiple ? value.split(',').filter(Boolean) : value;
-      }
-    }
-    return query;
-  };
-
   const download = async () => {
     setBusy(true);
     try {
       const result = await callRoute(orderAdminExport, {
-        query: { ...exportQuery(), kindOfExport: 'orders' } as never,
+        query: { ...query, kindOfExport: 'orders' } as never,
       });
       downloadCsv(result.filename, result.content);
       if (result.truncated) {

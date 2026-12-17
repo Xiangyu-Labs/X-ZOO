@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AnyRouteDef, ClientPlatform, RouteDef } from '@shop/contracts/conventions';
-import { clientPlatform, clientVersion, surfaceOf } from '@shop/contracts/conventions';
+import {
+  clientPlatform,
+  clientVersion,
+  surfaceOf,
+  searchParamsToObject,
+} from '@shop/contracts/conventions';
 // Side-effect import: makes every zod field message Simplified Chinese, which
 // is what CONVENTIONS requires of anything a shopper can see.
 import '@shop/contracts/locale';
@@ -198,15 +203,7 @@ export function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-/** Repeated keys become arrays, so `?tag=a&tag=b` reaches a `z.array` schema. */
-export function searchParamsToObject(params: URLSearchParams): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const key of new Set(params.keys())) {
-    const values = params.getAll(key);
-    out[key] = values.length > 1 ? values : values[0];
-  }
-  return out;
-}
+export { searchParamsToObject };
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 

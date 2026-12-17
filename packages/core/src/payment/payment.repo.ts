@@ -1,3 +1,4 @@
+import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import { orders } from '@shop/db/schema/order';
 import {
@@ -7,7 +8,7 @@ import {
   paymentExceptions,
   type PaymentContext,
 } from '@shop/db/schema/payment';
-import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
 
 /**
@@ -87,15 +88,28 @@ export async function lockOpenAttempt(tx: Tx, orderId: number): Promise<AttemptR
   return rows[0] ?? null;
 }
 
-/** Locks one attempt by its merchant order number. The callback path's first move. */
+/**
+ * As in startPayment: order before attempt. Only use the unlocked read to
+ * locate the immutable parent; decisions use the attempt re-read under lock.
+ * Shared by webhooks and reconciliation, including amount mismatch handling.
+ */
 export async function lockAttemptByOutTradeNo(
   tx: Tx,
   outTradeNo: string,
 ): Promise<AttemptRow | null> {
+  const known = await findAttemptByOutTradeNo(tx, outTradeNo);
+  if (!known) return null;
+  await lockOrderForPayment(tx, known.orderId);
   const rows = await tx
     .select()
     .from(paymentAttempts)
-    .where(eq(paymentAttempts.outTradeNo, outTradeNo))
+    .where(
+      and(
+        eq(paymentAttempts.id, known.id),
+        eq(paymentAttempts.orderId, known.orderId),
+        eq(paymentAttempts.outTradeNo, outTradeNo),
+      ),
+    )
     .limit(1)
     .for('update');
   return rows[0] ?? null;
@@ -388,6 +402,20 @@ export async function countActionableExceptions(db: DbOrTx): Promise<number> {
   return row?.n ?? 0;
 }
 
+// For the authenticated order owner only. No gateway identifiers, notes or
+// exception details travel through the cashier poll.
+export async function exceptionStatuses(db: DbOrTx, orderId: number, attemptId: number) {
+  return db
+    .select({ status: paymentExceptions.status })
+    .from(paymentExceptions)
+    .where(
+      and(
+        eq(paymentExceptions.orderId, orderId),
+        eq(paymentExceptions.paymentAttemptId, attemptId),
+      ),
+    );
+}
+
 export async function findException(db: DbOrTx, id: number): Promise<ExceptionRow | null> {
   const rows = await db
     .select()
@@ -610,7 +638,9 @@ export async function listAttempts(
     filter.createdFrom === undefined
       ? undefined
       : gte(paymentAttempts.createdAt, filter.createdFrom),
-    filter.createdTo === undefined ? undefined : lte(paymentAttempts.createdAt, filter.createdTo),
+    filter.createdTo === undefined
+      ? undefined
+      : throughFilterEnd(paymentAttempts.createdAt, filter.createdTo),
   );
 
   const column = {
@@ -676,7 +706,9 @@ export async function listExceptions(
     filter.createdFrom === undefined
       ? undefined
       : gte(paymentExceptions.createdAt, filter.createdFrom),
-    filter.createdTo === undefined ? undefined : lte(paymentExceptions.createdAt, filter.createdTo),
+    filter.createdTo === undefined
+      ? undefined
+      : throughFilterEnd(paymentExceptions.createdAt, filter.createdTo),
   );
 
   const column = {
@@ -739,7 +771,9 @@ function flowWhere(filter: FlowListFilter): SQL | undefined {
     filter.occurredFrom === undefined
       ? undefined
       : gte(capitalFlows.occurredAt, filter.occurredFrom),
-    filter.occurredTo === undefined ? undefined : lte(capitalFlows.occurredAt, filter.occurredTo),
+    filter.occurredTo === undefined
+      ? undefined
+      : throughFilterEnd(capitalFlows.occurredAt, filter.occurredTo),
   );
 }
 

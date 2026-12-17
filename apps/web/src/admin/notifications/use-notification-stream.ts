@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   notificationAdminInboxList,
   notificationAdminMarkAllRead,
@@ -43,6 +43,13 @@ export interface NotificationStream {
   reconnect: () => void;
 }
 
+interface Inbox {
+  notifications: AdminNotification[];
+  readIds: ReadonlySet<string>;
+  // The server total is independent of the bounded display window.
+  unreadCount: number;
+}
+
 /**
  * The header bell's state: the durable inbox, plus live pushes over SSE.
  *
@@ -76,10 +83,23 @@ export function useNotificationStream(
     syncInbox = true,
   } = options;
 
-  const [notifications, setNotifications] = useState<AdminNotification[]>([]);
-  const [readIds, setReadIds] = useState<ReadonlySet<string>>(() => new Set());
-  /** Unread rows the server has that the list does not hold (beyond `limit`). */
-  const [unlisted, setUnlisted] = useState(0);
+  const [inbox, setInbox] = useState<Inbox>(() => ({
+    notifications: [],
+    readIds: new Set(),
+    unreadCount: 0,
+  }));
+  // EventSource and read responses can be delivered in the same render.
+  // Update one snapshot so removing a visible row never removes its unread count.
+  const latest = useRef(inbox);
+  const replace = useCallback((next: Inbox) => {
+    latest.current = next;
+    setInbox(next);
+  }, []);
+  const revision = useRef(0);
+  const readAllEpoch = useRef(0);
+  const writes = useRef(0);
+  const needsSync = useRef(false);
+  const refresh = useRef<(() => Promise<void>) | null>(null);
   const [status, setStatus] = useState<StreamStatus>('connecting');
   const [generation, setGeneration] = useState(0);
 
@@ -102,8 +122,16 @@ export function useNotificationStream(
       }
     };
 
+    let request = 0;
     const seed = async (): Promise<void> => {
       if (!syncInbox) return;
+      if (writes.current) {
+        needsSync.current = true;
+        return;
+      }
+      const started = revision.current;
+      const seedId = ++request;
+      needsSync.current = false;
       try {
         const [page, count] = await Promise.all([
           callRoute(notificationAdminInboxList, {
@@ -112,21 +140,27 @@ export function useNotificationStream(
           callRoute(notificationAdminUnreadCount),
         ]);
         if (disposed) return;
+        if (seedId !== request) return;
+        if (revision.current !== started) {
+          // A push or mark-read occurred while this page was in flight.
+          // Never overwrite newer state with a stale count.
+          if (writes.current) needsSync.current = true;
+          else if (!disposed) void seed();
+          return;
+        }
         const seeded = page.items.map(fromInbox);
-        setNotifications((current) => {
-          const known = new Set(seeded.map((item) => item.id));
-          const merged = [...current.filter((item) => !known.has(item.id)), ...seeded];
-          merged.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-          return merged.slice(0, limit);
+        const known = new Set(seeded.map((item) => item.id));
+        const retained = latest.current.notifications.filter((item) => !known.has(item.id));
+        const notifications = [...seeded, ...retained]
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .slice(0, limit);
+        replace({
+          notifications,
+          unreadCount: count.unread,
+          readIds: new Set(
+            notifications.filter((item) => !known.has(item.id)).map((item) => item.id),
+          ),
         });
-        // Anything seeded is unread on the server right now.
-        setReadIds((current) => {
-          if (!seeded.some((item) => current.has(item.id))) return current;
-          const next = new Set(current);
-          for (const item of seeded) next.delete(item.id);
-          return next;
-        });
-        setUnlisted(Math.max(0, count.unread - seeded.length));
       } catch {
         // The bell is a convenience: a failed read leaves whatever it shows,
         // and the next reconnect tries again. A 401 is handled by `callRoute`.
@@ -150,11 +184,18 @@ export function useNotificationStream(
       };
 
       source.addEventListener('notification', (event: MessageEvent<string>) => {
+        if (disposed || source !== sourceRef.current) return;
         const parsed = parseEvent(event.data);
-        if (!parsed) return;
-        setNotifications((prev) => {
-          if (prev.some((item) => item.id === parsed.id)) return prev;
-          return [parsed, ...prev].slice(0, limit);
+        const current = latest.current;
+        if (!parsed || current.notifications.some((item) => item.id === parsed.id)) return;
+        revision.current += 1;
+        const notifications = [parsed, ...current.notifications].slice(0, limit);
+        replace({
+          notifications,
+          unreadCount: current.unreadCount + 1,
+          readIds: new Set(
+            notifications.filter((item) => current.readIds.has(item.id)).map((item) => item.id),
+          ),
         });
       });
 
@@ -178,47 +219,78 @@ export function useNotificationStream(
       };
     };
 
+    refresh.current = seed;
     void seed();
     connect();
 
     return () => {
       disposed = true;
+      refresh.current = null;
       clearTimer();
       sourceRef.current?.close();
       sourceRef.current = null;
     };
-  }, [url, enabled, limit, baseDelay, maxDelay, coldFailureLimit, syncInbox, generation]);
+  }, [url, enabled, limit, baseDelay, maxDelay, coldFailureLimit, syncInbox, generation, replace]);
 
-  const markRead = useCallback(
-    (id: string) => {
-      setReadIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
-      if (syncInbox) {
-        callRoute(notificationAdminMarkRead, { params: { id }, body: {} }).catch(() => undefined);
-      }
+  const mark = useCallback(
+    (id?: string) => {
+      const current = latest.current;
+      if (
+        id !== undefined &&
+        (current.readIds.has(id) || !current.notifications.some((item) => item.id === id))
+      )
+        return;
+      const all = id === undefined;
+      if (all) readAllEpoch.current += 1;
+      const epoch = readAllEpoch.current;
+      revision.current += 1;
+      replace({
+        notifications: current.notifications,
+        unreadCount: all ? 0 : Math.max(0, current.unreadCount - 1),
+        readIds: all
+          ? new Set(current.notifications.map((item) => item.id))
+          : new Set(current.readIds).add(id),
+      });
+      if (!syncInbox) return;
+      writes.current += 1;
+      const mutation = all
+        ? callRoute(notificationAdminMarkAllRead, { body: {} })
+        : callRoute(notificationAdminMarkRead, { params: { id }, body: {} });
+      void mutation
+        .then(({ marked }) => {
+          if (marked === 0) needsSync.current = true;
+        })
+        .catch(() => {
+          // Roll back even if the correcting read cannot reach the server.
+          // A later mark-all supersedes this optimistic single-row change.
+          if (epoch === readAllEpoch.current) {
+            const now = latest.current;
+            const ids = new Set(now.readIds);
+            if (all) {
+              for (const item of current.notifications)
+                if (!current.readIds.has(item.id)) ids.delete(item.id);
+            } else ids.delete(id);
+            replace({
+              ...now,
+              readIds: ids,
+              unreadCount: now.unreadCount + (all ? current.unreadCount : 1),
+            });
+          }
+          needsSync.current = true;
+        })
+        .finally(() => {
+          writes.current -= 1;
+          if (writes.current === 0 && needsSync.current) void refresh.current?.();
+        });
     },
-    [syncInbox],
+    [replace, syncInbox],
   );
-
-  const markAllRead = useCallback(() => {
-    setNotifications((current) => {
-      setReadIds(new Set(current.map((item) => item.id)));
-      return current;
-    });
-    setUnlisted(0);
-    if (syncInbox) {
-      callRoute(notificationAdminMarkAllRead, { body: {} }).catch(() => undefined);
-    }
-  }, [syncInbox]);
+  const markRead = useCallback((id: string) => mark(id), [mark]);
+  const markAllRead = useCallback(() => mark(), [mark]);
 
   const reconnect = useCallback(() => setGeneration((n) => n + 1), []);
 
-  const unreadCount = useMemo(
-    () =>
-      unlisted +
-      notifications.reduce((count, item) => (readIds.has(item.id) ? count : count + 1), 0),
-    [notifications, readIds, unlisted],
-  );
-
+  const { notifications, unreadCount } = inbox;
   return { notifications, unreadCount, status, markRead, markAllRead, reconnect };
 }
 

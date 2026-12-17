@@ -783,6 +783,19 @@ describe('PAY-014 — money for an attempt that was already closed', () => {
     expect(exceptions).toHaveLength(1);
     expect(exceptions[0]!.reason).toBe('unmatched_payment');
     expect(await effectRows('payment.exception.refund')).toHaveLength(1);
+    const cashier = () => service.paymentStatus(racer(started.userId), started.outTradeNo);
+    expect(await cashier()).toMatchObject({
+      status: 'closed',
+      paid: false,
+      exceptionRefund: 'pending',
+    });
+    gateway.behaviour.refundStatus = 'SUCCESS';
+    await service.refundException(racer(), exceptions[0]!.id);
+    expect(await cashier()).toMatchObject({
+      status: 'closed',
+      paid: false,
+      exceptionRefund: 'refunded',
+    });
   });
 });
 

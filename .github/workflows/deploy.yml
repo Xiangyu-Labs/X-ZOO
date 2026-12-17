@@ -7,8 +7,8 @@ name: Deploy to production
 # Every passing push run of the merge gate asks once. Approving one ships the
 # newest master commit whose push run passed, not necessarily the one that
 # asked, so merges can pile up and go out together: ignore the older requests,
-# approve the newest. A request that finds that commit already running ends
-# without touching the host. One run at a time; a newer request replaces one
+# approve the newest. A request that finds that commit already running still
+# checks it read-only. One run at a time; a newer request replaces one
 # still waiting to start.
 #
 # `workflow_dispatch` ("Run workflow") asks for the same approval and ships
@@ -112,8 +112,16 @@ jobs:
             printf -- '- running before: `%s`\n' "${running:-unknown}"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$sha" = "$running" ]; then
-            echo "$sha is already running; nothing to ship." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "$sha is already running; repeating readiness and public checks." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Run the orchestration and probes that passed with these images,
+      # not the scripts at a newer, potentially untested master tip.
+      - name: Check out the selected release
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.pick.outputs.sha }}
+          fetch-depth: 0
 
       - name: Ship
         if: steps.pick.outputs.sha != steps.pick.outputs.running
@@ -123,6 +131,14 @@ jobs:
           SHIP_DIR: ${{ vars.SHIP_DIR }}
           SHA: ${{ steps.pick.outputs.sha }}
         run: deploy/ship.sh "$SHA"
+
+      - name: Verify already-running release before mini upload
+        if: steps.pick.outputs.sha == steps.pick.outputs.running
+        env:
+          SHIP_HOST: shop
+          SHIP_DIR: ${{ vars.SHIP_DIR }}
+          SHA: ${{ steps.pick.outputs.sha }}
+        run: deploy/ship.sh verify "$SHA"
 
       # Exit 1, 3, 5 or 6 leave something for a person: show how the host ended.
       - name: Host status after a failed release

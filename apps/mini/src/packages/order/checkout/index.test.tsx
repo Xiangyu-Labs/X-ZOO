@@ -4,6 +4,7 @@ import { useAppConfigStore } from '@/app-config';
 import { useCheckoutDraft, type CheckoutDraft } from '@/features/checkout/draft';
 import { setSubscribeTemplates } from '@/platform';
 import { startSession, useSession } from '@/session/session';
+import { profileFixture } from '@/test/account-fixture';
 import { appConfigFixture } from '@/test/app-config-fixture';
 import {
   applicableFixture,
@@ -13,7 +14,7 @@ import {
 } from '@/test/checkout-fixture';
 import { handBackNewAddress } from '@/packages/account/shared/address';
 import { addressFixture, cityTreeFixture } from '@/test/address-fixture';
-import { serveApi, type FakeReply } from '@/test/fake-api';
+import { holdRequests, serveApi, type FakeReply } from '@/test/fake-api';
 import { renderPage } from '@/test/render';
 import { routeQueryKey } from '@shop/api-client/react';
 import { taroFake } from '@/test/taro-fake/taro';
@@ -142,6 +143,86 @@ describe('确认订单', () => {
     expect(seen.filter((r) => r.key === 'POST /api/v1/orders')).toHaveLength(1);
   });
 
+  it('keeps the same form and submit key when a silent renewal replays a create', async () => {
+    taroFake.storage.set('shop.session.user', '7');
+    let attempts = 0;
+    const seen = serve({
+      'POST /api/v1/orders': () => {
+        attempts += 1;
+        if (attempts === 1)
+          return { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } };
+        if (attempts === 2) return { status: 503, body: 'temporarily unavailable' };
+        return { status: 201, body: orderFixture() };
+      },
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({
+        status: 201,
+        body: {
+          status: 'signed-in',
+          registered: false,
+          bindToken: null,
+          bindTokenExpiresInSec: null,
+          session: {
+            token: 'renew-checkout',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            user: profileFixture,
+          },
+        },
+      }),
+    });
+    const held = holdRequests('/auth/sessions/wechat-mini');
+    await open();
+    await ready();
+    fireEvent.change(screen.getByLabelText('订单备注'), { target: { value: '请周四送达' } });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(useSession.getState().session.status).toBe('signing-in'));
+    expect(screen.queryByLabelText('订单备注')).toBeNull();
+    act(() => held.release());
+    await waitFor(() => expect(attempts).toBe(2));
+    await ready();
+    expect((screen.getByLabelText('订单备注') as HTMLTextAreaElement).value).toBe('请周四送达');
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(attempts).toBe(3));
+    const bodies = seen
+      .filter((call) => call.key === 'POST /api/v1/orders')
+      .map((call) => call.body);
+    expect(bodies[0]).toMatchObject({ buyerRemark: '请周四送达', userCouponId: '901' });
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[2]).toEqual(bodies[0]);
+  });
+
+  it.each([true, false])(
+    'blocks an unpriced coupon until retry or explicit removal (retry=%s)',
+    async (retry) => {
+      let fail = true;
+      const seen = serve({
+        'POST /api/v1/checkout/preview': (body) => {
+          if (!(body as { userCouponId?: string }).userCouponId) return { body: previewFixture() };
+          return fail
+            ? { status: 503, body: 'temporarily unavailable' }
+            : { body: previewWithCoupon() };
+        },
+      });
+      await open();
+      await screen.findByText('优惠券试算失败，请重试或确认不使用优惠券');
+      fireEvent.click(screen.getByRole('link', { name: '优惠券，试算失败' }));
+      const picked = screen.getByRole('radio', { name: /满100减10/ });
+      expect(picked.getAttribute('aria-checked')).toBe('true');
+      fireEvent.click(picked);
+      fireEvent.click(submitButton());
+      expect(seen.some((call) => call.key === 'POST /api/v1/orders')).toBe(false);
+      fail = false;
+      fireEvent.click(screen.getByRole('button', { name: retry ? '重新试算' : '不使用优惠券' }));
+      await ready();
+      fireEvent.click(submitButton());
+      await waitFor(() =>
+        expect(seen.find((call) => call.key === 'POST /api/v1/orders')?.body).toMatchObject({
+          userCouponId: retry ? '901' : null,
+          expectedPayableAmount: retry ? '116.00' : '126.00',
+        }),
+      );
+    },
+  );
+
   it('lets the shopper drop the coupon', async () => {
     const seen = serve();
     await open();
@@ -177,6 +258,7 @@ describe('确认订单', () => {
       'POST /api/v1/checkout/preview': (body) => ({
         // No address until the imported one (302) is chosen; then the preview is to it.
         body: previewFixture({
+          ...((body as { userCouponId?: string }).userCouponId ? previewWithCoupon() : {}),
           receiver:
             (body as { addressId?: string }).addressId === '302'
               ? {
@@ -264,8 +346,13 @@ describe('确认订单', () => {
       postalCode: '',
     };
     const seen = serve({
-      'POST /api/v1/checkout/preview': () => ({
-        body: previewFixture({ receiver: null } as never),
+      'POST /api/v1/checkout/preview': (body) => ({
+        body: {
+          ...((body as { userCouponId?: string }).userCouponId
+            ? previewWithCoupon()
+            : previewFixture()),
+          receiver: null,
+        },
       }),
       'GET /api/v1/cities': () => ({ body: cityTreeFixture }),
       'GET /api/v1/addresses': () => ({ body: { items: [], total: 0, page: 1, pageSize: 50 } }),

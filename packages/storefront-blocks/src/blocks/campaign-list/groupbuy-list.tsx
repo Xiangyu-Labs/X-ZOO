@@ -6,6 +6,7 @@ import { BlockFrame } from '../shared/frame';
 import { ListHead, routeLink } from '../shared/list-head';
 import type { BlockProps } from '../shared/types';
 import { CampaignCards } from './campaign-cards';
+import { campaignAction, useTicking } from './presale-list';
 import styles from './campaign-list.module.scss';
 
 export interface CampaignListData<T> {
@@ -26,6 +27,7 @@ export function GroupbuyList({
   host,
 }: BlockProps<GroupbuyListProps, CampaignListData<GroupbuySummary>>) {
   const campaigns = data?.campaigns ?? [];
+  const now = useTicking(host?.serverNow, campaigns.length > 0 && host?.hidden !== true);
   if (campaigns.length === 0 && !host?.canvas) return null;
   return (
     <BlockFrame type="groupbuyList" frame={props.style}>
@@ -49,7 +51,7 @@ export function GroupbuyList({
             badge: `${campaign.seatsRequired}人团`,
             priceLabel: '拼团价',
             note: campaign.sales > 0 ? `已拼 ${campaign.sales} 件` : '',
-            action: '去拼团',
+            ...campaignAction(campaign, now, '去拼团'),
             onTap:
               onLink &&
               (() =>

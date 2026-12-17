@@ -16,7 +16,10 @@ export interface LineState {
   orderItemId: number;
   quantity: number;
   shippedQuantity: number;
+  /** Dispatch bound, including approved holds. */
   refundedQuantity: number;
+  /** The subset which cannot be withdrawn. A pure plan may have no holds. */
+  settledRefundQuantity?: number;
   productKind: string;
 }
 
@@ -111,7 +114,10 @@ export type FulfillmentStatus = 'unfulfilled' | 'partially_fulfilled' | 'fulfill
 export function rollUpFulfillment(lines: readonly LineState[]): FulfillmentStatus {
   if (lines.length === 0) return 'unfulfilled';
   const anyShipped = lines.some((line) => line.shippedQuantity > 0);
-  const allSettled = lines.every((line) => outstandingOf(line) === 0);
+  const allSettled = lines.every(
+    (line) =>
+      line.shippedQuantity + (line.settledRefundQuantity ?? line.refundedQuantity) >= line.quantity,
+  );
   if (allSettled) return 'fulfilled';
   return anyShipped ? 'partially_fulfilled' : 'unfulfilled';
 }

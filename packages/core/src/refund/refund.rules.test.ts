@@ -40,6 +40,21 @@ const line = (over: Partial<RefundableLineInput> = {}): RefundableLineInput => (
 });
 
 describe('lineRefundAmount — the awkward split', () => {
+  it.each([
+    ['10.00', '3.34', '3.33', '3.33'],
+    ['0.04', '0.02', '0.01', '0.01'],
+  ])('allocates %s once across three separate claims', (totalAmount, first, second, third) => {
+    let refunded = Money.ZERO;
+    for (const [refundedQuantity, expected] of [first, second, third].entries()) {
+      const share = lineRefundAmount(
+        line({ quantity: 3, totalAmount, refundedQuantity, refundedAmount: refunded.toString() }),
+        1,
+      );
+      expect(share.toString()).toBe(expected);
+      refunded = refunded.add(share);
+    }
+    expect(refunded.toString()).toBe(totalAmount);
+  });
   /**
    * 29.99 over three units is 9.996667 each. Rounding gives 10.00 three times,
    * which is one fen more than the shop was ever paid; truncating gives 9.99

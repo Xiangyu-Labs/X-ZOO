@@ -1,6 +1,17 @@
 @use '../../../ui/tokens' as *;
 
 .checkout {
+  &__coupon-failure {
+    display: flex;
+    flex-wrap: wrap;
+    gap: $space-3;
+    align-items: center;
+    padding: $space-4;
+    color: var(--color-text);
+
+    @include text($font-caption);
+  }
+
   padding-bottom: $space-5;
 
   &__address {

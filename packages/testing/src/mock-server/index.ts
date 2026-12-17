@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import type { z } from 'zod';
 import type { AnyRouteDef, RouteExample } from '@shop/contracts/conventions';
+import { searchParamsToObject } from '@shop/contracts/conventions';
 import { allRoutes } from '@shop/contracts/routes';
 // The mock must produce the same 422 bodies the real handler does.
 import '@shop/contracts/locale';
@@ -243,7 +244,7 @@ async function handleRequest(
     if (!parsed.success) problems.push(...fieldErrors(parsed.error));
   }
   if (route.query) {
-    const query = Object.fromEntries(url.searchParams.entries());
+    const query = searchParamsToObject(url.searchParams);
     const parsed = route.query.safeParse(query);
     if (!parsed.success) problems.push(...fieldErrors(parsed.error));
   }

@@ -111,6 +111,7 @@ export {
   checkPurchaseAllowance,
   getSkuForSale,
   productCardsFor,
+  productCardPrices,
   recordCartAdd,
   // shared mappers, for the other catalog service files and the tests
   toProductCard,

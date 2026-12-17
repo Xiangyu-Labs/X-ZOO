@@ -942,6 +942,63 @@ async function failedRefund(order: PaidOrder, quantity = 1): Promise<number> {
 }
 
 describe('REFUND-015 — the units a request holds follow its status', () => {
+  function shipOne(order: PaidOrder) {
+    return orderQuery.shipOrder(racer(adminActor(order.adminId)), {
+      orderId: order.orderId,
+      operatorAdminId: order.adminId,
+      body: {
+        deliveryMode: 'merchant_delivery',
+        courierName: '王五',
+        courierPhone: '13900000000',
+        lines: [{ orderItemId: String(order.itemIds[0]), quantity: 1 }],
+      },
+    });
+  }
+  it.each([true, false])(
+    'finishes only on settlement (dispatch first: %s)',
+    async (dispatchFirst) => {
+      const order = await paidOrder();
+      if (dispatchFirst) await shipOne(order);
+      const id = await approvedRefund(order, 1);
+      if (!dispatchFirst) await shipOne(order);
+      expect(await orderRow(order.orderId)).toMatchObject({
+        status: 'paid',
+        fulfillmentStatus: 'partially_fulfilled',
+        autoReceiveAt: null,
+      });
+      gateway.behaviour.refundStatus = 'SUCCESS';
+      expect((await service.executeRefund(racer(), id)).status).toBe('succeeded');
+      expect(await orderRow(order.orderId)).toMatchObject({
+        status: 'shipped',
+        fulfillmentStatus: 'fulfilled',
+        autoReceiveAt: expect.any(Date),
+      });
+      await harness.ctx.withTx((tx) =>
+        service.settleRefundSucceeded(tx, racer(), id, { source: 'replay', gatewayRefundId: null }),
+      );
+      const scheduled = await harness.ctx.db
+        .select()
+        .from(effectsTable)
+        .where(eq(effectsTable.eventType, 'order.schedule-receipt'));
+      expect(scheduled).toHaveLength(1);
+    },
+  );
+  it('keeps the remaining unit shippable when the buyer withdraws after a split dispatch', async () => {
+    const order = await paidOrder();
+    const id = await approvedRefund(order, 1);
+    await shipOne(order);
+    await service.cancel(racer(userActor(order.userId)), { id: String(id) });
+    expect(await orderRow(order.orderId)).toMatchObject({
+      status: 'paid',
+      fulfillmentStatus: 'partially_fulfilled',
+      autoReceiveAt: null,
+    });
+    await shipOne(order);
+    expect(await orderRow(order.orderId)).toMatchObject({
+      status: 'shipped',
+      fulfillmentStatus: 'fulfilled',
+    });
+  });
   it('REFUND-015 — a shopper withdrawing an approved 仅退款 hands its units back to the warehouse', async () => {
     const order = await paidOrder();
     const id = await approvedRefund(order, 2);

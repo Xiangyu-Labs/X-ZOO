@@ -63,12 +63,27 @@ export async function insertIgnore(
  */
 export async function claimDue(
   tx: Tx,
-  options: { limit: number; now: Date; leaseMs: number },
+  options: {
+    limit: number;
+    now: Date;
+    leaseMs: number;
+    skip?: number[];
+    only?: { scope: string; scopeId: string; eventType: string } | undefined;
+  },
 ): Promise<EffectRow[]> {
   const claimed = await tx
     .select()
     .from(effects)
-    .where(and(eq(effects.status, 'pending'), lte(effects.nextRunAt, options.now)))
+    .where(
+      and(
+        eq(effects.status, 'pending'),
+        lte(effects.nextRunAt, options.now),
+        options.skip?.length ? notInArray(effects.id, options.skip) : undefined,
+        options.only && eq(effects.scope, options.only.scope),
+        options.only && eq(effects.scopeId, options.only.scopeId),
+        options.only && eq(effects.eventType, options.only.eventType),
+      ),
+    )
     .orderBy(asc(effects.nextRunAt), asc(effects.id))
     .limit(options.limit)
     .for('update', { skipLocked: true });
@@ -94,7 +109,7 @@ export async function claimDue(
     status: row.status,
     // The caller sees the attempt number it is about to make.
     attempts: row.attempts + 1,
-    nextRunAt: row.nextRunAt,
+    nextRunAt: new Date(options.now.getTime() + options.leaseMs),
     lastError: row.lastError,
     lastErrorSummary: row.lastErrorSummary,
   }));
@@ -115,57 +130,77 @@ export async function oldestDue(db: DbOrTx, now: Date): Promise<Date | null> {
   return at === null ? null : new Date(at);
 }
 
-export async function markDone(tx: DbOrTx, id: number, now: Date): Promise<void> {
-  await tx
-    .update(effects)
-    .set({
+// Attempts alone are not a token: a manual retry resets them. Include the
+// exact claimed deadline so a timed-out worker cannot finish a newer lease.
+export interface Lease {
+  id: number;
+  attempts: number;
+  leaseUntil: Date;
+}
+
+function owned(lease: Lease) {
+  return and(
+    eq(effects.id, lease.id),
+    eq(effects.status, 'pending'),
+    eq(effects.attempts, lease.attempts),
+    eq(effects.nextRunAt, lease.leaseUntil),
+  )!;
+}
+
+export async function markDone(tx: DbOrTx, lease: Lease, now: Date): Promise<boolean> {
+  const result = await conditionalUpdate(tx, effects, {
+    where: owned(lease),
+    set: {
       status: 'done' satisfies EffectStatus,
       lastError: null,
       lastErrorSummary: null,
       updatedAt: now,
-    })
-    .where(eq(effects.id, id));
+    },
+  });
+  return result.won;
 }
 
-/** Writes the handler's report on its row. Touches nothing the dispatcher owns. */
-export async function setOutcome(tx: DbOrTx, id: number, outcome: unknown): Promise<void> {
+/** The handler may report its outcome only for its own lease. */
+export async function setOutcome(tx: DbOrTx, lease: Lease, outcome: unknown): Promise<void> {
   await tx
     .update(effects)
     .set({ outcome: (outcome ?? null) as never })
-    .where(eq(effects.id, id));
+    .where(owned(lease));
 }
 
 export async function scheduleRetry(
   tx: DbOrTx,
-  id: number,
+  lease: Lease,
   input: EffectFailure & { runAt: Date; now: Date },
-): Promise<void> {
-  await tx
-    .update(effects)
-    .set({
+): Promise<boolean> {
+  const result = await conditionalUpdate(tx, effects, {
+    where: owned(lease),
+    set: {
       status: 'pending' satisfies EffectStatus,
       nextRunAt: input.runAt,
       lastError: input.error,
       lastErrorSummary: input.summary,
       updatedAt: input.now,
-    })
-    .where(eq(effects.id, id));
+    },
+  });
+  return result.won;
 }
 
 export async function markUnknown(
   tx: DbOrTx,
-  id: number,
+  lease: Lease,
   input: EffectFailure & { now: Date },
-): Promise<void> {
-  await tx
-    .update(effects)
-    .set({
+): Promise<boolean> {
+  const result = await conditionalUpdate(tx, effects, {
+    where: owned(lease),
+    set: {
       status: 'unknown' satisfies EffectStatus,
       lastError: input.error,
       lastErrorSummary: input.summary,
       updatedAt: input.now,
-    })
-    .where(eq(effects.id, id));
+    },
+  });
+  return result.won;
 }
 
 export async function findOne(

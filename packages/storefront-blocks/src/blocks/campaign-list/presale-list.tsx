@@ -28,6 +28,21 @@ export function useTicking(serverNow: (() => number) | undefined, active: boolea
   return serverNow ? now : null;
 }
 
+/** Purchase wording follows the same server clock as the countdown, even if it is hidden. */
+export function campaignAction(
+  campaign: Pick<PresaleSummary, 'startAt' | 'endAt' | 'stock' | 'canBuy'>,
+  now: number | null,
+  live: string,
+  empty = '已售罄',
+) {
+  const phase = now === null ? null : campaignPhase(campaign.startAt, campaign.endAt, now).phase;
+  if (phase === 'ended') return { action: '已结束', actionMuted: true };
+  if (phase === 'upcoming') return { action: '即将开始', actionMuted: true };
+  if (campaign.stock <= 0 || !campaign.canBuy) return { action: empty, actionMuted: true };
+  if (phase === null) return { action: '查看详情', actionMuted: true };
+  return { action: live, actionMuted: false };
+}
+
 /**
  * 距结束 2天 03:04:05 · 距开始 … · 已结束; or, without a clock, 05月31日 20:00 结束.
  * The 限时秒杀 block counts down the same way.
@@ -57,10 +72,7 @@ export function PresaleList({
   host,
 }: BlockProps<PresaleListProps, CampaignListData<PresaleSummary>>) {
   const campaigns = data?.campaigns ?? [];
-  const now = useTicking(
-    host?.serverNow,
-    props.showCountdown && campaigns.length > 0 && host?.hidden !== true,
-  );
+  const now = useTicking(host?.serverNow, campaigns.length > 0 && host?.hidden !== true);
   if (campaigns.length === 0 && !host?.canvas) return null;
   return (
     <BlockFrame type="presaleList" frame={props.style}>
@@ -92,7 +104,7 @@ export function PresaleList({
                 {presaleCountdown(campaign, now)}
               </Text>
             ) : undefined,
-            action: '去预订',
+            ...campaignAction(campaign, now, '去预订'),
             onTap:
               onLink &&
               (() =>

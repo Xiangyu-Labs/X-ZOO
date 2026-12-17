@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LinkTarget } from '@shop/contracts/decor/link';
 import type {
   AppAppearance,
@@ -13,6 +14,7 @@ import {
 } from '@shop/contracts/system/app.schemas';
 import { deriveTheme } from '@shop/contracts/system/theme';
 
+import { isConfigFill, redisConfigCache, reserveConfigFill } from '../kernel/config-registry';
 import type { Ctx } from '../kernel/context';
 import { storageConfig, uploadsCdnOriginOf } from '../storage/index';
 import {
@@ -53,8 +55,8 @@ import { wechatMiniConfig, webviewDomainsOf } from './wechat-mini.config';
  * installed the owner still answers something true of a fresh install.
  *
  * Cached 60 s in Redis under its own key and dropped from `configSave` when a
- * source group is saved (`invalidateAppConfigCache`); `version` is the newest
- * save across those groups and doubles as the weak `ETag`.
+ * source group is saved (`invalidateAppConfigCache`); the weak `ETag` covers both
+ * the latest source save and the effective public payload, even on recovery.
  *
  * `serverTime` is the one per-request value: it is stamped after the cache
  * (`tagged`), never stored in it, never part of `version`, and also sent as
@@ -65,8 +67,9 @@ import { wechatMiniConfig, webviewDomainsOf } from './wechat-mini.config';
  * v2: the payload grew `subscribeScenes`, `webviewDomains`, `accentColor`, a typed splash link.
  * v3: `subscribeTemplates.orderUnpaid`.
  * v4: `assetOrigin`.
+ * v5: payload-aware weak tag, fenced cache writes.
  */
-const CACHE_KEY = 'app:config:v4';
+const CACHE_KEY = 'app:config:v5';
 const CACHE_SECONDS = 60;
 
 type SubscribeTemplatesByScene = AppPublicConfig['subscribeTemplates'];
@@ -115,9 +118,21 @@ export async function appConfigGet(ctx: SiteReadCtx): Promise<AppPublicConfig> {
   const hit = await readCache(ctx);
   if (hit !== null) return tagged(ctx, hit);
 
-  const payload = await buildAppConfig(ctx);
+  const finish = await reserveConfigFill(
+    redisConfigCache(ctx.redis),
+    CACHE_KEY,
+    CACHE_SECONDS * 1000,
+  ).catch((error: unknown) => {
+    ctx.logger.warn({ err: error, key: CACHE_KEY }, 'app: config cache reservation failed');
+    return null;
+  });
+  let degraded = false;
+  const payload = await buildAppConfig(ctx, () => {
+    degraded = true;
+  });
   try {
-    await ctx.redis.set(CACHE_KEY, JSON.stringify(payload), 'EX', CACHE_SECONDS);
+    // A temporary failed reader must be retried on the very next launch.
+    await finish?.(degraded ? null : JSON.stringify(payload));
   } catch (error) {
     ctx.logger.warn({ err: error, key: CACHE_KEY }, 'app: config cache write failed');
   }
@@ -145,14 +160,29 @@ function tagged(ctx: SiteReadCtx, payload: CachedAppConfig): AppPublicConfig {
 async function readCache(ctx: Ctx): Promise<CachedAppConfig | null> {
   try {
     const raw = await ctx.redis.get(CACHE_KEY);
-    return raw === null ? null : (JSON.parse(raw) as CachedAppConfig);
+    return raw === null || isConfigFill(raw) ? null : (JSON.parse(raw) as CachedAppConfig);
   } catch (error) {
     ctx.logger.warn({ err: error, key: CACHE_KEY }, 'app: config cache read failed');
     return null;
   }
 }
 
-async function buildAppConfig(ctx: Ctx): Promise<CachedAppConfig> {
+// Sort object keys, not arrays: scene priority and navigation order matter.
+// Hash only the public response. Neither secrets nor serverTime enter the tag.
+function payloadTag(payload: Omit<CachedAppConfig, 'version'>): string {
+  const canonical = JSON.stringify(payload, (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+    const fields = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(fields)
+        .sort()
+        .map((key) => [key, fields[key]]),
+    );
+  });
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 24);
+}
+
+async function buildAppConfig(ctx: Ctx, degrade: () => void): Promise<CachedAppConfig> {
   const [
     site,
     mini,
@@ -170,12 +200,12 @@ async function buildAppConfig(ctx: Ctx): Promise<CachedAppConfig> {
     ctx.config.get(storageConfig),
     paymentsOf(ctx),
     authOf(ctx),
-    subscribeTemplatesOf(ctx),
-    wechatRequiresPhoneOf(ctx),
+    subscribeTemplatesOf(ctx, degrade),
+    wechatRequiresPhoneOf(ctx, degrade),
     versionOf(ctx),
   ]);
 
-  return {
+  const payload = {
     name: site.siteName,
     logo: {
       main: orNull(site.logo),
@@ -211,8 +241,8 @@ async function buildAppConfig(ctx: Ctx): Promise<CachedAppConfig> {
       productServiceTags: appearance.showProductServiceTags,
       productPoster: appearance.showProductPoster,
     },
-    version,
-  };
+  } satisfies Omit<CachedAppConfig, 'version'>;
+  return { ...payload, version: `${version}.${payloadTag(payload)}` };
 }
 
 /**
@@ -220,7 +250,10 @@ async function buildAppConfig(ctx: Ctx): Promise<CachedAppConfig> {
  * same discipline as the payment and sign-in probes: this is the first request
  * the app makes, and a broken template setting must not keep the shop dark.
  */
-async function subscribeTemplatesOf(ctx: Ctx): Promise<SubscribeTemplatesByScene> {
+async function subscribeTemplatesOf(
+  ctx: Ctx,
+  degrade: () => void,
+): Promise<SubscribeTemplatesByScene> {
   const none: SubscribeTemplatesByScene = {
     orderCreate: [],
     orderPay: [],
@@ -233,18 +266,20 @@ async function subscribeTemplatesOf(ctx: Ctx): Promise<SubscribeTemplatesByScene
   try {
     return await source.read(ctx);
   } catch (error) {
+    degrade();
     ctx.logger.warn({ err: error }, 'app: subscribe template reader failed');
     return none;
   }
 }
 
 /** Doubt resolves to `true`, the setting's own default: telling the shopper a phone is needed is the honest miss. */
-async function wechatRequiresPhoneOf(ctx: Ctx): Promise<boolean> {
+async function wechatRequiresPhoneOf(ctx: Ctx, degrade: () => void): Promise<boolean> {
   const source = sources.wechatRequiresPhone;
   if (!source) return true;
   try {
     return await source.read(ctx);
   } catch (error) {
+    degrade();
     ctx.logger.warn({ err: error }, 'app: phone-requirement reader failed');
     return true;
   }

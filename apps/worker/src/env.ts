@@ -11,11 +11,11 @@ export const envSchema = z.object({
   LOG_LEVEL: z.string().default('info'),
   LOG_PRETTY: z.stringbool().default(false),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
-  /** Default per-job concurrency when a job does not set its own. */
+  /** Process-wide cap. Per-job concurrency can only tighten it. */
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
   /** How often the liveness key is refreshed, and its TTL multiplier. */
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).default(15_000),
-  /** Seconds a shutdown waits for in-flight jobs before giving up. */
+  /** Milliseconds for the whole shutdown, including heartbeat and connection cleanup. */
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(25_000),
 });
 

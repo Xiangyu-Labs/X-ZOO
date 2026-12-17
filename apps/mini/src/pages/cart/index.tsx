@@ -11,6 +11,7 @@ import {
 import { useTabPage } from '@/app-shell/tab-page';
 import { CartRow } from '@/features/cart/cart-row';
 import {
+  CHECKOUT_LIMIT,
   couponHint,
   couponLines,
   selectionOf,
@@ -41,6 +42,9 @@ import { ProductCard } from '@/ui/product-card';
 import { ProductCardSkeleton } from '@/ui/skeleton';
 import './index.scss';
 import { errorMessage } from '@/lib/error-message';
+
+const FAVORITE_BATCH = 50;
+const REMOVAL_BATCH = 200;
 
 const HOME = { route: 'home', params: {} } as const;
 const HERE = { route: 'cart', params: {} } as const;
@@ -177,11 +181,26 @@ export default function Cart() {
       toast.text('请选择要结算的商品');
       return;
     }
+    if (selection.ids.length > CHECKOUT_LIMIT) {
+      toast.text(`每次最多结算 ${CHECKOUT_LIMIT} 项商品，请分批结算`);
+      return;
+    }
     const chosen = new Set(selection.ids);
     const names: Record<string, string> = {};
     for (const item of cart.items) if (chosen.has(item.id)) names[item.skuId] = item.productName;
     setDraft({ source: 'cart', cartItemIds: selection.ids, kind: 'normal', names });
     return navigate({ route: 'checkout', params: {} });
+  };
+
+  const removeRows = async (ids: string[]) => {
+    let removed = 0;
+    for (let start = 0; start < ids.length; start += REMOVAL_BATCH) {
+      const result = await remove.mutateAsync({
+        body: { itemIds: ids.slice(start, start + REMOVAL_BATCH), unavailableOnly: false },
+      });
+      removed += result.removed;
+    }
+    return removed;
   };
 
   const removeSelected = async () => {
@@ -195,10 +214,13 @@ export default function Cart() {
       danger: true,
     });
     if (!ok) return;
-    await remove.mutateAsync({ body: { itemIds: selection.ids, unavailableOnly: false } }).then(
-      () => toast.success('已删除'),
-      (error: unknown) => toast.text(errorMessage(error)),
-    );
+    try {
+      const removed = await removeRows(selection.ids);
+      if (removed === selection.ids.length) toast.success('已删除');
+      else toast.text(`已删除 ${removed} 项，请核对购物车`);
+    } catch (error) {
+      toast.text(errorMessage(error));
+    }
   };
 
   const moveToFavorites = async () => {
@@ -206,14 +228,25 @@ export default function Cart() {
       toast.text('请选择要移入收藏的商品');
       return;
     }
-    const ids = selection.ids;
-    const productIds = [
-      ...new Set(cart.items.filter((item) => ids.includes(item.id)).map((i) => i.productId)),
-    ].slice(0, 50);
+    const selected = new Set(selection.ids);
+    const rows = cart.items.filter((item) => selected.has(item.id));
+    const productIds = [...new Set(rows.map((item) => item.productId))];
+    const confirmed = new Set<string>();
     try {
-      await favorite.mutateAsync({ body: { productIds } });
-      await remove.mutateAsync({ body: { itemIds: ids, unavailableOnly: false } });
-      toast.success('已移入收藏');
+      // Wait for all batches before removing anything. A network failure is
+      // safe to retry: already-favourited products also come back true.
+      for (let start = 0; start < productIds.length; start += FAVORITE_BATCH) {
+        const batch = productIds.slice(start, start + FAVORITE_BATCH);
+        const result = await favorite.mutateAsync({ body: { productIds: batch } });
+        for (const item of result.items) {
+          if (item.favorited && batch.includes(item.productId)) confirmed.add(item.productId);
+        }
+      }
+      const ids = rows.filter((item) => confirmed.has(item.productId)).map((item) => item.id);
+      const removed = await removeRows(ids);
+      if (removed === rows.length) toast.success('已移入收藏');
+      else if (removed !== ids.length) toast.text('购物车已变化，请核对收藏和购物车');
+      else toast.text(`${rows.length - ids.length} 项未能收藏，已保留在购物车`);
     } catch (error) {
       toast.text(errorMessage(error));
     }
@@ -361,6 +394,7 @@ export default function Cart() {
                 size="md"
                 variant="outline"
                 loading={favorite.isPending}
+                disabled={remove.isPending}
                 onClick={() => moveToFavorites()}
               >
                 移入收藏
@@ -369,6 +403,7 @@ export default function Cart() {
                 size="md"
                 variant="danger"
                 loading={remove.isPending}
+                disabled={favorite.isPending}
                 onClick={() => removeSelected()}
               >
                 删除

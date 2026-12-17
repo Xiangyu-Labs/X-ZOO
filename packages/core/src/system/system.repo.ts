@@ -1,3 +1,4 @@
+import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import {
   adminApiTokens,
@@ -19,7 +20,6 @@ import {
   ilike,
   inArray,
   lt,
-  lte,
   or,
   sql,
   type SQL,
@@ -217,9 +217,8 @@ export async function setAdminStatus(
 
 /**
  * Soft delete. The row stays so `audit_logs.admin_id` keeps pointing at a real
- * account, and the login name is freed by prefixing it — a deleted `operator`
- * becomes `operator#deleted:41`, which the unique index accepts and no human
- * can type by accident.
+ * account. A reserved prefix (illegal in a login) and the id free the entire
+ * 64-character namespace without appending to a possibly full-length name.
  */
 export async function softDeleteAdmin(
   tx: DbOrTx,
@@ -230,7 +229,7 @@ export async function softDeleteAdmin(
     set: {
       deletedAt: args.now,
       status: 0,
-      account: sql`${admins.account} || '#deleted:' || ${admins.id}`,
+      account: sql`'#deleted:' || ${admins.id}`,
       updatedAt: args.now,
     },
   });
@@ -392,7 +391,7 @@ export async function deleteRoleIfUnused(tx: DbOrTx, id: number): Promise<Condit
     .where(
       and(
         eq(roles.id, id),
-        sql`not exists (select 1 from ${adminRoles} ar where ar.role_id = ${id})`,
+        sql`not exists (select 1 from ${adminRoles} ar join ${admins} a on a.id = ar.admin_id where ar.role_id = ${id} and a.deleted_at is null)`,
       ),
     );
   const affected = (result as { rowCount?: number | null }).rowCount ?? 0;
@@ -432,6 +431,7 @@ export async function adminCounts(
   const rows = await db
     .select({ roleId: adminRoles.roleId, value: count() })
     .from(adminRoles)
+    .innerJoin(admins, and(eq(admins.id, adminRoles.adminId), ADMIN_ALIVE))
     .where(inArray(adminRoles.roleId, [...roleIds]))
     .groupBy(adminRoles.roleId);
   for (const row of rows) out.set(row.roleId, Number(row.value));
@@ -480,6 +480,7 @@ export async function adminIdsWithRole(db: DbOrTx, roleId: number): Promise<numb
   const rows = await db
     .select({ adminId: adminRoles.adminId })
     .from(adminRoles)
+    .innerJoin(admins, and(eq(admins.id, adminRoles.adminId), ADMIN_ALIVE))
     .where(eq(adminRoles.roleId, roleId));
   return rows.map((r) => r.adminId);
 }
@@ -545,7 +546,7 @@ export async function listAuditLogs(
     args.outcome === 'failed' ? gte(auditLogs.status, 400) : undefined,
     args.outcome === 'succeeded' ? lt(auditLogs.status, 400) : undefined,
     args.from ? gte(auditLogs.createdAt, args.from) : undefined,
-    args.to ? lte(auditLogs.createdAt, args.to) : undefined,
+    args.to ? throughFilterEnd(auditLogs.createdAt, args.to) : undefined,
     args.keyword
       ? or(
           ilike(auditLogs.routeId, containsPattern(args.keyword)),

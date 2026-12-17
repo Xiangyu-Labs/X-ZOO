@@ -95,6 +95,20 @@ describe('<MoneyInput>', () => {
     expect(screen.getByTestId('value')).toHaveTextContent('undefined');
   });
 
+  it.each(['Backspace', 'Delete'])(
+    '#120: clears a fractional price one %s at a time',
+    async (key) => {
+      const user = userEvent.setup();
+      renderAdmin(<Harness initial="58.80" />);
+      await user.click(input());
+      if (key === 'Delete') await user.keyboard('{Home}');
+      await user.keyboard(`{${key}>5/}`);
+      expect(input()).toHaveValue('');
+      await user.tab();
+      expect(screen.getByTestId('value')).toHaveTextContent('undefined');
+    },
+  );
+
   it('adopts a value set from outside', () => {
     const { rerender } = renderAdmin(<MoneyInput value="1.00" />);
     rerender(<MoneyInput value="2.50" />);

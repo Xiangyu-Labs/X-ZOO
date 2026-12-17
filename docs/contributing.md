@@ -53,6 +53,12 @@ build strips types without checking them, so a passing build proves nothing abou
 | admin e2e           | The admin console in a real browser, against the production build of `apps/web`. Build first: the suite serves whatever build exists, and a stale one hides fixes.                                                                                                                                                                                                                                                               |
 | storefront e2e      | The mini-program's "模拟小程序" H5 build (`specs-mini/`) in mobile Chromium, through the edge, against the built app and worker, with fakes for WeChat sign-in and payment.                                                                                                                                                                                                                                                      |
 
+To reuse warm **test-only** services, set `SHOP_TEST_PG_URL` / `SHOP_TEST_REDIS_URL` and run
+the packages sequentially (`--concurrency=1`). Concurrent runs need separate servers: the
+harness refuses to rebuild a shared PostgreSQL template or flush a shared Redis database.
+It needs the PostgreSQL `postgres` maintenance database and Redis `CLIENT SETNAME` / `CLIENT LIST`.
+The default Testcontainers path already gives each suite its own servers.
+
 Depending on what the change touches, also run:
 
 - `apps/mini/**`, `packages/api-client/**` or `packages/storefront-blocks/**`: the checklist

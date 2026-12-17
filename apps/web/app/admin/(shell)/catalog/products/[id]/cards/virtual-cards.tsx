@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { z } from 'zod';
 import {
   catalogAdminProductDetail,
+  catalogAdminProductList,
   catalogAdminVirtualCardImport,
   catalogAdminVirtualCardList,
   catalogAdminVirtualCardVoid,
@@ -45,7 +46,7 @@ export function VirtualCardsPage({ productId }: { productId: string }) {
   const skus = product.data?.skus ?? [];
 
   const voidCards = useRouteMutation(catalogAdminVirtualCardVoid, {
-    invalidate: [catalogAdminVirtualCardList, catalogAdminProductDetail],
+    invalidate: [catalogAdminVirtualCardList, catalogAdminProductDetail, catalogAdminProductList],
   });
 
   return (
@@ -305,7 +306,7 @@ function ImportModal({
         params: { id: productId },
         body: { skuId: values.skuId, cards: parseCards(values.cards) },
       })}
-      invalidate={[catalogAdminVirtualCardList, catalogAdminProductDetail]}
+      invalidate={[catalogAdminVirtualCardList, catalogAdminProductDetail, catalogAdminProductList]}
       onSuccess={(result) => {
         void message.success(
           result.skippedCardNos.length === 0

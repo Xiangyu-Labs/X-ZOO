@@ -7,7 +7,7 @@ import {
   silentLogger,
   systemActor,
   type Actor,
-  type ConfigCache,
+  redisConfigCache,
   type Ctx,
   type FixedClock,
   type JobQueue,
@@ -46,25 +46,21 @@ export interface CreateTestCtxOptions {
   storage?: Storage;
 }
 
-/** ioredis satisfies `ConfigCache`, but only after we narrow the overloads. */
-function asConfigCache(redis: Redis): ConfigCache {
-  return {
-    get: (key) => redis.get(key),
-    set: (key, value, _mode, ttl) => redis.set(key, value, 'PX', ttl),
-    del: (...keys) => redis.del(...keys),
-    publish: (channel, message) => redis.publish(channel, message),
-  };
-}
-
 export async function createTestCtx(options: CreateTestCtxOptions = {}): Promise<TestCtx> {
-  const db = await createTestDatabase();
   const redis = createTestRedis();
-  await flushTestRedis(redis);
+  let db: TestDatabase;
+  try {
+    await flushTestRedis(redis);
+    db = await createTestDatabase();
+  } catch (error) {
+    redis.disconnect();
+    throw error;
+  }
 
   const clock = fixedClock(options.now ?? '2026-01-01T00:00:00.000Z');
   const queue = options.queue ? (options.queue as ReturnType<typeof memoryQueue>) : memoryQueue();
   const storage = options.storage ?? memoryStorage(() => clock.now());
-  const config = createConfigService({ db: db.db, cache: asConfigCache(redis), clock });
+  const config = createConfigService({ db: db.db, cache: redisConfigCache(redis), clock });
 
   const ctx = createCtx({
     db: db.db,
@@ -106,7 +102,7 @@ export function forkTestCtx(base: TestCtx, options: CreateTestCtxOptions = {}): 
     clock: base.clock,
     config: createConfigService({
       db: base.db.db,
-      cache: asConfigCache(base.redis),
+      cache: redisConfigCache(base.redis),
       clock: base.clock,
     }),
     logger: silentLogger(),

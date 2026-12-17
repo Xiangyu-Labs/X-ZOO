@@ -47,6 +47,8 @@ const pageHide = new Channel<void>();
 const pageLoad = new Channel<void>();
 const pullDown = new Channel<void>();
 const reachBottom = new Channel<void>();
+type Intersection = { intersectionRatio?: number; boundingClientRect?: { top: number } };
+const intersections = new Map<string, Listener<Intersection>>();
 const events = new Map<string, Set<(...args: unknown[]) => void>>();
 let networkType = 'wifi';
 type PrivacyResolve = (option: { event: string; buttonId?: string }) => void;
@@ -157,6 +159,9 @@ export const taroFake = {
   showPage: () => pageShow.emit(undefined),
   pullDown: () => pullDown.emit(undefined),
   reachBottom: () => reachBottom.emit(undefined),
+  missingGeometry: (selector: string) => intersections.get(selector)?.({}),
+  intersect: (selector: string, top: number, intersectionRatio: number) =>
+    intersections.get(selector)?.({ intersectionRatio, boundingClientRect: { top } }),
   hidePage: () => pageHide.emit(undefined),
   /**
    * WeChat raising `onNeedPrivacyAuthorization` (a private API called before consent). Returns
@@ -192,6 +197,7 @@ export const taroFake = {
     this.enterOptions = { path: 'pages/index/index', query: {}, scene: 1001 };
     this.shareHandlers = { message: null, timeline: null };
     storageMap.clear();
+    intersections.clear();
     networkType = 'wifi';
     privacyListener = null;
     for (const channel of [
@@ -393,6 +399,21 @@ const Taro = {
       authSetting: { 'scope.writePhotosAlbum': taroFake.albumSettingGranted },
     }),
   /** `select('#id').fields({ node }).exec(cb)`: a canvas 2D node whose context draws nothing. */
+  createIntersectionObserver() {
+    let active: string | undefined;
+    return {
+      relativeToViewport() {
+        return this;
+      },
+      observe(selector: string, listener: Listener<Intersection>) {
+        active = selector;
+        intersections.set(selector, listener);
+      },
+      disconnect() {
+        if (active) intersections.delete(active);
+      },
+    };
+  },
   createSelectorQuery() {
     const query = {
       select: (selector: string) => ({

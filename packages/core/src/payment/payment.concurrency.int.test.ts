@@ -301,6 +301,35 @@ const flowRows = (kind: 'order_payment' | 'exception_refund' | 'order_refund') =
 // ---------------------------------------------------------------------------
 
 describe('PAY-007 — duplicate callback delivery', () => {
+  it('orders the locks consistently when retrying payment races settlement', async () => {
+    const paid = await paidAtGateway();
+    const signed = gateway.signTransactionNotification({ outTradeNo: paid.outTradeNo });
+    const report = await runConcurrently(
+      4,
+      async (index) => {
+        if (index === 0) return (await notify(signed)).status === 200;
+        try {
+          const retry = await service.startPayment(racer(paid.userId), {
+            orderId: paid.orderId,
+            channel: 'wechat_mini',
+            openid: 'oFakeOpenid',
+          });
+          return retry.alreadyPaid || retry.outTradeNo === paid.outTradeNo;
+        } catch (error) {
+          // A retry may have obtained the order first. Outside the transaction the
+          // gateway can then say ORDERPAID. A failed lock or a 500 is never OK.
+          if (!DomainError.is(error) || error.code !== 'PAYMENT_GATEWAY_REFUSED') throw error;
+          return (error.details as { code?: string })?.code === 'ORDERPAID';
+        }
+      },
+      { isWinner: (ok) => ok },
+    );
+    expect(report.rejected).toEqual([]);
+    expect(report.winners).toBe(4);
+    expect(await attemptRows(paid.orderId)).toHaveLength(1);
+    expect(await flowRows('order_payment')).toHaveLength(1);
+    expect((await orderRow(paid.orderId)).status).toBe('paid');
+  });
   it('books the money once however many times WeChat delivers the same notification', async () => {
     const paid = await paidAtGateway();
     // One envelope, one notify id: this is a genuine redelivery, not two events.

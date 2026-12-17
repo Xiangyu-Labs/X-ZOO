@@ -126,10 +126,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       'X-Client-Platform': platform,
       'X-Client-Version': clientVersion,
     };
-    if (route.auth !== 'public' && getToken) {
-      const token = await getToken();
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    }
+    const sentToken = route.auth !== 'public' && getToken ? await getToken() : undefined;
+    if (sentToken) headers['Authorization'] = `Bearer ${sentToken}`;
     let body: string | undefined;
     if (!WITHOUT_BODY.has(route.method) && input.body !== undefined) {
       body = JSON.stringify(input.body);
@@ -174,7 +172,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     if (!ok) {
       const error = toApiError(response.status, payload, id);
-      if (response.status === 401) unauthorized(seq, error);
+      // A late failure still rejects its caller, but must not clear a newer login.
+      if (
+        response.status === 401 &&
+        onUnauthorized &&
+        (!getToken || (sentToken && sentToken === (await getToken())))
+      )
+        unauthorized(seq, error);
       throw error;
     }
 

@@ -479,6 +479,8 @@ export function AssetPicker({
       ) : null}
       {access.createCategory ? (
         <NewCategoryDialog
+          // A second open can beat the close animation. Never reuse the old parent's form.
+          key={categoryId ?? ALL_KEY}
           open={creatingCategory}
           categories={categories.data ?? []}
           defaultParentId={categoryId}

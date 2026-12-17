@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 import type {
   WechatMenu,
   WechatMenuButtonShape,
@@ -9,7 +11,7 @@ import { summaryOf, UNEXPLAINED } from '../kernel/error-summary';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId } from '../kernel/ids';
 import { wechatErrcodeHint } from '../wechat';
-import { publishMenu as publishRemoteMenu } from './wechat-oa.client';
+import { publishMenu as publishRemoteMenu, remoteMenuMatches } from './wechat-oa.client';
 import { requireOaCredentials } from './wechat-oa.credentials';
 import { wechatOaPermissions } from './permissions';
 import * as repo from './wechat-oa.repo';
@@ -125,7 +127,10 @@ export async function update(
     buttons: [...body.buttons],
     now: ctx.clock.now(),
   });
-  if (affected === 0) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+  if (affected === 0) {
+    if (await repo.findMenu(ctx.db, id)) throw new DomainError('WECHAT_OA_MENU_BUSY');
+    throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+  }
 
   // An edit to the live menu does not reach WeChat: publishing is a separate
   // permission and a separate decision. The row stays `is_active` and the
@@ -139,70 +144,75 @@ export async function update(
 export async function remove(ctx: Ctx, params: { id: string }): Promise<void> {
   requirePermission(ctx, wechatOaPermissions['menu:write']);
   const id = fromId(params.id);
+  const { affected } = await repo.softDeleteMenu(ctx.db, id, ctx.clock.now());
+  if (affected === 1) return;
   const row = await repo.findMenu(ctx.db, id);
   if (!row) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
-  // The live menu cannot be deleted: the row is the only record of what the
-  // followers are looking at.
-  if (row.isActive) {
-    throw new DomainError('WECHAT_OA_MENU_INVALID', { message: '已发布的菜单不能删除' });
+  if (row.publishTicket) throw new DomainError('WECHAT_OA_MENU_BUSY');
+  throw new DomainError('WECHAT_OA_MENU_INVALID', { message: '已发布的菜单不能删除' });
+}
+
+async function reserve(ctx: Ctx, id: number, ticket: string) {
+  // Concurrent clicks can both succeed, but only one WeChat call at a time.
+  // Back off without a connection and fail visibly if the first stays busy.
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const held = await ctx.withTx(async (tx) => {
+      const claim = await repo.reserveMenu(tx, id, ticket, ctx.clock.now());
+      if (claim.kind === 'missing') throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+      if (claim.kind === 'reserved') validateMenuTree(claim.row.buttons);
+      return claim;
+    });
+    if (held.kind === 'reserved') return held;
+    if (held.recover !== null)
+      throw new DomainError('WECHAT_OA_MENU_BUSY', {
+        message: `请先重新发布「${held.recover}」，核对上次发布结果`,
+      });
+    await pause(30);
   }
-  await repo.softDeleteMenu(ctx.db, id, ctx.clock.now());
+  throw new DomainError('WECHAT_OA_MENU_BUSY');
 }
 
 /**
- * Sends the tree to WeChat and, only if WeChat accepts it, marks the row live.
- *
- * The order matters. Marking first and calling second leaves a row saying
- * 已发布 for a menu the followers never saw whenever the call fails — and it
- * fails often, because WeChat validates URLs against the account's own
- * 业务域名. Calling first means a failure changes nothing except
- * `publish_error`, which is exactly what an operator needs to read.
+ * Freeze a single version before the remote call. A lost response or process
+ * death is recovered by re-clicking publish: compare the OA's menu first,
+ * completing only the local activation when WeChat already accepted it.
  */
 export async function publish(ctx: Ctx, params: { id: string }): Promise<WechatMenu> {
   requirePermission(ctx, wechatOaPermissions['menu:publish']);
   await requireOaCredentials(ctx);
-
   const id = fromId(params.id);
-  const row = await repo.findMenu(ctx.db, id);
-  if (!row) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
-  validateMenuTree(row.buttons);
-
+  const ticket = randomUUID();
+  const { row, reconcile } = await reserve(ctx, id, ticket);
+  let stage: 'read' | 'send' | 'activate' = 'read';
   try {
-    await publishRemoteMenu(ctx, row.buttons);
+    if (!reconcile || !(await remoteMenuMatches(ctx, row.buttons))) {
+      stage = 'send';
+      await publishRemoteMenu(ctx, row.buttons);
+    }
+    stage = 'activate';
+    const active = await ctx.withTx(async (tx) => {
+      const fresh = await repo.activateMenu(tx, id, ticket, ctx.clock.now());
+      if (!fresh?.isActive) throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+      return fresh;
+    });
+    return toMenu(active);
   } catch (error) {
-    await repo.recordMenuPublishError(ctx.db, id, describePublishError(error), ctx.clock.now());
+    const uncertain = stage !== 'send' || errcodeOf(error) === null;
+    const pending = new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+    const failure = uncertain
+      ? { error: pending.message, summary: pending.message }
+      : describePublishError(error);
+    const recorded = await repo
+      .recordMenuPublishError(ctx.db, id, ticket, failure, ctx.clock.now(), uncertain)
+      .catch((writeError: unknown) => {
+        ctx.logger.error({ err: writeError, menuId: id }, 'menu result could not be recorded');
+        return null;
+      });
+    if (uncertain || recorded?.affected !== 1) {
+      ctx.logger.warn({ err: error, menuId: id, stage }, 'menu result needs reconciliation');
+      throw pending;
+    }
     throw error;
-  }
-
-  await activate(ctx, id);
-  const fresh = await repo.findMenu(ctx.db, id);
-  return toMenu(fresh ?? row);
-}
-
-/**
- * Marks the row live, retrying once if another publish got there first.
- *
- * `activateMenu` clears every `is_active` and then sets this one, in one
- * transaction. When no menu is active yet the first statement matches no rows
- * and therefore locks nothing, so two operators publishing at the same moment
- * both reach the second statement and the partial unique index
- * `wechat_oa_menus_active_uq` rejects the later one. The rejection is not the
- * truth of the situation: WeChat has already accepted this menu, it *is* what
- * the followers see, and the row must say so. On the second attempt the
- * winner's row is visible and committed, the clearing statement finds it, locks
- * it, and this publish wins the way a later publish always should.
- *
- * Once, not in a loop: the retry can only lose again if a third publish
- * committed in between, and at that point the operator clicking last is no
- * longer the one whose menu should be live.
- */
-async function activate(ctx: Ctx, id: number): Promise<void> {
-  try {
-    await ctx.withTx((tx) => repo.activateMenu(tx, id, ctx.clock.now()));
-  } catch (error) {
-    if (!repo.isUniqueViolation(error, 'wechat_oa_menus_active_uq')) throw error;
-    ctx.logger.warn({ menuId: id }, 'menu activate lost a race; retrying once');
-    await ctx.withTx((tx) => repo.activateMenu(tx, id, ctx.clock.now()));
   }
 }
 
@@ -261,10 +271,11 @@ function toMenu(row: repo.WechatOaMenu): WechatMenu {
     buttons: row.buttons as WechatMenu['buttons'],
     isActive: row.isActive,
     publishedAt: row.publishedAt?.toISOString() ?? null,
-    publishError: row.publishError,
+    publishError: row.publishTicket ? '菜单发布结果等待核对' : row.publishError,
     // A refusal recorded before summaries were written has only the raw text.
-    publishErrorSummary:
-      row.publishError === null
+    publishErrorSummary: row.publishTicket
+      ? '发布中或等待核对，如长时间未完成，请重新点击发布核对微信菜单'
+      : row.publishError === null
         ? null
         : (row.publishErrorSummary ?? `菜单没有发布成功，${UNEXPLAINED}`),
     createdAt: row.createdAt.toISOString(),

@@ -105,6 +105,9 @@ export interface FakeOaMaterial {
 export interface FakeOaBehaviour {
   /** One-shot `{errcode, errmsg}` consumed by the next `cgi-bin` call. */
   failNext: { errcode: number; errmsg: string } | null;
+  /** Barrier after remote acceptance, before the response reaches the app. */
+  afterMenuAccepted?: () => Promise<void>;
+  dropMenuResponse?: boolean;
   /** Every `menu/create` is refused with this until it is cleared. */
   failMenu: { errcode: number; errmsg: string } | null;
   /** How many seconds `ticket/getticket` claims its ticket is good for. */
@@ -699,7 +702,22 @@ export async function startFakeOaServer(
           return;
         }
         publishedMenu = body['button'] ?? null;
+        await behaviour.afterMenuAccepted?.();
+        if (behaviour.dropMenuResponse) {
+          behaviour.dropMenuResponse = false;
+          res.destroy();
+          return;
+        }
         json(res, { errcode: 0, errmsg: 'ok' });
+        return;
+      }
+      case '/cgi-bin/menu/get': {
+        json(
+          res,
+          publishedMenu === null
+            ? { errcode: 46003, errmsg: 'no menu' }
+            : { menu: { button: publishedMenu } },
+        );
         return;
       }
       case '/cgi-bin/menu/delete': {
@@ -850,6 +868,8 @@ export async function startFakeOaServer(
       publishedMenu = null;
       behaviour.failNext = null;
       behaviour.failMenu = null;
+      delete behaviour.afterMenuAccepted;
+      delete behaviour.dropMenuResponse;
       behaviour.ticketExpiresIn = 7200;
       behaviour.dropNext = false;
       behaviour.failWxaCode = null;

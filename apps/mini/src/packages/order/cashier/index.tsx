@@ -123,7 +123,7 @@ function Cashier({ orderId }: { orderId: string }) {
         const status = await api
           .call('payment.status', { params: { outTradeNo: intent.outTradeNo } })
           .catch(() => null);
-        if (!status?.paid) {
+        if (status?.status === 'failed' && !status.paid && !status.exceptionRefund) {
           // The platform already words it for the shopper (「支付没有完成，…」).
           setPhase({ kind: 'notice', text: outcome.message, retry: true });
           return;

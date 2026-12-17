@@ -502,6 +502,32 @@ describe('PROMO-004 — 限时秒杀 prices ordinary checkout only inside its wi
 });
 
 describe('限时秒杀 list — the 秒杀 page and the DIY 限时秒杀 block (#106)', () => {
+  it('#119: lists, search and category picks show only a current, available 秒杀 price and its own strike', async () => {
+    const item = await makeProduct(harness.ctx, { name: '珍珠茶', promotion: flash(0, '58.80') });
+    const cards = async () => {
+      const query = { page: 1, pageSize: 20 };
+      const list = async (filters: Record<string, unknown>) =>
+        (await storefront.productList(harness.ctx, { ...query, ...filters })).items[0];
+      return [
+        (await service.productCardsFor(harness.ctx, [Number(item.id)]))[0],
+        await list({ keyword: '珍珠' }),
+        await list({ categoryId: item.categoryIds[0] }),
+        await list({ categoryIds: item.categoryIds }),
+      ];
+    };
+    for (const card of await cards()) expect(card?.price).toBe('99.00');
+    harness.clock.set(FLASH_START);
+    for (const card of await cards())
+      expect(card).toMatchObject({ price: '58.80', originalPrice: '99.00' });
+    harness.clock.set(FLASH_END);
+    for (const card of await cards()) expect(card?.price).toBe('99.00');
+    harness.clock.set(FLASH_START);
+    const soldOut = edit(item);
+    soldOut.skus[0]!.stock = 0;
+    await service.adminProductUpdate(harness.ctx, { id: item.id }, soldOut);
+    for (const card of await cards()) expect(card?.price).toBe('99.00');
+  });
+
   it('lists only live, on-shelf 秒杀, soonest-ending first, and a pick in its own order', async () => {
     const later = flash();
     later.settings!.endAt = '2026-06-01T06:00:00.000Z';

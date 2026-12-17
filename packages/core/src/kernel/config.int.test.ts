@@ -5,6 +5,7 @@ import { createDb } from '@shop/db';
 import { createTestCtx, type TestCtx } from '@shop/testing';
 import {
   createConfigService,
+  redisConfigCache,
   defineConfigGroup,
   getConfigGroup,
   pruneUnknownKeys,
@@ -208,14 +209,35 @@ describe('the Redis cache', () => {
     expect((await config.get(paymentConfig)).autoCancelMinutes).toBe(5);
   });
 
+  it('cannot refill a miss with an old snapshot after another process commits', async () => {
+    const cache = redisConfigCache(harness.redis);
+    let saved = false;
+    const reader = createConfigService({
+      db: harness.ctx.db,
+      clock: harness.clock,
+      cache: {
+        ...cache,
+        async finish(...args) {
+          // The reader already holds the old row. Commit in another client
+          // before its refill, including a fresh read under a new ticket.
+          if (!saved) {
+            saved = true;
+            await config.set(paymentConfig, { autoCancelMinutes: 17 });
+            expect((await config.get(paymentConfig)).autoCancelMinutes).toBe(17);
+          }
+          await cache.finish(...args);
+        },
+      },
+    });
+    expect((await reader.get(paymentConfig)).autoCancelMinutes).toBe(30);
+    expect(saved).toBe(true);
+    expect((await reader.get(paymentConfig)).autoCancelMinutes).toBe(17);
+  });
+
   it('a second process sees the write, because the cache key is shared', async () => {
     const other = createConfigService({
       db: harness.ctx.db,
-      cache: {
-        get: (key) => harness.redis.get(key),
-        set: (key, value, _mode, ttl) => harness.redis.set(key, value, 'PX', ttl),
-        del: (...keys) => harness.redis.del(...keys),
-      },
+      cache: redisConfigCache(harness.redis),
       clock: harness.clock,
     });
 
@@ -283,11 +305,7 @@ describe('config.getIn — a read inside a transaction', () => {
     try {
       const service = createConfigService({
         db: single.db,
-        cache: {
-          get: (key) => harness.redis.get(key),
-          set: (key, value, _mode, ttl) => harness.redis.set(key, value, 'PX', ttl),
-          del: (...keys) => harness.redis.del(...keys),
-        },
+        cache: redisConfigCache(harness.redis),
         clock: harness.clock,
       });
       let timer: NodeJS.Timeout | undefined;

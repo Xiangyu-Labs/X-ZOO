@@ -5,7 +5,7 @@ import {
   createLogger,
   systemClock,
   type Clock,
-  type ConfigCache,
+  redisConfigCache,
   type ConfigService,
   type JobQueue,
   type Logger,
@@ -48,15 +48,6 @@ export interface Container {
 const CONTAINER_KEY = Symbol.for('shop.web.container');
 
 type GlobalWithContainer = typeof globalThis & { [CONTAINER_KEY]?: Container };
-
-function asConfigCache(redis: Redis): ConfigCache {
-  return {
-    get: (key) => redis.get(key),
-    set: (key, value, _mode, ttl) => redis.set(key, value, 'PX', ttl),
-    del: (...keys) => redis.del(...keys),
-    publish: (channel, message) => redis.publish(channel, message),
-  };
-}
 
 let fakeSmsAnnounced = false;
 
@@ -111,7 +102,7 @@ export function buildContainer(env: Env = loadEnv()): Container {
     publicPrefix: env.UPLOADS_PUBLIC_PREFIX,
     now: () => clock.now(),
   });
-  const config = createConfigService({ db: dbHandle.db, cache: asConfigCache(redis), clock });
+  const config = createConfigService({ db: dbHandle.db, cache: redisConfigCache(redis), clock });
   applyProcessOverrides(env, logger);
 
   return {

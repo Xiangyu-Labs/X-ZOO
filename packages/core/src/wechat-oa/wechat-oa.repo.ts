@@ -18,7 +18,7 @@ import {
   type WechatQrcodeCategory,
 } from '@shop/db/schema/wechat';
 import type { WechatMenuButtonShape } from '@shop/contracts/wechat-oa/schemas';
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
 import { containsPattern } from '../kernel/like';
 
@@ -49,9 +49,7 @@ export type {
  * - **`activateMenu` clears the flag before it sets one.** The partial unique
  *   index `wechat_oa_menus_active_uq` allows exactly one active menu, so the
  *   two halves belong in one transaction or the shop has no live menu in
- *   between. That is not enough by itself: with no menu active yet the first
- *   statement locks nothing, two publishes both reach the second one and one of
- *   them loses on the constraint — which is why `menu.publish` retries once.
+ *   between. One durable reservation serialises the remote calls, too.
  * - **`bumpQrcodeCounters` is `UPDATE … SET n = n + 1`, never
  *   read-modify-write.** Scans arrive concurrently from WeChat's own fan-out;
  *   reading 128 in two requests and writing 129 twice would make the counter
@@ -143,7 +141,11 @@ export async function updateMenu(
   patch: { name?: string; buttons?: MenuButtons; now: Date },
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(db, wechatOaMenus, {
-    where: and(eq(wechatOaMenus.id, id), isNull(wechatOaMenus.deletedAt)),
+    where: and(
+      eq(wechatOaMenus.id, id),
+      isNull(wechatOaMenus.deletedAt),
+      isNull(wechatOaMenus.publishTicket),
+    ),
     set: {
       ...(patch.name === undefined ? {} : { name: patch.name }),
       ...(patch.buttons === undefined ? {} : { buttons: patch.buttons as WechatMenuButton[] }),
@@ -161,45 +163,103 @@ export async function softDeleteMenu(
     where: and(
       eq(wechatOaMenus.id, id),
       eq(wechatOaMenus.isActive, false),
+      isNull(wechatOaMenus.publishTicket),
       isNull(wechatOaMenus.deletedAt),
     ),
     set: { deletedAt: now, updatedAt: now },
   });
 }
 
-/** Both halves of "this menu is now the live one", in one transaction. */
-export async function activateMenu(tx: Tx, id: number, now: Date): Promise<void> {
+/**
+ * All menus target the same Official Account. Serialize *reservations* across
+ * drafts but never hold a database connection while calling the provider.
+ * On process death the same draft may recover after the network deadlines.
+ */
+export async function reserveMenu(
+  tx: Tx,
+  id: number,
+  ticket: string,
+  now: Date,
+): Promise<
+  | { kind: 'busy'; recover: string | null }
+  | { kind: 'missing' }
+  | { kind: 'reserved'; row: WechatOaMenu; reconcile: boolean }
+> {
+  const t = wechatOaMenus;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('wechat-oa:publish',0))`);
+  const [busy] = await tx
+    .select()
+    .from(t)
+    .where(and(isNotNull(t.publishTicket), isNull(t.deletedAt)))
+    .limit(1)
+    .for('update');
+  if (busy) {
+    const stale =
+      busy.publishStartedAt === null || now.getTime() - busy.publishStartedAt.getTime() >= 120_000;
+    if (!stale || busy.id !== id) return { kind: 'busy', recover: stale ? busy.name : null };
+  }
+  const [row] = await tx
+    .update(t)
+    .set({ publishTicket: ticket, publishStartedAt: now })
+    .where(
+      and(
+        eq(t.id, id),
+        isNull(t.deletedAt),
+        busy?.publishTicket ? eq(t.publishTicket, busy.publishTicket) : isNull(t.publishTicket),
+      ),
+    )
+    .returning();
+  return row ? { kind: 'reserved', row, reconcile: !!busy } : { kind: 'missing' };
+}
+
+/** The caller rolls back both halves if the exact reserved version vanished. */
+export async function activateMenu(
+  tx: Tx,
+  id: number,
+  ticket: string,
+  now: Date,
+): Promise<WechatOaMenu | undefined> {
+  const t = wechatOaMenus;
   await tx
-    .update(wechatOaMenus)
+    .update(t)
     .set({ isActive: false, updatedAt: now })
-    .where(and(eq(wechatOaMenus.isActive, true), isNull(wechatOaMenus.deletedAt)));
-  await tx
-    .update(wechatOaMenus)
+    .where(and(eq(t.isActive, true), isNull(t.deletedAt)));
+  const [row] = await tx
+    .update(t)
     .set({
       isActive: true,
       publishedAt: now,
       publishError: null,
       publishErrorSummary: null,
+      publishTicket: null,
+      publishStartedAt: null,
       updatedAt: now,
     })
-    .where(eq(wechatOaMenus.id, id));
+    .where(and(eq(t.id, id), isNull(t.deletedAt), eq(t.publishTicket, ticket)))
+    .returning();
+  return row;
 }
 
-/** `error` is raw (技术详情); `summary` is the Chinese line staff read. */
+/** A definite refusal releases the draft. An unknown result keeps it frozen for reconciliation. */
 export async function recordMenuPublishError(
   db: DbOrTx,
   id: number,
+  ticket: string,
   failure: { error: string; summary: string },
   now: Date,
-): Promise<void> {
-  await db
-    .update(wechatOaMenus)
-    .set({
+  uncertain: boolean,
+): Promise<ConditionalUpdateResult> {
+  const t = wechatOaMenus;
+  return conditionalUpdate(db, t, {
+    where: and(eq(t.id, id), eq(t.publishTicket, ticket), isNull(t.deletedAt)),
+    set: {
       publishError: failure.error.slice(0, 255),
       publishErrorSummary: failure.summary.slice(0, 255),
+      publishStartedAt: null,
+      publishTicket: uncertain ? ticket : null,
       updatedAt: now,
-    })
-    .where(eq(wechatOaMenus.id, id));
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------

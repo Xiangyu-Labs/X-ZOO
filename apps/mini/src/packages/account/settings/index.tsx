@@ -28,8 +28,13 @@ export default function SettingsPage() {
       danger: everywhere,
     });
     if (!ok) return;
-    await logout({ everywhere });
-    toast.success('已退出');
+    try {
+      await logout({ everywhere });
+    } catch {
+      toast.text('未能确认全部设备退出，请检查网络后重试');
+      return;
+    }
+    toast.success(everywhere ? '已退出全部设备' : '已退出本机');
     void navigate({ route: 'me', params: {} });
   }
 

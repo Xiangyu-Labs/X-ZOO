@@ -4,6 +4,7 @@ import { enqueueCommand } from './enqueue';
 import { exhaustedSummary, NO_HANDLER_SUMMARY } from './failed-job';
 import { HEARTBEAT_KEY } from './env';
 import { indexJobs, parsePayload, type AnyJobDefinition } from './define-job';
+import { createShutdown } from './shutdown';
 import { createKeyedGate } from './job-gate';
 import { createJobHeartbeat } from './job-heartbeat';
 import { allJobs } from './jobs.gen';
@@ -40,10 +41,7 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
   await syncRepeatables(queue, jobs, logger);
 
   // -- the worker -----------------------------------------------------------
-  const maxConcurrency = Math.max(
-    env.WORKER_CONCURRENCY,
-    ...[...jobs.values()].map((job) => job.concurrency ?? 1),
-  );
+  const maxConcurrency = env.WORKER_CONCURRENCY;
   const gate = createKeyedGate();
 
   const worker = new Worker(
@@ -68,7 +66,7 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
       }
       const payload = parsePayload(definition, job.data);
       const jobCtx = ctx.as(ctx.actor);
-      const limit = definition.concurrency ?? env.WORKER_CONCURRENCY;
+      const limit = Math.min(maxConcurrency, definition.concurrency ?? maxConcurrency);
       await gate.run(job.name, limit, async () => {
         const startedAt = ctx.clock.nowMs();
         await definition.handler(jobCtx, payload);
@@ -142,34 +140,18 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
 
   logger.info({ concurrency: maxConcurrency, queue: env.QUEUE_NAME }, 'worker ready');
 
-  let stopping = false;
-  const stop = async (): Promise<void> => {
-    if (stopping) return;
-    stopping = true;
-    clearInterval(heartbeat);
-
-    // Drop the liveness key before draining, not after. Draining can take the
-    // full SHUTDOWN_TIMEOUT_MS, and a worker that has stopped accepting jobs
-    // should stop looking healthy immediately — otherwise the orchestrator
-    // keeps routing to a container that is on its way out.
-    try {
-      await container.redis.del(HEARTBEAT_KEY);
-    } catch (error) {
-      logger.warn({ err: error }, 'could not clear the heartbeat key');
-    }
-
-    logger.info('worker stopping, waiting for in-flight jobs');
-    const timeout = new Promise<void>((resolve) =>
-      setTimeout(() => {
-        logger.warn('shutdown timed out, forcing');
-        resolve();
-      }, env.SHUTDOWN_TIMEOUT_MS).unref(),
-    );
-    await Promise.race([worker.close(), timeout]);
-    await queue.close().catch(() => undefined);
-    await container.close();
-    logger.info('worker stopped');
-  };
+  const stop = createShutdown({
+    timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
+    drain: () => {
+      clearInterval(heartbeat);
+      logger.info('worker stopping, waiting for in-flight jobs');
+      return worker.close();
+    },
+    clearHeartbeat: () => container.redis.del(HEARTBEAT_KEY),
+    closeQueue: () => queue.close(),
+    closeContainer: () => container.close(),
+    warn: (message, err) => logger.warn({ err }, message),
+  });
 
   return { stop, container };
 }

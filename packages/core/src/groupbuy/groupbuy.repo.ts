@@ -1088,10 +1088,22 @@ export function isUniqueViolation(error: unknown): boolean {
 export async function listTeamsByOrders(
   db: DbOrTx,
   orderIds: readonly number[],
-): Promise<{ orderId: number; role: GroupbuyMember['role']; group: GroupbuyGroup }[]> {
+): Promise<
+  {
+    orderId: number;
+    role: GroupbuyMember['role'];
+    memberStatus: GroupbuyMember['status'];
+    group: GroupbuyGroup;
+  }[]
+> {
   if (orderIds.length === 0) return [];
   const rows = await db
-    .select({ orderId: groupbuyMembers.orderId, role: groupbuyMembers.role, group: groupbuyGroups })
+    .select({
+      orderId: groupbuyMembers.orderId,
+      role: groupbuyMembers.role,
+      memberStatus: groupbuyMembers.status,
+      group: groupbuyGroups,
+    })
     .from(groupbuyMembers)
     .innerJoin(groupbuyGroups, eq(groupbuyGroups.id, groupbuyMembers.groupId))
     .where(inArray(groupbuyMembers.orderId, [...orderIds]));

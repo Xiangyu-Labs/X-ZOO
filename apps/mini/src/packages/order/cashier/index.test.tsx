@@ -96,6 +96,25 @@ describe('收银台', () => {
     );
   });
 
+  it('opens the result instead of retrying when a closed attempt needs a refund', async () => {
+    taroFake.paymentError = 'requestPayment:fail 网络异常';
+    await renderCashier(false, {
+      'GET /api/v1/payments/P9': () => ({
+        body: {
+          outTradeNo: 'P9',
+          orderId: '9',
+          status: 'closed',
+          paid: false,
+          paidAt: null,
+          exceptionRefund: 'pending',
+        },
+      }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: '微信支付' }));
+    await waitFor(() => expect(taroFake.calls).toContainEqual(toResult));
+    expect(screen.queryByText('重新支付')).toBeNull();
+  });
+
   it('goes on to the result when the server says a failed sheet was paid after all', async () => {
     taroFake.paymentError = 'requestPayment:fail 网络异常';
     await renderCashier(false, {

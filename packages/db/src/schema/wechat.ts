@@ -89,6 +89,9 @@ export const wechatOaMenus = pgTable(
     name: varchar({ length: 100 }).notNull(),
     buttons: jsonb().$type<WechatMenuButton[]>().notNull(),
     isActive: boolean().notNull().default(false),
+    /** A commit-sized reservation, never a database transaction across the HTTP call. */
+    publishTicket: varchar({ length: 36 }),
+    publishStartedAt: instant(),
     /** Set once WeChat has accepted the menu. */
     publishedAt: instant(),
     /** WeChat's refusal as it came back (errcode, errmsg): staff see it only under 技术详情. */

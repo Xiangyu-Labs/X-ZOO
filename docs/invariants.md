@@ -916,8 +916,11 @@ A dispatch is bounded by the UPDATE, not by a read: two operators pressing 发�
 
 `shipped_quantity + refunded_quantity <= quantity` holds against a refund approved mid-dispatch: whichever commits first, the other is refused or rolled back, and the CHECK `order_items_shipped_within_quantity` is what makes it true.
 
+An approval only reserves the units. Fulfilment completes and schedules automatic receipt on the last dispatch or settled refund, not on an approval that can still be withdrawn.
+
+- `packages/core/src/refund/refund.int.test.ts::REFUND-015 — the units a request holds follow its status > keeps the remaining unit shippable when the buyer withdraws after a split dispatch`
 - `packages/core/src/order/order.fulfil.concurrency.int.test.ts::shipping while a refund is approved for the same line > never lets shipped + refunded exceed what was ordered`
-- `packages/core/src/order/order.fulfil.concurrency.int.test.ts::shipping while a refund is approved for the same line > lets both through when there is room for both, and the roll-up still says fulfilled`
+- `packages/core/src/order/order.fulfil.concurrency.int.test.ts::shipping while a refund is approved for the same line > lets both through when there is room but does not finish on a reversible hold`
 - `packages/core/src/order/order.fulfil.int.test.ts::the database itself > refuses to push a line past what was ordered`
 - `packages/core/src/refund/refund.concurrency.int.test.ts::shipping the last unshipped units while a 仅退款 is approved > has exactly one winner when the warehouse goes first`
 - `packages/core/src/refund/refund.concurrency.int.test.ts::shipping the last unshipped units while a 仅退款 is approved > has exactly one winner when the operator goes first`
@@ -1707,11 +1710,14 @@ A team shows strangers only a masked nickname and never an account id (decided 2
 
 ### RISK-D-011
 
-A 拼团 order ships only once its team has succeeded: manual 发货 is refused with `ORDER_GROUPBUY_NOT_READY` while the team is forming (or failed), auto-delivery of card keys and coupon goods holds back on payment and runs when the team succeeds (the `groupbuy.settle` effect), and the console shows the team's state (`groupbuyTeamStatus`) instead of offering 发货.
+Only valid activity orders ship or receive automatic gifts: a 预售 order must have reached `final_paid`, and a 拼团 order must still own a joined seat on a successful team. A quota or last-seat loser cannot ship while its refund is pending. For 拼团, manual 发货 is refused with `ORDER_GROUPBUY_NOT_READY` while the team is forming (or failed), auto-delivery of card keys and coupon goods holds back on payment and runs when the team succeeds (the `groupbuy.settle` effect), and the console shows the team's state (`groupbuyTeamStatus`) instead of offering 发货.
 
 - `packages/core/src/order/order.ship-ready.test.ts::RISK-D-011 — an order ships only when its kind says it may > holds a 拼团 order whose team is still forming`
 - `packages/core/src/order/order.ship-ready.test.ts::RISK-D-011 — an order ships only when its kind says it may > lets it go once the team succeeded`
 - `packages/core/src/groupbuy/groupbuy.int.test.ts::paying > RISK-D-011 — a paid order does not ship while its team is forming, and ships once it succeeded`
+
+- `packages/core/src/groupbuy/groupbuy.concurrency.int.test.ts::the last seat > goes to exactly one of five simultaneous payers`
+- `packages/core/src/presale/presale.concurrency.int.test.ts::STOCK-004 — the last unit of a campaign, two checkouts at once > disallows fulfilment for the paid loser of the last sale while its refund is pending`
 
 ### RISK-D-012
 

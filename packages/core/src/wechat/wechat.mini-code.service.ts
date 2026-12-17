@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   encodeScene,
   storefrontRoute,
@@ -38,10 +39,9 @@ import * as repo from './wechat.mini-code.repo';
  * part of the cache key: a code minted for `trial` is never served once the
  * setting says `release`, and back. The table's unique key stays `(page,
  * scene)` — the previous image, which a rollback runs, inserts with
- * `ON CONFLICT (page, scene)` and needs exactly that index — so a non-release
- * code is cached under the page `<env>:<page>` (`cachePage`). No real page
- * contains a colon, so the two never collide, and a rolled-back image simply
- * never looks those rows up.
+ * `ON CONFLICT (page, scene)` and needs exactly that index. A versioned page
+ * key includes the AppID, environment and route. An unscoped legacy row has
+ * no trustworthy owner and is deliberately never used as a fallback.
  */
 
 /** Where the generated PNGs live under the storage root. */
@@ -82,17 +82,12 @@ async function spendMint(ctx: Ctx): Promise<void> {
   );
 }
 
-/** The page column a code is cached under: the page itself for `release`, `<env>:<page>` otherwise. */
-export function cachePage(page: string, env: MiniCodeEnvVersion): string {
-  return env === 'release' ? page : `${env}:${page}`;
-}
-
-async function miniConfigured(ctx: Ctx): Promise<boolean> {
-  const [mini, core] = await Promise.all([
-    ctx.config.get(wechatMiniConfig),
-    ctx.config.get(wechatConfig),
-  ]);
-  return mini.enabled && core.miniAppId.trim() !== '' && core.miniAppSecret.trim() !== '';
+// Keep the page key within varchar(128) even at the maximum AppID length.
+export function cachePage(page: string, env: MiniCodeEnvVersion, appId: string): string {
+  const key = createHash('sha256')
+    .update(JSON.stringify([appId, page]))
+    .digest('hex');
+  return `v2:${env}:${key}`;
 }
 
 /**
@@ -135,12 +130,17 @@ async function mintOrReuse(
   key: { page: string; scene: string },
 ): Promise<MiniCodeResult> {
   const { scene } = key;
-  const env = (await ctx.config.get(wechatMiniConfig)).codeEnvVersion;
-  const cacheKey = { page: cachePage(key.page, env), scene };
+  const [mini, core] = await Promise.all([
+    ctx.config.get(wechatMiniConfig),
+    ctx.config.get(wechatConfig),
+  ]);
+  const env = mini.codeEnvVersion;
+  const cacheKey = { page: cachePage(key.page, env, core.miniAppId), scene };
   const cached = await repo.findByPageScene(ctx.db, cacheKey);
   if (cached) return { url: cached.url };
 
-  if (!(await miniConfigured(ctx))) throw new DomainError('AUTH_WECHAT_NOT_CONFIGURED');
+  if (!mini.enabled || !core.miniAppId.trim() || !core.miniAppSecret.trim())
+    throw new DomainError('AUTH_WECHAT_NOT_CONFIGURED');
   await spendMint(ctx);
 
   const result = await getWechatClient(ctx).callBytes('mini', {
@@ -170,6 +170,9 @@ async function mintOrReuse(
     throw new DomainError('WECHAT_MINI_CODE_FAILED', { details: { errcode: 0 } });
   }
 
+  // The client also reads config. Do not store a result across a concurrent AppID change.
+  if ((await ctx.config.get(wechatConfig)).miniAppId !== core.miniAppId)
+    throw new DomainError('WECHAT_MINI_CODE_FAILED');
   const { storage } = await resolveStorage(ctx);
   const stored = await storage.put(result.bytes, {
     directory: DIRECTORY,

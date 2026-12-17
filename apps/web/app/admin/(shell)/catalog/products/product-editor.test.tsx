@@ -285,6 +285,39 @@ describe('商品编辑器', () => {
     });
   });
 
+  it('#125/#126 — removes the default tag, renames the remaining value in its cell and saves the same SKU', async () => {
+    const calls = stubApi();
+    renderAdmin(withStubAssets(<ProductEditorPage productId="1" />), { identity: editor });
+    await screen.findByLabelText('库存 2');
+    const tags = screen.getByLabelText('规格值 1').closest('.ant-select')!;
+    await userEvent.click(tags.querySelector<HTMLElement>('.ant-select-selection-item-remove')!);
+    await waitFor(() => expect(screen.queryByLabelText('库存 2')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('库存 1')).toHaveValue('4');
+    await userEvent.click(screen.getByLabelText('修改尺码：XL'));
+    const input = screen.getByLabelText('新尺码值');
+    await userEvent.clear(input);
+    await userEvent.type(input, '加大码{Enter}');
+    expect(await screen.findByLabelText('修改尺码：加大码')).toBeInTheDocument();
+    expect(tags).toHaveTextContent('加大码');
+    await userEvent.click(screen.getByRole('button', { name: zhName('保存') }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === 'PUT')?.body).toMatchObject({
+        specs: [{ name: '尺码', values: [{ value: '加大码' }] }],
+        skus: [
+          {
+            skuCode: 'TS-001-XL',
+            specValues: { 尺码: '加大码' },
+            price: '42.00',
+            stock: 4,
+            expectedStock: 4,
+            isDefault: true,
+          },
+        ],
+      }),
+    );
+    expect(calls.some((call) => call.url.includes('sku-matrix'))).toBe(false);
+  });
+
   it('puts 预售、拼单与秒杀 with the prices, above 详情', async () => {
     stubApi();
     renderAdmin(withStubAssets(<ProductEditorPage productId="1" />), { identity: editor });

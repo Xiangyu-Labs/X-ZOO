@@ -38,6 +38,30 @@ describe('设置', () => {
     expect(taroFake.calls.some((call) => call.api === 'showModal')).toBe(true);
   });
 
+  it('does not claim remote revocation after a failure and lets the shopper retry', async () => {
+    signIn();
+    let offline = true;
+    serveApi({
+      'DELETE /api/v1/auth/sessions': () =>
+        offline
+          ? { status: 500, body: { code: 'INTERNAL', message: '不可用' } }
+          : { body: { revoked: 2 } },
+    });
+    await renderPage(<SettingsPage />);
+    const button = screen.getByRole('button', { name: '退出全部设备' });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(taroFake.calls).toContainEqual({
+        api: 'showToast',
+        args: expect.objectContaining({ title: '未能确认全部设备退出，请检查网络后重试' }),
+      }),
+    );
+    expect(useSession.getState().session.status).toBe('signed-in');
+    offline = false;
+    fireEvent.click(button);
+    await waitFor(() => expect(useSession.getState().session.status).toBe('signed-out'));
+  });
+
   it('keeps the session when the confirmation is cancelled', async () => {
     signIn();
     taroFake.modalConfirm = false;

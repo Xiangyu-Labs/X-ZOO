@@ -232,6 +232,13 @@
       "when": 1794918082954,
       "tag": "0032_missing_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797471426275,
+      "tag": "0033_durable_delivery_receipts",
+      "breakpoints": true
     }
   ]
 }

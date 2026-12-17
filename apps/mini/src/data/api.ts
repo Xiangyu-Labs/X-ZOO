@@ -54,9 +54,11 @@ export const api = createApiClient({
   transport: renewingTransport(serverClockTransport(platform.api.transport), {
     renew: (sent) => auth.renew(sent),
     accepted: (token) => auth.accepted(token),
+    rejected: (sent) => {
+      if (sent === auth.getToken()) auth.onUnauthorized();
+    },
   }),
   platform: platform.api.clientPlatform,
   clientVersion: CLIENT_VERSION,
   getToken: () => auth.getToken(),
-  onUnauthorized: () => auth.onUnauthorized(),
 });

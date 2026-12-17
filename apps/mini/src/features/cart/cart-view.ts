@@ -6,7 +6,10 @@ export type CartList = ResponseOf<'cart.list'>;
 export type CartItem = CartList['items'][number];
 export type ApplicableCoupons = ResponseOf<'coupon.applicableList'>;
 
-/** The cart page reads the whole cart at once: the contract's page-size ceiling. */
+// The cart holds 300 rows, but coupon and checkout bodies accept at most 200.
+export const CHECKOUT_LIMIT = 200;
+
+/** One page at the contract's page-size ceiling. */
 export const CART_QUERY = { query: { pageSize: 100 } } as const;
 
 /** The rows that can be checked out, and the greyed-out rest (失效商品). */
@@ -113,7 +116,7 @@ export function couponLines(list: CartList): { productId: string; amount: string
   const lines = list.items
     .filter((item) => item.available && item.isSelected)
     .map((item) => ({ productId: item.productId, amount: item.subtotal }));
-  return lines.length > 0 ? lines : null;
+  return lines.length > 0 && lines.length <= CHECKOUT_LIMIT ? lines : null;
 }
 
 /**

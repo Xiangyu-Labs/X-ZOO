@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NotificationChannel } from '@shop/contracts/notification/schemas';
 import type { Tx } from '@shop/db';
 import { recordEffect, recordEffectOutcome, type Effect } from '../effects';
@@ -7,6 +8,10 @@ import * as repo from './notification.repo';
 import type { NotificationChannels } from './notification.repo';
 import { findNotificationEvent, type NotificationEvent } from './notification.registry';
 import {
+  DELIVERY_UNCERTAIN,
+  DELIVERY_IN_PROGRESS,
+  wechatCode,
+  smsCode,
   failedChannelsInWords,
   IN_APP_WRITE_FAILED,
   outcomeOfThrown,
@@ -46,9 +51,9 @@ import { placeholdersIn, render, renderRoute } from './notification.render';
  *    code *and* the aggregate (`order_paid:order:1024`), which is what makes
  *    two different notifications about the same order two rows and the same
  *    notification twice one row.
- * 2. **Delivery** is at-least-once, because the ledger retries. So each channel
- *    claims a Redis key before it sends and keeps it if it succeeds; a replay
- *    re-sends only the channels that have not claimed.
+ * 2. **Dispatch** is at-least-once. External sends reserve a durable ticket
+ *    before calling the provider. Only an affirmative reply is proof;
+ *    interrupted calls must be reconciled, not silently retried or accepted.
  * 3. **The in-app copy** is written inside the same short transaction that
  *    claims its key, so a crash between the two cannot duplicate a message in
  *    somebody's inbox.
@@ -109,50 +114,11 @@ export async function notify(tx: Tx, ctx: Ctx, input: NotifyInput): Promise<bool
 // the per-channel claim
 // ---------------------------------------------------------------------------
 
-/**
- * Long enough to outlive the ledger's whole retry schedule (8 attempts, backoff
- * capped at 30 minutes ≈ 2 hours) with room for a parked row an operator
- * re-queues the next morning.
- */
-const CLAIM_TTL_SECONDS = 7 * 24 * 3600;
-
 function claimKey(scopeId: string, channel: NotificationChannel, recipient: number | null): string {
   return `notify:sent:${scopeId}:${channel}:${recipient ?? 'none'}`;
 }
 
-/**
- * `SET key 1 NX EX` — true when this attempt is the one that may send.
- *
- * A Redis outage makes every claim succeed (`claim` returns `true` on error),
- * which risks a duplicate message rather than losing one. That is the right way
- * round for a notification: a customer who gets "your order shipped" twice is
- * annoyed, one who never gets it phones support.
- */
-async function claim(ctx: Ctx, key: string): Promise<boolean> {
-  try {
-    const result = await ctx.redis.set(key, '1', 'EX', CLAIM_TTL_SECONDS, 'NX');
-    return result === 'OK';
-  } catch (error) {
-    ctx.logger.warn({ err: error, key }, 'notification claim failed, sending anyway');
-    return true;
-  }
-}
-
-/** Hands the claim back so the next attempt may try again. */
-async function release(ctx: Ctx, key: string): Promise<void> {
-  try {
-    await ctx.redis.del(key);
-  } catch {
-    // The key expires on its own; a failed delete costs one lost retry at worst.
-  }
-}
-
-/**
- * Which channels of one fan-out hold a claim, i.e. went out within the last
- * {@link CLAIM_TTL_SECONDS}. Only the send log's fallback for a row written
- * before fan-outs recorded their outcome: a missing claim cannot tell "never
- * sent" from "sent and expired", so the log calls those channels 未知.
- */
+// Fallback for old log rows. A legacy Redis marker alone never proves delivery.
 export async function readClaimedChannels(
   ctx: Ctx,
   scopeId: string,
@@ -162,17 +128,11 @@ export async function readClaimedChannels(
   const keys = channels.flatMap((channel) =>
     recipients.map((recipient) => ({ channel, key: claimKey(scopeId, channel, recipient) })),
   );
-  if (keys.length === 0) return [];
-  try {
-    const values = await ctx.redis.mget(keys.map((entry) => entry.key));
-    const sent = new Set<NotificationChannel>();
-    values.forEach((value, index) => {
-      if (value !== null) sent.add(keys[index]!.channel);
-    });
-    return [...sent];
-  } catch {
-    return [];
-  }
+  const sent = await repo.sentKeys(
+    ctx.db,
+    keys.map((entry) => entry.key),
+  );
+  return [...new Set(keys.filter((entry) => sent.has(entry.key)).map((entry) => entry.channel))];
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +184,7 @@ export async function fanOut(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
     skipped: report.skipped,
     failed: report.failed,
   };
-  await recordEffectOutcome(ctx, effect.id, outcome);
+  await recordEffectOutcome(ctx, effect, outcome);
 
   if (report.failed.length > 0) {
     // The ledger keeps the raw reasons for 技术详情; staff read the summary.
@@ -320,19 +280,48 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
     for (const channel of ['wechatOa', 'wechatMini', 'sms'] as const) {
       if (!event.channels.includes(channel)) continue;
       const key = claimKey(effect.scopeId, channel, userId);
-      if (!(await claim(ctx, key))) {
-        // The claim is only kept by a send that succeeded, so an earlier
-        // attempt of this same effect delivered it.
-        report.sent.push(channel);
+      if (effect.attempts === 1 && !channels[channel]?.enabled) {
+        report.skipped.push({ channel, reason: 'channel disabled' });
         continue;
       }
-      const outcome = await runChannel(ctx, channel, { event, channels, userId, data });
-      if (outcome.kind === 'sent') {
-        report.sent.push(channel);
-      } else {
-        await release(ctx, key);
-        if (outcome.kind === 'failed') report.failed.push({ channel, reason: outcome.reason });
-        else report.skipped.push({ channel, reason: outcome.reason });
+      try {
+        const ticket = randomUUID();
+        const now = ctx.clock.now();
+        // During a rolling upgrade an old worker may already have started
+        // this external call. Its old SET NX marker is ambiguous, not a receipt.
+        const legacy = effect.attempts > 1 && (await ctx.redis.get(key)) === '1';
+        const owned = await repo.reserveDeliveries(ctx.db, [
+          {
+            key,
+            ticket,
+            effectId: effect.id,
+            state: legacy ? 'uncertain' : 'sending',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+        if (!owned.has(key) || legacy) {
+          const prior = await repo.priorDelivery(ctx.db, key, now);
+          if (prior === 'sent') report.sent.push(channel);
+          else
+            report.failed.push({
+              channel,
+              reason: prior === 'sending' ? DELIVERY_IN_PROGRESS : DELIVERY_UNCERTAIN,
+            });
+          continue;
+        }
+        const outcome = await runChannel(ctx, channel, { event, channels, userId, data });
+        const state =
+          outcome.kind === 'sent' ? 'sent' : outcome.kind === 'uncertain' ? 'uncertain' : null;
+        if (!(await repo.finishDelivery(ctx.db, key, ticket, state, ctx.clock.now()))) {
+          report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
+        } else if (outcome.kind === 'sent') report.sent.push(channel);
+        else if (outcome.kind === 'skipped')
+          report.skipped.push({ channel, reason: outcome.reason });
+        else report.failed.push({ channel, reason: outcome.reason });
+      } catch (error) {
+        ctx.logger.warn({ err: error, key }, 'notification delivery receipt unavailable');
+        report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
       }
     }
   }
@@ -348,29 +337,30 @@ async function runChannel(
     userId: number | null;
     data: Record<string, string>;
   },
-): Promise<ChannelOutcome> {
+): Promise<ChannelOutcome | { kind: 'uncertain'; reason: string }> {
   try {
     if (channel === 'wechatOa') return await sendWechatOa(ctx, input);
     if (channel === 'wechatMini') return await sendWechatMini(ctx, input);
-    return await sendSms(ctx, input);
+    const result = await sendSms(ctx, input);
+    if (result.kind === 'failed' && ['THREW', 'TRANSPORT'].includes(smsCode(result.reason) ?? '')) {
+      return { kind: 'uncertain', reason: DELIVERY_UNCERTAIN };
+    }
+    return result;
   } catch (error) {
-    // A transport failure (DNS, TLS, timeout) is what a retry fixes, and the
-    // clients throw for it; they also throw a refused token and a missing
-    // AppSecret, which `outcomeOfThrown` tells apart so 发送记录 says which.
-    return outcomeOfThrown(channel, error);
+    const result = outcomeOfThrown(channel, error);
+    if (result.kind === 'failed' && wechatCode(result.reason) === null) {
+      ctx.logger.warn({ err: error, channel }, 'notification provider result unconfirmed');
+      return { kind: 'uncertain', reason: DELIVERY_UNCERTAIN };
+    }
+    return result;
   }
 }
 
 /**
  * Writes the in-app copies and pushes them to any connected bell.
  *
- * The claim is taken per recipient, so an admin who joined after the first
- * attempt still gets the message on the retry, and one who already has it does
- * not get a second copy. The insert and the claim are ordered claim-then-insert
- * so a crash in between loses a message rather than duplicating one — the
- * ledger will not re-send a claimed channel, but the operator can see the
- * parked row, and a duplicated 新订单 badge is the failure people actually
- * complain about.
+ * The message and proof are one transaction. A failed insert leaves neither;
+ * a retry writes only the missing recipients and pushes only the new rows.
  */
 async function deliverInApp(
   ctx: Ctx,
@@ -384,19 +374,6 @@ async function deliverInApp(
   },
 ): Promise<void> {
   const { event, channels, data, recipients, report } = args;
-  const claimed: number[] = [];
-  for (const recipient of recipients) {
-    const key = claimKey(args.effect.scopeId, 'inApp', recipient);
-    if (await claim(ctx, key)) claimed.push(recipient);
-  }
-  if (claimed.length === 0) {
-    // Every recipient's claim is held, and only a written copy keeps one (a
-    // failed insert hands them back below): an earlier attempt of this effect
-    // delivered to all of them.
-    report.sent.push('inApp');
-    return;
-  }
-
   const { title, content } = renderInApp(event, channels, data);
   // A placeholder with nothing behind it renders empty (NOTIF-005), which keeps
   // the message readable but hides the sender's bug: say so where an operator
@@ -418,30 +395,34 @@ async function deliverInApp(
   }
   const now = ctx.clock.now();
 
-  let rows: Awaited<ReturnType<typeof repo.insertMessages>>;
-  try {
-    rows = await ctx.withTx((tx) =>
-      repo.insertMessages(
-        tx,
-        claimed.map((recipient) => ({
-          code: event.code,
-          audience: event.audience,
-          ...(event.audience === 'user' ? { userId: recipient } : { adminId: recipient }),
-          title,
-          content,
-          data: { ...data, ...(link === '' ? {} : { link }), ...(route ? { route } : {}) },
-        })),
-        now,
-      ),
+  const rows = await ctx.withTx(async (tx) => {
+    const ids = [...new Set(recipients)].sort((a, b) => a - b);
+    const keyOf = (recipient: number) => claimKey(args.effect.scopeId, 'inApp', recipient);
+    const inserted = await repo.reserveDeliveries(
+      tx,
+      ids.map((id) => ({
+        key: keyOf(id),
+        ticket: randomUUID(),
+        effectId: args.effect.id,
+        state: 'sent',
+        createdAt: now,
+        updatedAt: now,
+      })),
     );
-  } catch (error) {
-    // Nothing was written, so the claims go back: kept, they would make the
-    // retry skip these recipients and the send log call the copy delivered.
-    for (const recipient of claimed) {
-      await release(ctx, claimKey(args.effect.scopeId, 'inApp', recipient));
-    }
-    throw error;
-  }
+    const claimed = ids.filter((id) => inserted.has(keyOf(id)));
+    return repo.insertMessages(
+      tx,
+      claimed.map((recipient) => ({
+        code: event.code,
+        audience: event.audience,
+        ...(event.audience === 'user' ? { userId: recipient } : { adminId: recipient }),
+        title,
+        content,
+        data: { ...data, ...(link === '' ? {} : { link }), ...(route ? { route } : {}) },
+      })),
+      now,
+    );
+  });
   report.sent.push('inApp');
 
   if (event.audience !== 'admin') return;

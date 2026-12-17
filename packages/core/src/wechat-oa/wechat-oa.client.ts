@@ -56,6 +56,37 @@ export async function publishMenu(ctx: Ctx, buttons: WechatMenuButton[]): Promis
   );
 }
 
+// Compare only the action fields WeChat preserves. The provider can add empty
+// sub_button arrays and metadata, neither of which changes the menu.
+function actions(buttons: WechatMenuButton[]): unknown[] {
+  return buttons.map((b) =>
+    b.sub_button?.length
+      ? [b.name, actions(b.sub_button)]
+      : [b.name, b.type, b.url, b.key, b.appid, b.pagepath],
+  );
+}
+
+export async function remoteMenuMatches(ctx: Ctx, buttons: WechatMenuButton[]): Promise<boolean> {
+  try {
+    const result = await oaCall<Envelope & { menu?: { button?: WechatMenuButton[] } }>(
+      ctx,
+      { method: 'GET', path: '/cgi-bin/menu/get' },
+      '核对菜单',
+    );
+    const actual = result.menu?.button;
+    if (!Array.isArray(actual)) throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+    return JSON.stringify(actions(actual)) === JSON.stringify(actions(buttons));
+  } catch (error) {
+    // 46003 is a definite "menu does not exist", unlike a transport failure.
+    if (
+      error instanceof DomainError &&
+      (error.details as { errcode?: number } | undefined)?.errcode === 46003
+    )
+      return false;
+    throw error;
+  }
+}
+
 export async function deleteRemoteMenu(ctx: Ctx): Promise<void> {
   await oaCall(ctx, { method: 'GET', path: '/cgi-bin/menu/delete' }, '删除菜单');
 }

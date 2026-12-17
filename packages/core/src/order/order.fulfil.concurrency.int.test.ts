@@ -451,7 +451,7 @@ describe('shipping while a refund is approved for the same line', () => {
     }
   });
 
-  it('lets both through when there is room for both, and the roll-up still says fulfilled', async () => {
+  it('lets both through when there is room but does not finish on a reversible hold', async () => {
     const product = await makeProduct();
     const company = await makeExpressCompany();
     const placed = await paidOrder([{ ...product, quantity: 2 }]);
@@ -479,16 +479,13 @@ describe('shipping while a refund is approved for the same line', () => {
     expect(item.shippedQuantity).toBe(1);
     expect(item.refundedQuantity).toBe(1);
 
-    // One unit sent, one refunded: nothing is outstanding, so the order is done
-    // rather than stuck in 部分发货.
-    const row = await orderRow(placed.orderId);
-    if (row.status === 'shipped') {
-      expect(row.fulfillmentStatus).toBe('fulfilled');
-    } else {
-      // The refund committed after the roll-up was computed; 一键发货 finishes it.
-      await order.adminShip(asAdmin(adminId), { id: String(placed.orderId) }, shipBody(company));
-      expect((await orderRow(placed.orderId)).fulfillmentStatus).toBe('fulfilled');
-    }
+    // This fixture represents approval only. It blocks the warehouse, not
+    // the buyer's right to withdraw. The settlement is covered in refund.int.
+    expect(await orderRow(placed.orderId)).toMatchObject({
+      status: 'paid',
+      fulfillmentStatus: 'partially_fulfilled',
+      autoReceiveAt: null,
+    });
   });
 });
 

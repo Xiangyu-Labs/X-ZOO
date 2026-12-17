@@ -7,7 +7,7 @@ import { ListHead, routeLink } from '../shared/list-head';
 import type { BlockProps } from '../shared/types';
 import { CampaignCards } from './campaign-cards';
 import type { CampaignListData } from './groupbuy-list';
-import { presaleCountdown, useTicking } from './presale-list';
+import { campaignAction, presaleCountdown, useTicking } from './presale-list';
 import styles from './campaign-list.module.scss';
 
 /**
@@ -26,11 +26,7 @@ export function FlashSaleList({
   host,
 }: BlockProps<FlashSaleListProps, CampaignListData<FlashSaleSummary>>) {
   const campaigns = data?.campaigns ?? [];
-  const anyUpcoming = campaigns.some((campaign) => notStarted(campaign, host?.serverNow?.()));
-  const now = useTicking(
-    host?.serverNow,
-    (props.showCountdown || anyUpcoming) && campaigns.length > 0 && host?.hidden !== true,
-  );
+  const now = useTicking(host?.serverNow, campaigns.length > 0 && host?.hidden !== true);
   if (campaigns.length === 0 && !host?.canvas) return null;
   return (
     <BlockFrame type="flashSaleList" frame={props.style}>
@@ -50,7 +46,6 @@ export function FlashSaleList({
           layout={props.layout}
           resolveImage={host?.resolveImage}
           cards={campaigns.map((campaign) => {
-            const upcoming = notStarted(campaign, now ?? undefined);
             return {
               id: campaign.activityId,
               title: campaign.title,
@@ -59,14 +54,13 @@ export function FlashSaleList({
               originalPrice: campaign.originalPrice,
               badge: '秒杀',
               priceLabel: '秒杀价',
-              note: campaign.canBuy || upcoming ? '' : '已抢光',
+              note: '',
               extra: props.showCountdown ? (
                 <Text className={styles.countdown} data-countdown={campaign.activityId}>
                   {presaleCountdown(campaign, now)}
                 </Text>
               ) : undefined,
-              action: upcoming ? '即将开始' : '去抢购',
-              actionMuted: upcoming,
+              ...campaignAction(campaign, now, '去抢购', '已抢光'),
               onTap:
                 onLink &&
                 (() =>
@@ -80,12 +74,4 @@ export function FlashSaleList({
       )}
     </BlockFrame>
   );
-}
-
-/**
- * Not started yet, on the server's clock; with no clock (a test, a host
- * without one), on the device's — only to pick the button's words.
- */
-function notStarted(campaign: Pick<FlashSaleSummary, 'startAt'>, now: number | undefined): boolean {
-  return Date.parse(campaign.startAt) > (now ?? Date.now());
 }
