@@ -39,7 +39,7 @@ export function VideoPlayer({
 }: VideoPlayerProps) {
   const [playing, setPlaying] = useState(false);
   const covered = useOverlayStore((state) => state.open > 0);
-  if (playing && !active) setPlaying(false);
+  if (playing && (!active || covered)) setPlaying(false);
   const url = assetUrl(src);
   const cover = assetUrl(poster ?? null);
   const live = playing && active && !covered && url !== null;

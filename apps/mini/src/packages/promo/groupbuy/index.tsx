@@ -2,12 +2,13 @@ import { Swiper, SwiperItem, Text, View } from '@tarojs/components';
 import { useInfiniteRouteQuery, useRouteQuery } from '@shop/api-client/react';
 import { activityCard, activityPhase } from '@/features/promo/activity';
 import { parseQuery } from '@/lib/query';
+import { useActivityWindows } from '@/features/promo/use-activity-windows';
 import { serverNow } from '@/lib/server-clock';
 import { decodeEnter, navigate, useShare } from '@/platform';
 import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
 import { Image } from '@/ui/image';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listActivityId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { Pressable } from '@/ui/pressable';
 import { ProductCard } from '@/ui/product-card';
@@ -39,6 +40,7 @@ export default function GroupbuyListPage() {
   const slides = banners.data?.items ?? [];
   const participants = summary.data?.participants ?? 0;
 
+  useActivityWindows(list);
   return (
     <PageShell title="拼团">
       <View className="groupbuy-list" id="groupbuy-list">
@@ -75,11 +77,13 @@ export default function GroupbuyListPage() {
         </View>
         <InfiniteList
           query={list}
-          itemKey={(card) => card.activityId}
+          itemKey={listActivityId}
           className="groupbuy-list__items"
           renderItem={(card) => {
             const { product, activityPrice } = activityCard(card);
             const phase = activityPhase(card, serverNow());
+            if (phase === 'ended') return <Text>{card.title} · 已结束</Text>;
+
             return (
               <ProductCard
                 product={product}

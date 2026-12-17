@@ -1198,6 +1198,7 @@ export type StorefrontProduct = z.infer<typeof storefrontProduct>;
 
 /** The SKU matrix on its own, for the cart popup. */
 export const productSkuMatrix = z.object({
+  canAddToCart: z.boolean().optional(),
   minPurchaseQuantity: z.number().int().positive().optional(),
   purchaseLimitMode: productPurchaseLimitMode.optional(),
   purchaseLimitQuantity: z.number().int().nonnegative().nullable().optional(),

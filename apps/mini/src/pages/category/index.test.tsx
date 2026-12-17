@@ -5,7 +5,7 @@ import { useAppConfigStore } from '@/app-config';
 import { navigate } from '@/platform';
 import { startSession, useSession } from '@/session/session';
 import { appConfigFixture } from '@/test/app-config-fixture';
-import { cartItemFixture } from '@/test/cart-fixture';
+import { cartItemFixture, cartListFixture } from '@/test/cart-fixture';
 import {
   cardFixture,
   categoryTreeFixture,
@@ -186,6 +186,7 @@ describe('分类', () => {
       'GET /api/v1/cart/count': () => ({
         body: { items: 0, quantity: 0, availableCount: 0, unavailableCount: 0 },
       }),
+      'GET /api/v1/cart': () => ({ body: cartListFixture([]) }),
       'GET /api/v1/catalog/products/12/skus': () => ({ body: skuMatrixFixture }),
       'GET /api/v1/catalog/products/31/skus': () => ({
         body: {
@@ -232,6 +233,44 @@ describe('分类', () => {
       }),
     );
   });
+
+  it.each([0, 2])(
+    'checks the cart before deciding on a multi-unit minimum (in cart: %i)',
+    async (quantity) => {
+      taroFake.storage.set('shop.session.token', 't1');
+      const row = cartItemFixture({ productId: '31', skuId: '301', quantity: quantity || 2 });
+      const seen = serveApi({
+        ...tree,
+        ...products,
+        'GET /api/v1/cart/count': () => ({
+          body: { items: 0, quantity: 0, availableCount: 0, unavailableCount: 0 },
+        }),
+        'GET /api/v1/catalog/products/31/skus': () => ({
+          body: { ...singleSkuMatrix('31'), minPurchaseQuantity: 2 },
+        }),
+        'GET /api/v1/cart': () => ({ body: cartListFixture(quantity ? [row] : []) }),
+        'POST /api/v1/cart/items': () => ({
+          status: 201,
+          body: {
+            item: row,
+            cart: { items: 1, quantity: quantity + 1, availableCount: 1, unavailableCount: 0 },
+          },
+        }),
+      });
+      await startSession();
+      await renderPage(<Category />);
+      const oil = (await screen.findByText('温感按摩油')).closest('[role="link"]') as HTMLElement;
+      fireEvent.click(within(oil).getByRole('button', { name: /加入购物车/ }));
+      const added = () =>
+        seen.filter((r) => r.key === 'POST /api/v1/cart/items').map((r) => r.body);
+      if (!quantity) {
+        const sheet = await screen.findByRole('dialog');
+        expect(added()).toEqual([]);
+        fireEvent.click(within(sheet).getByRole('button', { name: '加入购物车' }));
+      }
+      await waitFor(() => expect(added()).toEqual([{ skuId: '301', quantity: quantity ? 1 : 2 }]));
+    },
+  );
 
   it('adds a one-SKU product at once and opens the SkuSheet for one with specs', async () => {
     taroFake.storage.set('shop.session.token', 't1');

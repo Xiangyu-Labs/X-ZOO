@@ -1,6 +1,6 @@
 import { flashSalePrices } from './catalog.flashsale';
 import { Money } from '../kernel/money';
-import { storefrontProductPromotion } from './catalog.promotion';
+import { cartBlockedProductIds, storefrontProductPromotion } from './catalog.promotion';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type {
   FavoriteAddBatchBody,
@@ -224,7 +224,7 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
 
     const current = campaign.promotion;
     const buyable = current.skus.filter((sku) => sku.stock >= row.minPurchaseQuantity);
-    if (current.kind === 'flashsale' && current.skus.length === 0) {
+    if (current.kind === 'flashsale' && buyable.length === 0) {
       campaign.promotion = null;
     } else {
       const offers = current.kind === 'flashsale' && buyable.length ? buyable : current.skus;
@@ -292,6 +292,7 @@ export async function productSkus(
   ctx: Ctx,
   input: { id: string },
 ): Promise<{
+  canAddToCart: boolean;
   minPurchaseQuantity: number;
   purchaseLimitMode: 'none' | 'per_order' | 'lifetime';
   purchaseLimitQuantity: number | null;
@@ -318,6 +319,9 @@ export async function productSkus(
   return {
     productId: String(productId),
     specMode: row.specMode,
+    canAddToCart:
+      toProductCard(row, []).canAddToCart &&
+      !(await cartBlockedProductIds(ctx, [productId])).has(productId),
     minPurchaseQuantity: row.minPurchaseQuantity,
     purchaseLimitMode: row.kind === 'virtual_card' ? 'per_order' : row.purchaseLimitMode,
     purchaseLimitQuantity: row.kind === 'virtual_card' ? 1 : row.purchaseLimitQuantity,

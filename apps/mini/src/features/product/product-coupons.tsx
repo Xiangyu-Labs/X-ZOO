@@ -58,6 +58,20 @@ export function ProductCoupons({
     void refetch();
   }, [signedIn, refetch]);
 
+  // The product page may have prefetched anonymously before this component
+  // mounted, so observing a signed-in transition alone is insufficient.
+  const anonymous = signedIn && list.data?.items.some((item) => item.canClaim === null) === true;
+  const refreshing = useRef<string | null>(null);
+  useEffect(() => {
+    if (!anonymous) {
+      refreshing.current = null;
+      return;
+    }
+    if (refreshing.current === productId || list.isFetching) return;
+    refreshing.current = productId;
+    void refetch();
+  }, [anonymous, productId, refetch, list.isFetching]);
+  if (anonymous) return null;
   const coupons = list.data?.items ?? [];
   if (coupons.length === 0) return null;
 

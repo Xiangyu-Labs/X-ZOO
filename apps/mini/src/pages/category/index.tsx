@@ -26,7 +26,7 @@ import { navigate, scrollPageToTop, useShare } from '@/platform';
 import { Empty } from '@/ui/empty';
 import { ErrorBlock } from '@/ui/error-block';
 import { Image } from '@/ui/image';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { Pressable } from '@/ui/pressable';
 import { ProductCard } from '@/ui/product-card';
@@ -182,7 +182,7 @@ function Pane({ top, showSub }: { top: TopCategory; showSub: boolean }) {
       ) : null}
       <InfiniteList
         query={products}
-        itemKey={(product) => product.id}
+        itemKey={listId}
         renderItem={(product) => (
           <ProductCard
             product={product}

@@ -27,6 +27,18 @@ describe('Countdown', () => {
     expect(remainingUntil(NOW - 5000, NOW).total).toBe(0);
   });
 
+  it('keeps a positive fractional second live and notifies only at the exact deadline', () => {
+    const done = vi.fn();
+    render(<Countdown endsAt={new Date(NOW + 400).toISOString()} onEnd={done} />);
+    expect(screen.getByRole('timer').textContent).toBe('00:00:01');
+    act(() => vi.advanceTimersByTime(399));
+    expect(done).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('已结束')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('ticks each second and calls onEnd once at zero', () => {
     const onEnd = vi.fn();
     render(<Countdown endsAt="2026-09-23T10:00:03+08:00" onEnd={onEnd} />);

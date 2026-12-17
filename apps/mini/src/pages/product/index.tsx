@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button as TaroButton, Swiper, SwiperItem, Text, View } from '@tarojs/components';
 import { isApiError, type ResponseOf } from '@shop/api-client';
-import { routeKey, useRouteMutation, useRouteQuery } from '@shop/api-client/react';
+import { routeKey, routeQueryKey, useRouteMutation, useRouteQuery } from '@shop/api-client/react';
 import { useDisplay } from '@/app-config';
 import { useRefetchOnShow } from '@/data/use-refetch-on-show';
 import { useCartCount } from '@/data/cart';
@@ -48,7 +49,7 @@ import { VideoPlayer } from '@/ui/video-player';
 import { ProductCardSkeleton, Skeleton } from '@/ui/skeleton';
 import './index.scss';
 import { errorMessage } from '@/lib/error-message';
-import { strikePrice } from '@/lib/money';
+import { strikePrice, toCents } from '@/lib/money';
 
 type Product = ResponseOf<'catalog.productDetail'>;
 
@@ -143,7 +144,13 @@ export default function ProductPage() {
       </PageShell>
     );
   }
-  return <Detail product={product.data} reload={() => refetch().then((read) => read.data)} />;
+  return (
+    <Detail
+      key={product.data.id}
+      product={product.data}
+      reload={() => refetch().then((read) => read.data)}
+    />
+  );
 }
 
 function Detail({
@@ -159,7 +166,33 @@ function Detail({
   const cartCount = useCartCount();
   const contact = useContactIcon(sessionFromOf('product', product.id));
   // The campaign the product is sold under now, from the product itself; `null` is final.
-  const currentPromotion = product.promotion;
+  const queryClient = useQueryClient();
+  const [skuId, setSkuId] = useState<string | undefined>(undefined);
+  const currentPromotion = useMemo(() => {
+    const promotion = product.promotion;
+    if (!promotion || promotion.kind !== 'flashsale') return promotion;
+    const own = new Map(product.skus.map((sku) => [sku.id, sku]));
+    const valid = promotion.skus.filter((sku) => {
+      const regular = own.get(sku.skuId);
+      return (
+        regular &&
+        Math.min(regular.stock, sku.stock) >= product.minPurchaseQuantity &&
+        toCents(sku.price) < toCents(regular.price)
+      );
+    });
+    const cheapest = valid.reduce<(typeof valid)[number] | undefined>(
+      (best, sku) => (!best || toCents(sku.price) < toCents(best.price) ? sku : best),
+      undefined,
+    );
+    return cheapest && promotion.canBuy
+      ? {
+          ...promotion,
+          skus: valid,
+          price: cheapest.price,
+          originalPrice: own.get(cheapest.skuId)!.price,
+        }
+      : null;
+  }, [product.promotion, product.skus, product.minPurchaseQuantity]);
   const [, setActivityVersion] = useState(0);
   const activity: ProductActivity | undefined =
     currentPromotion && Date.parse(currentPromotion.endAt) > serverNow()
@@ -182,7 +215,6 @@ function Detail({
       : undefined;
   const backToTop = useSectionReturn('#product-description');
   const [activitySheet, setActivitySheet] = useState(false);
-  const [skuId, setSkuId] = useState<string | undefined>(undefined);
   // A 拼团 is read, signed in, for the shopper's own open team on it (`myOpenGroupId`): they go
   // to it instead of starting a second one.
   const signedIn = useSignedIn();
@@ -218,13 +250,47 @@ function Detail({
   // 限时秒杀 is an ordinary order the server prices at the 秒杀价: the ordinary SKU sheet, with
   // the 秒杀价 on the SKUs that have one, so the sheet says what checkout will charge.
   const flashSale = activity?.kind === 'flashsale';
-  const flashPrices = new Map(
-    flashSale ? (activityDetail?.skus ?? []).map((sku) => [sku.skuId, sku.price]) : [],
+  const flashPrices = useMemo(
+    () =>
+      new Map(flashSale ? (activityDetail?.skus ?? []).map((sku) => [sku.skuId, sku.price]) : []),
+    [flashSale, activityDetail?.skus],
   );
-  const sheetSkus = flashSale
-    ? product.skus.map((sku) => ({ ...sku, price: flashPrices.get(sku.id) ?? sku.price }))
-    : product.skus;
-  const activityStrike = activityPrice ? strikePrice(activityPrice, singlePrice) : null;
+  const matrix = useMemo(
+    () => ({
+      specs: product.specs,
+      skus: flashSale
+        ? product.skus.map((sku) => ({ ...sku, price: flashPrices.get(sku.id) ?? sku.price }))
+        : product.skus,
+    }),
+    [product.specs, product.skus, flashSale, flashPrices],
+  );
+  const selectedRegular = flashSale && skuId !== undefined && !selectedActivitySku;
+  const activityStrike = activityPrice
+    ? strikePrice(
+        activityPrice,
+        selectedActivitySku?.originalPrice ?? activityDetail?.originalPrice ?? singlePrice,
+      )
+    : null;
+  const scope = useMemo(
+    () =>
+      JSON.stringify([
+        product.id,
+        product.promotionConflict,
+        product.canAddToCart,
+        product.kind,
+        product.specs.map((spec) => spec.name),
+        product.skus.map((sku) => [sku.id, sku.specValues]),
+        activityDetail?.kind,
+        activityDetail?.activityId,
+        activityDetail?.skus.map((sku) => [sku.skuId, sku.specValues]),
+      ]),
+    [product, activityDetail],
+  );
+  const [openScope, setOpenScope] = useState<string | null>(null);
+  const offerCurrent = () =>
+    openScope === scope &&
+    !product.promotionConflict &&
+    (!activity || Date.parse(activity.endAt) > serverNow());
   const openActivity = async () => {
     if (!(await requireLogin(route))) return;
     if (!activity || Date.parse(activity.endAt) <= serverNow()) {
@@ -232,6 +298,7 @@ function Detail({
       await reload();
       return;
     }
+    setOpenScope(scope);
     setActivitySheet(true);
   };
   useDidShow(() => {
@@ -256,27 +323,41 @@ function Detail({
   const [favorited, setFavorited] = useState<boolean | null>(null);
   const [slide, setSlide] = useState(0);
 
-  const images = product.sliderImages.length > 0 ? product.sliderImages : [product.imageUrl];
-  const urls = images.map((src) => assetUrl(src)).filter((src): src is string => !!src);
+  if (openScope !== null && openScope !== scope) {
+    setOpenScope(null);
+    setSkuId(undefined);
+    setActivitySheet(false);
+    if (sheet === 'sku') setSheet(null);
+  }
+  const urls = useMemo(() => {
+    const images = [
+      ...new Set(
+        product.sliderImages.map((src) => assetUrl(src)).filter((url): url is string => !!url),
+      ),
+    ];
+    const fallback = assetUrl(product.imageUrl);
+    return images.length || !fallback ? images : [fallback];
+  }, [product.sliderImages, product.imageUrl]);
   // The main video is the first slide; its cover is the 商品缩略图 unless one was picked.
   const video = product.videoUrl
     ? { src: product.videoUrl, poster: product.videoPosterUrl ?? product.imageUrl }
     : null;
   const slides = urls.length + (video ? 1 : 0);
-  const soldOut = product.stock <= 0 || product.skus.every((sku) => sku.stock <= 0);
+  const soldOut =
+    product.stock <= 0 || product.skus.every((sku) => sku.stock < product.minPurchaseQuantity);
   const strike = strikePrice(product.price, product.originalPrice);
   const canCart = product.canAddToCart && !soldOut && activity === undefined;
   // 秒杀 (#105) and 拼团's 单独购买 (#103) are ordinary orders, so they may go in the cart too:
   // 立即抢购 / 立即购买 first, 加入购物车 beside it. The cart prices a 秒杀 SKU at its 秒杀价.
   const ordinaryActions: readonly SkuAction[] = product.canAddToCart ? ['buy', 'cart'] : ['buy'];
   const isFavorite = favorited ?? product.favorited === true;
-  const matrix = { specs: product.specs, skus: product.skus };
   const picked = skuId ? initialSelection(matrix, skuId) : {};
   const chosenText =
     specsOf(matrix).length === 0 ? '默认规格' : selectionText(matrix, picked).replace('已选 ', '');
 
   const openSku = async (which: readonly SkuAction[]) => {
     if (!(await requireLogin(route))) return;
+    setOpenScope(scope);
     setActions(which);
     setSheet('sku');
   };
@@ -297,17 +378,31 @@ function Detail({
       try {
         if (next) await favoriteAdd.mutateAsync({ body: { productId: product.id } });
         else await favoriteRemove.mutateAsync({ params: { productId: product.id } });
+        queryClient.setQueryData<Product>(
+          routeQueryKey('catalog.productDetail', { params: { id: product.id } }),
+          (old) => (old ? { ...old, favorited: next } : old),
+        );
         toast.text(next ? '已收藏' : '已取消收藏');
       } catch (error) {
-        setFavorited(!next);
+        void reload();
         toast.text(errorMessage(error, '操作失败，请稍后重试'));
       }
     } finally {
       favoriteInFlight.current = false;
+      setFavorited(null);
     }
   };
 
   const confirm = (action: SkuAction | 'confirm', sku: { id: string }, quantity: number) => {
+    if (
+      !offerCurrent() ||
+      (action === 'cart' && !product.canAddToCart) ||
+      !matrix.skus.some((row) => row.id === sku.id)
+    ) {
+      setSheet(null);
+      toast.text('商品信息已变更，请重新选择');
+      return;
+    }
     setSkuId(sku.id);
     if (action === 'buy') {
       setDraft({
@@ -383,7 +478,7 @@ function Detail({
         {soldOut ? <Text className="product__sold-out">已售罄</Text> : null}
       </View>
 
-      {activity ? (
+      {activity && !selectedRegular ? (
         <View className={`product__promotion product__promotion--${activity.kind}`}>
           <View>
             <Price
@@ -437,10 +532,10 @@ function Detail({
       <View className="product__summary">
         {/* Not `hidden`: WeChat lets the row's own `display: flex` win over it, so the plain
             price showed under the activity's box. Under an activity, the box is the price. */}
-        {activity === undefined ? (
+        {activity === undefined || selectedRegular ? (
           <View className="product__price-row">
-            <Price value={product.price} size="lg" />
-            {strike ? <Price value={strike} size="sm" strike /> : null}
+            <Price value={selectedRegular ? singlePrice : product.price} size="lg" />
+            {!selectedRegular && strike ? <Price value={strike} size="sm" strike /> : null}
             {product.salesDisplay > 0 ? (
               <Text className="product__sales">已售 {formatSales(product.salesDisplay)}</Text>
             ) : null}
@@ -554,7 +649,11 @@ function Detail({
             disabled={soldOut}
             onClick={() => openSku(ordinaryActions)}
           >
-            {soldOut ? '已售罄' : `立即抢购 ¥${activityPrice}${activityFrom ? '起' : ''}`}
+            {soldOut
+              ? '已售罄'
+              : selectedRegular
+                ? `立即购买 ¥${singlePrice}`
+                : `立即抢购 ¥${activityPrice}${activityFrom ? '起' : ''}`}
           </Button>
         ) : activity ? (
           <>
@@ -629,6 +728,7 @@ function Detail({
       {activity && activity.kind !== 'flashsale' && activityDetail ? (
         <ActivitySkuSheet
           visible={activitySheet}
+          purchaseRules={product}
           initialSkuId={skuId}
           onSelect={(sku) => {
             setSkuId(sku.skuId);
@@ -641,6 +741,15 @@ function Detail({
           confirmText={activity.kind === 'groupbuy' ? '立即开团' : '立即预订'}
           tone={activity.kind === 'groupbuy' ? 'groupbuy' : 'presale'}
           onConfirm={(sku, quantity) => {
+            if (
+              !offerCurrent() ||
+              !activityDetail.canBuy ||
+              !activityDetail.skus.some((item) => item.skuId === sku.skuId)
+            ) {
+              setActivitySheet(false);
+              toast.text('活动信息已变更，请重新选择');
+              return;
+            }
             setSkuId(sku.skuId);
             setActivitySheet(false);
             return startActivityCheckout({
@@ -657,9 +766,10 @@ function Detail({
         onClose={() => setSheet(null)}
         // Before a spec is picked the header shows the product's price: the 秒杀价 here too.
         product={
-          flashSale && activity ? { ...product, price: activity.price, skus: sheetSkus } : product
+          flashSale && activity ? { ...product, price: activity.price, skus: matrix.skus } : product
         }
-        matrix={flashSale ? { ...matrix, skus: sheetSkus } : matrix}
+        matrix={matrix}
+        flashIds={flashSale ? flashPrices : undefined}
         actions={actions}
         skuId={skuId}
         busy={addItem.isPending ? 'cart' : null}

@@ -4,7 +4,7 @@ import { useInfiniteRouteQuery } from '@shop/api-client/react';
 import { useQuickAdd } from '@/features/cart/quick-add';
 import { scrollPageToTop, useRouteParams, useShare } from '@/platform';
 import { Empty } from '@/ui/empty';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { ProductCard } from '@/ui/product-card';
 import { ProductCardSkeleton } from '@/ui/skeleton';
@@ -58,7 +58,7 @@ export default function Featured() {
           key={tab}
           query={products}
           columns={2}
-          itemKey={(product) => product.id}
+          itemKey={listId}
           renderItem={(product) => (
             <ProductCard
               product={product}

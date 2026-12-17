@@ -7,7 +7,7 @@ import { formatSpec } from '@/lib/spec';
  */
 
 export type SkuMatrix = Pick<ResponseOf<'catalog.productSkus'>, 'specs' | 'skus'> &
-  PurchaseRules & { productId?: string };
+  PurchaseRules & { productId?: string; canAddToCart?: boolean | undefined };
 export type Sku = SkuMatrix['skus'][number];
 
 /** Spec name → the picked value. */
@@ -97,7 +97,8 @@ export function missingSpecs(matrix: SkuMatrix, selection: SkuSelection): string
 
 /** The SKU the picks name, once every spec is picked; a single-SKU product's only SKU. */
 export function selectedSku(matrix: SkuMatrix, selection: SkuSelection): Sku | null {
-  if (matrix.skus.length === 1) return matrix.skus[0] ?? null;
+  if (matrix.skus.length === 1 && Object.keys(selection).length === 0)
+    return matrix.skus[0] ?? null;
   if (missingSpecs(matrix, selection).length > 0) return null;
   const picks = Object.entries(selection);
   return (
@@ -107,6 +108,9 @@ export function selectedSku(matrix: SkuMatrix, selection: SkuSelection): Sku | n
 }
 
 export interface PurchaseRules {
+  kind?: string | undefined;
+  /** Quick-add is incremental; ordinary checkout and line replacements are not. */
+  cartQuantities?: Readonly<Record<string, number>> | undefined;
   minPurchaseQuantity?: number | undefined;
   purchaseLimitMode?: 'none' | 'per_order' | 'lifetime' | undefined;
   purchaseLimitQuantity?: number | null | undefined;
@@ -114,7 +118,7 @@ export interface PurchaseRules {
 
 /** Fewest and most one order may take of `sku`: stock, and the product's 限购. */
 export function quantityBounds(
-  sku: Sku | null,
+  sku: (Pick<Sku, 'stock'> & { id?: string }) | null,
   rules: PurchaseRules,
 ): { min: number; max: number } {
   const min = Math.max(1, rules.minPurchaseQuantity ?? 1);
@@ -126,7 +130,11 @@ export function quantityBounds(
   ) {
     max = Math.min(max, rules.purchaseLimitQuantity);
   }
-  return { min, max: Math.max(0, Math.min(max, 9999)) };
+  const held = sku?.id ? (rules.cartQuantities?.[sku.id] ?? 0) : 0;
+  return {
+    min: Math.max(1, min - held),
+    max: Math.max(0, Math.min(max, rules.kind === 'virtual_card' ? 1 : 9999) - held),
+  };
 }
 
 /** What the sheet's header says next to the price: the picks, or what is still missing. */

@@ -104,10 +104,16 @@ describe('SKU selection', () => {
     const single: SkuMatrix = { specs: [], skus: [sku('9', '', '', 3)] };
     expect(missingSpecs(single, {})).toEqual([]);
     expect(selectedSku(single, {})?.id).toBe('9');
+    expect(selectedSku(single, { 尺码: 'M' })).toBeNull();
   });
 
   it('bounds the quantity by stock and 限购', () => {
     const chosen = matrix.skus[0]!;
+
+    expect(quantityBounds(chosen, { kind: 'virtual_card' })).toEqual({ min: 1, max: 1 });
+    expect(
+      quantityBounds(chosen, { minPurchaseQuantity: 2, cartQuantities: { [chosen.id]: 2 } }),
+    ).toEqual({ min: 1, max: 3 });
     expect(quantityBounds(chosen, {})).toEqual({ min: 1, max: 5 });
     expect(
       quantityBounds(chosen, {

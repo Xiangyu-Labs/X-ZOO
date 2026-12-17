@@ -48,6 +48,8 @@ export interface SkuSheetProps {
   onConfirm: (action: SkuAction | 'confirm', sku: Sku, quantity: number) => void | Promise<unknown>;
   /** The SKU to start from (a cart row being changed). */
   skuId?: string | undefined;
+  /** A mixed promotion must not label a normal-price SKU as discounted. */
+  flashIds?: ReadonlyMap<string, string> | undefined;
   initialQuantity?: number | undefined;
   /** An action in flight: its button spins, the others wait. */
   busy?: SkuAction | 'confirm' | null | undefined;
@@ -82,6 +84,7 @@ export function SkuSheet({
   onConfirm,
   skuId,
   initialQuantity,
+  flashIds,
   busy,
   labels,
   tone,
@@ -100,10 +103,6 @@ export function SkuSheet({
   const selection = useMemo(
     () => picked ?? (matrix ? initialSelection(matrix, skuId) : {}),
     [picked, matrix, skuId],
-  );
-  const valueState = useMemo(
-    () => (matrix ? valueStates(matrix, selection) : null),
-    [matrix, selection],
   );
   const sku = matrix ? selectedSku(matrix, selection) : null;
   const bounds = quantityBounds(sku, product);
@@ -130,7 +129,11 @@ export function SkuSheet({
           loading={busy === action}
           onClick={() => (sku && ready ? onConfirm(action, sku, count) : undefined)}
         >
-          {soldOut ? '已售罄' : (labels?.[action] ?? LABEL[action])}
+          {soldOut
+            ? '已售罄'
+            : action === 'buy' && sku && flashIds && !flashIds.has(sku.id)
+              ? LABEL.buy
+              : (labels?.[action] ?? LABEL[action])}
         </Button>
       ))}
     </View>
@@ -143,7 +146,7 @@ export function SkuSheet({
       footer={footer}
       className={tone ? `sku-sheet--${tone}` : undefined}
     >
-      {!matrix || !valueState ? (
+      {!matrix ? (
         <View className="sku-sheet__loading" id="sku-sheet-loading">
           <Skeleton className="sku-sheet__loading-image" />
           <Skeleton className="sku-sheet__loading-line" />
@@ -151,30 +154,7 @@ export function SkuSheet({
       ) : (
         <View className="sku-sheet" id="sku-sheet">
           <Header product={product} sku={sku} text={selectionText(matrix, selection)} />
-          {specsOf(matrix).map((spec) => (
-            <View key={spec.name} className="sku-sheet__spec">
-              <Text className="sku-sheet__spec-name">{spec.name}</Text>
-              <View className="sku-sheet__values">
-                {spec.values.map(({ value }) => {
-                  const state = valueState(spec.name, value);
-                  return (
-                    <Pressable
-                      key={value}
-                      label={state === 'sold-out' ? `${value}，已售罄` : value}
-                      role="radio"
-                      checked={state === 'selected'}
-                      disabled={state === 'sold-out'}
-                      pressedTint={false}
-                      className={cx('sku-sheet__value', `sku-sheet__value--${state}`)}
-                      onClick={() => setPicked(toggleValue(selection, spec.name, value))}
-                    >
-                      {value}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          ))}
+          <SkuSpecs matrix={matrix} selection={selection} setPicked={setPicked} />
           <View className="sku-sheet__quantity">
             <Text className="sku-sheet__spec-name">数量</Text>
             {bounds.max > 0 &&
@@ -200,6 +180,49 @@ export function SkuSheet({
         </View>
       )}
     </Sheet>
+  );
+}
+
+// The Sheet only mounts its children during open / transition. Never build the
+// value table or button list while the sheet is hidden.
+function SkuSpecs({
+  matrix,
+  selection,
+  setPicked,
+}: {
+  matrix: SkuMatrix;
+  selection: SkuSelection;
+  setPicked: (value: SkuSelection) => void;
+}) {
+  const valueState = useMemo(() => valueStates(matrix, selection), [matrix, selection]);
+  return (
+    <>
+      {' '}
+      {specsOf(matrix).map((spec) => (
+        <View key={spec.name} className="sku-sheet__spec">
+          <Text className="sku-sheet__spec-name">{spec.name}</Text>
+          <View className="sku-sheet__values">
+            {spec.values.map(({ value }) => {
+              const state = valueState(spec.name, value);
+              return (
+                <Pressable
+                  key={value}
+                  label={state === 'sold-out' ? `${value}，已售罄` : value}
+                  role="radio"
+                  checked={state === 'selected'}
+                  disabled={state === 'sold-out'}
+                  pressedTint={false}
+                  className={cx('sku-sheet__value', `sku-sheet__value--${state}`)}
+                  onClick={() => setPicked(toggleValue(selection, spec.name, value))}
+                >
+                  {value}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ))}
+    </>
   );
 }
 

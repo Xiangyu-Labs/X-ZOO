@@ -239,6 +239,7 @@ describe('商品详情', () => {
     act(() => useOverlayStore.setState({ open: 1 }));
     expect(screen.queryByTestId('native-video')).toBeNull();
     act(() => useOverlayStore.setState({ open: 0 }));
+    expect(screen.queryByTestId('native-video')).toBeNull();
   });
 
   it('draws 商品详情 block by block: rich text, then a video played on a tap', async () => {
@@ -388,6 +389,28 @@ describe('商品详情', () => {
       }),
     );
     expect(document.getElementById('sku-sheet')).toBeNull();
+  });
+
+  it('dismisses an open spec selection when a refreshed matrix has different identities', async () => {
+    let revision = 0;
+    serve({
+      'GET /api/v1/catalog/products/12': () => ({
+        body: productDetailFixture({
+          skus: productDetailFixture().skus.map((sku) => ({
+            ...sku,
+            id: revision ? '9' + sku.id : sku.id,
+          })),
+        }),
+      }),
+    });
+    await signIn();
+    await renderPage(<ProductPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '加入购物车' }));
+    fireEvent.click(await screen.findByRole('radio', { name: '黑' }));
+    act(() => taroFake.hidePage());
+    revision++;
+    act(() => taroFake.showPage());
+    await waitFor(() => expect(document.getElementById('sku-sheet')).toBeNull());
   });
 
   it('adds the chosen SKU to the cart', async () => {

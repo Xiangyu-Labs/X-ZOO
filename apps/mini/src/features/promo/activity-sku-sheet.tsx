@@ -7,6 +7,7 @@ import { Pressable } from '@/ui/pressable';
 import { Price } from '@/ui/price';
 import { Sheet } from '@/ui/sheet';
 import { Stepper } from '@/ui/stepper';
+import { quantityBounds, type PurchaseRules } from '@/features/product/sku-select';
 import { hasPerOrderLimit } from '@shop/contracts/catalog/per-order';
 import './activity-sku-sheet.scss';
 
@@ -22,6 +23,7 @@ export interface ActivitySku {
 }
 
 export interface ActivitySkuSheetProps {
+  purchaseRules?: PurchaseRules | undefined;
   visible: boolean;
   initialSkuId?: string | undefined;
   onSelect?: ((sku: ActivitySku) => void) | undefined;
@@ -51,7 +53,7 @@ export function skuLabel(sku: Pick<ActivitySku, 'specText' | 'specValues'>): str
 
 /** How many of a SKU one order may take: 1 up to the activity's limit and the SKU's stock. */
 export function quantityMax(sku: Pick<ActivitySku, 'stock'> | null, perOrder: number): number {
-  return sku ? Math.max(0, Math.min(perOrder, sku.stock)) : perOrder;
+  return Math.max(0, Math.min(9999, perOrder, sku?.stock ?? 9999));
 }
 
 /**
@@ -60,6 +62,7 @@ export function quantityMax(sku: Pick<ActivitySku, 'stock'> | null, perOrder: nu
  * picked already. The picks start over each time the sheet opens.
  */
 export function ActivitySkuSheet({
+  purchaseRules,
   visible,
   initialSkuId,
   onSelect,
@@ -84,11 +87,14 @@ export function ActivitySkuSheet({
   }
 
   const only = skus.length === 1 ? skus[0] : undefined;
-  const sku = skus.find((item) => item.skuId === picked) ?? only ?? null;
-  const max = quantityMax(sku, perOrderQuantity);
-  const count = Math.max(1, Math.min(quantity, max));
+  const sku =
+    picked === null ? (only ?? null) : (skus.find((item) => item.skuId === picked) ?? null);
+  const bounds = quantityBounds(sku, purchaseRules ?? {});
+  const min = bounds.min;
+  const max = Math.min(bounds.max, quantityMax(sku, perOrderQuantity));
+  const count = Math.max(min, Math.min(quantity, max));
   const soldOut = sku !== null && sku.stock <= 0;
-  const ready = sku !== null && !soldOut && max >= 1;
+  const ready = sku !== null && !soldOut && max >= min;
 
   return (
     <Sheet
@@ -103,7 +109,7 @@ export function ActivitySkuSheet({
           disabled={!ready}
           onClick={() => (sku && ready ? onConfirm(sku, count) : undefined)}
         >
-          {soldOut ? '已售罄' : confirmText}
+          {soldOut ? '已售罄' : sku && max < min ? '未达到起购数量' : confirmText}
         </Button>
       }
     >
@@ -129,7 +135,7 @@ export function ActivitySkuSheet({
           ) : null}
         </View>
       </View>
-      {skus.length > 1 ? (
+      {skus.length > 1 || !sku ? (
         <View className="activity-sku__section">
           <Text className="activity-sku__name">规格</Text>
           <View className="activity-sku__values">
@@ -170,8 +176,8 @@ export function ActivitySkuSheet({
           <Stepper
             value={count}
             onChange={setQuantity}
-            min={1}
-            max={Math.max(1, max)}
+            min={min}
+            max={Math.max(min, max)}
             disabled={!ready}
             label="购买数量"
           />

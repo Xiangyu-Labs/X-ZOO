@@ -36,6 +36,24 @@ function List({ query, active }: { query: PagedListState<string>; active?: boole
 }
 
 describe('InfiniteList', () => {
+  it('indexes once across fetch-status updates with an unchanged page set', () => {
+    const query = state();
+    const key = vi.fn((item: string) => item);
+    const list = (q: PagedListState<string>) => (
+      <InfiniteList
+        query={q}
+        itemKey={key}
+        renderItem={(item) => <span>{item}</span>}
+        skeleton={null}
+        empty={null}
+      />
+    );
+    const { rerender } = render(list(query));
+    expect(key).toHaveBeenCalledTimes(2);
+    rerender(list({ ...query, isFetching: true }));
+    expect(key).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the skeleton, then the items of every page', () => {
     const { rerender } = render(<List query={state({ isPending: true, data: undefined })} />);
     expect(screen.getByText('骨架')).toBeTruthy();

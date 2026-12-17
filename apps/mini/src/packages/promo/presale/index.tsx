@@ -1,11 +1,12 @@
 import { Text, View } from '@tarojs/components';
 import { useInfiniteRouteQuery } from '@shop/api-client/react';
 import { activityCard, activityPhase, shipText } from '@/features/promo/activity';
+import { useActivityWindows } from '@/features/promo/use-activity-windows';
 import { serverNow } from '@/lib/server-clock';
 import { navigate, useShare } from '@/platform';
 import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listActivityId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { ProductCard } from '@/ui/product-card';
 import { ProductCardSkeleton } from '@/ui/skeleton';
@@ -24,6 +25,7 @@ export default function PresaleListPage() {
   useShare(ROUTE, { title: '预售' });
   const list = useInfiniteRouteQuery('presale.list', { query: { pageSize: 20 } });
 
+  useActivityWindows(list);
   return (
     <PageShell title="预售">
       <View className="presale-list" id="presale-list">
@@ -32,11 +34,13 @@ export default function PresaleListPage() {
         </View>
         <InfiniteList
           query={list}
-          itemKey={(card) => card.activityId}
+          itemKey={listActivityId}
           className="presale-list__items"
           renderItem={(card) => {
             const { product, activityPrice } = activityCard(card);
             const phase = activityPhase(card, serverNow());
+            if (phase === 'ended') return <Text>{card.title} · 已结束</Text>;
+
             return (
               <ProductCard
                 product={{ ...product, subtitle: shipText(card.shipAfterDays) }}

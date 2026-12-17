@@ -28,7 +28,7 @@ export interface Remaining {
 }
 
 export function remainingUntil(endsAtMs: number, nowMs: number): Remaining {
-  const total = Math.max(0, Math.floor((endsAtMs - nowMs) / 1000));
+  const total = Number.isFinite(endsAtMs) ? Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000)) : 0;
   return {
     days: Math.floor(total / 86_400),
     hours: Math.floor((total % 86_400) / 3600),
@@ -74,9 +74,19 @@ export function Countdown({
     if (!shown) return;
     let stop: (() => void) | undefined;
     const tick = () => {
-      const next = remainingUntil(end, serverNow());
+      const now = serverNow();
+      const next = remainingUntil(end, now);
       setLeft(next);
-      if (next.total > 0) return;
+      if (next.total > 0) {
+        // A shared tick can be almost a second before or after this deadline.
+        // Schedule just the last fraction; check the server clock again on delivery.
+        if (next.total === 1) {
+          stop?.();
+          const timer = setTimeout(tick, Math.max(1, end - now));
+          stop = () => clearTimeout(timer);
+        } else stop ??= onEverySecond(tick);
+        return;
+      }
       // At zero: stop ticking (a list of order cards would otherwise re-render every second
       // for as long as the page lives), and say so once.
       stop?.();
@@ -87,7 +97,6 @@ export function Countdown({
       }
     };
     tick();
-    if (!state.ended) stop = onEverySecond(tick);
     return () => stop?.();
   }, [end, shown]);
 

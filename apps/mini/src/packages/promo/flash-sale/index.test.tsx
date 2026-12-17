@@ -33,6 +33,13 @@ function serve(items: Card[]) {
 }
 
 describe('限时秒杀 list', () => {
+  it('does not present a stale promotion after the window closes', async () => {
+    serve([card({ endAt: '2021-01-01T00:00:00Z' })]);
+    await renderPage(<FlashSaleListPage />);
+    expect(await screen.findByText(/纯棉短袖T恤 · 已结束/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /纯棉短袖T恤/ })).toBeNull();
+  });
+
   it('lists the products on 秒杀 with when it ends, and opens the product page of one', async () => {
     serve([card()]);
     await renderPage(<FlashSaleListPage />);

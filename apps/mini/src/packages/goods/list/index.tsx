@@ -17,7 +17,7 @@ import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
 import { Field } from '@/ui/field';
 import { Icon } from '@/ui/icon';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { Pressable } from '@/ui/pressable';
 import { ProductCard } from '@/ui/product-card';
@@ -154,7 +154,7 @@ export default function ProductList() {
           key={JSON.stringify(query)}
           query={products}
           columns={layout === 'grid' ? 2 : 1}
-          itemKey={(product) => product.id}
+          itemKey={listId}
           renderItem={(product) => (
             <ProductCard
               product={product}

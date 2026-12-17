@@ -2,11 +2,12 @@ import { Text, View } from '@tarojs/components';
 import { useInfiniteRouteQuery } from '@shop/api-client/react';
 import { activityPhase } from '@/features/promo/activity';
 import { formatDateTime } from '@/lib/format';
+import { useActivityWindows } from '@/features/promo/use-activity-windows';
 import { serverNow } from '@/lib/server-clock';
 import { navigate, useShare } from '@/platform';
 import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
-import { InfiniteList } from '@/ui/infinite-list';
+import { InfiniteList, listActivityId } from '@/ui/infinite-list';
 import { PageShell } from '@/ui/page-shell';
 import { ProductCard } from '@/ui/product-card';
 import { ProductCardSkeleton } from '@/ui/skeleton';
@@ -26,16 +27,19 @@ export default function FlashSaleListPage() {
     query: { pageSize: 20, upcoming: 'true' },
   });
 
+  useActivityWindows(list);
   return (
     <PageShell title="限时秒杀">
       <View className="flash-sale-list" id="flash-sale-list">
         <Text className="flash-sale-list__rule">秒杀价限时有效，结束后恢复原价</Text>
         <InfiniteList
           query={list}
-          itemKey={(card) => card.activityId}
+          itemKey={listActivityId}
           className="flash-sale-list__items"
           renderItem={(card) => {
-            const upcoming = activityPhase(card, serverNow()) === 'upcoming';
+            const phase = activityPhase(card, serverNow());
+            if (phase === 'ended') return <Text>{card.title} · 已结束</Text>;
+            const upcoming = phase === 'upcoming';
             return (
               <ProductCard
                 product={{
