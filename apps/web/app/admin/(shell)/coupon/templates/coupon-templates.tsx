@@ -1,7 +1,7 @@
 'use client';
 
 import { App, Button, Input, Typography } from 'antd';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { z } from 'zod';
 import { id } from '@shop/contracts';
 import {
@@ -203,7 +203,11 @@ export function CouponTemplatesPage() {
         successMessage="已保存"
       />
 
-      <GrantModal template={granting} onClose={() => setGranting(null)} />
+      <GrantModal
+        key={granting?.id ?? 'closed'}
+        template={granting}
+        onClose={() => setGranting(null)}
+      />
     </PageContainer>
   );
 }
@@ -319,6 +323,7 @@ function GrantModal({
   template: CouponTemplateListItem | null;
   onClose: () => void;
 }) {
+  const intent = useRef<{ users: string; operationId: string } | null>(null);
   const { message } = App.useApp();
   return (
     <ModalForm
@@ -333,15 +338,21 @@ function GrantModal({
           kind: 'custom',
           name: 'userIds',
           label: '用户 ID',
-          help: '粘贴用户 ID，空格、逗号或换行分隔。库存不足时整批不发放。',
+          help: '粘贴用户 ID，空格、逗号或换行分隔。库存不足时整批不发放。结果不明时先核对已领取记录；原窗口按原名单再次提交不会重复发放。',
           render: (props) => <UserIdsInput {...props} />,
         },
       ]}
       route={couponAdminGrant}
-      toInput={(values) => ({
-        params: { id: template?.id ?? '' },
-        body: { userIds: parseUserIds(values.userIds) },
-      })}
+      toInput={(values) => {
+        const userIds = parseUserIds(values.userIds);
+        const users = userIds.join(',');
+        if (intent.current?.users !== users)
+          intent.current = { users, operationId: crypto.randomUUID() };
+        return {
+          params: { id: template?.id ?? '' },
+          body: { userIds, operationId: intent.current.operationId },
+        };
+      }}
       invalidate={[couponAdminList]}
       onSuccess={(result) => {
         void message.success(

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { adminCreate, adminDelete, adminGrant } from '@shop/core/coupon';
 import { userCoupons } from '@shop/db/schema/coupon';
 import { eq } from 'drizzle-orm';
@@ -53,7 +54,11 @@ async function withTemplate(
 ): Promise<void> {
   const created = await adminCreate(shop.ctx, input);
   try {
-    await adminGrant(shop.ctx, { id: created.id }, { userIds: [String(userId)] });
+    await adminGrant(
+      shop.ctx,
+      { id: created.id },
+      { operationId: randomUUID(), userIds: [String(userId)] },
+    );
     const [held] = await shop.db
       .select({ id: userCoupons.id })
       .from(userCoupons)

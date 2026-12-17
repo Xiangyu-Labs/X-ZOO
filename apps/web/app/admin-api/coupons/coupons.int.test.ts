@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { adminRoles, admins, auditLogs, rolePermissions, roles } from '@shop/db/schema/auth';
 import { couponTemplates } from '@shop/db/schema/coupon';
@@ -253,12 +254,54 @@ describe('/admin-api/coupons', () => {
       .insert(users)
       .values({ account: 'granted' })
       .returning({ id: users.id });
+    const { POST: preview } = await import('./[id]/grant-previews/route');
+    const { POST: batch } = await import('./[id]/grant-batches/route');
+    for (const filter of [
+      {},
+      { keyword: '  ' },
+      { keywords: 'someone' },
+      { labelId: '3', group: 'wrong' },
+    ]) {
+      const requestBody = { scope: 'filter', filter };
+      const reviewed = await preview(
+        json('POST', `/admin-api/coupons/${id}/grant-previews`, requestBody, headers),
+        { params: { id } },
+      );
+      expect([400, 422]).toContain(reviewed.status);
+      const attempted = await batch(
+        json(
+          'POST',
+          `/admin-api/coupons/${id}/grant-batches`,
+          {
+            ...requestBody,
+            operationId: randomUUID(),
+            expectedMatched: 1,
+            audienceToken: 'a'.repeat(64),
+          },
+          headers,
+        ),
+        { params: { id } },
+      );
+      expect([400, 422]).toContain(attempted.status);
+    }
+    const operationId = randomUUID();
     const { POST: grant } = await import('./[id]/grants/route');
     const granted = await grant(
-      json('POST', `/admin-api/coupons/${id}/grants`, { userIds: [String(user!.id)] }, headers),
+      json(
+        'POST',
+        `/admin-api/coupons/${id}/grants`,
+        { operationId, userIds: [String(user!.id)] },
+        headers,
+      ),
       { params: { id } },
     );
     expect(await granted.json()).toEqual({ granted: 1, skippedUserIds: [] });
+    const { GET: receipt } = await import('./[id]/grant-receipts/[operationId]/route');
+    const confirmation = await receipt(
+      json('GET', `/admin-api/coupons/${id}/grant-receipts/${operationId}`, undefined, headers),
+      { params: { id, operationId } },
+    );
+    expect(await confirmation.json()).toEqual({ result: { granted: 1, skippedUserIds: [] } });
 
     // 204 with no body, as the contract declares.
     const deleted = await remove(json('DELETE', `/admin-api/coupons/${id}`, undefined, headers), {

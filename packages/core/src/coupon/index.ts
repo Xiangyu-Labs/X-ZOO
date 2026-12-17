@@ -31,6 +31,8 @@ export {
   adminDetail,
   adminGrant,
   adminGrantBatch,
+  adminGrantPreview,
+  adminGrantReceipt,
   adminList,
   adminListUserCoupons,
   adminRevokeUserCoupon,

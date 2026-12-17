@@ -288,5 +288,10 @@
     "tag": "0057_article_attachment_hints",
     "when": 1797509381278,
     "hash": "ca2dd88268acd9755178f20b0ece0b62b530862dd1d1e59faa5e8a499d03ed0d"
+  },
+  {
+    "tag": "0058_coupon_grant_receipts",
+    "when": 1797509660991,
+    "hash": "8ab3d20e93ca1ce55e1b65525dd6e3677e56f55d37565427059914558acd63e5"
   }
 ]

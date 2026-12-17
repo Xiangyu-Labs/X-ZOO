@@ -178,7 +178,9 @@ describe('the other content blocks', () => {
     const refs = collectReferences(
       doc([{ id: 'h', type: 'hotspotImage', v: 1, props: decorBlockExamples.hotspotImage }]),
     );
-    expect(refs).toEqual([{ kind: 'product', id: '12', path: 'blocks.0.props.hotspots.0.link' }]);
+    expect(refs).toEqual([
+      { kind: 'product', id: '12', link: true, path: 'blocks.0.props.hotspots.0.link' },
+    ]);
   });
 });
 

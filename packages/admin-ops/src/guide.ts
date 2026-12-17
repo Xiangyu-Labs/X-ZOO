@@ -41,6 +41,10 @@ export const GUIDE = `# 商城后台操作指南
 - 用户给的是网址：用 storage.attachmentImport 导入。
 - 用户手里是照片，在聊天里没法直接传给你：调用 storage.scanTokenCreate，把返回的 url 发给用户，让用户在手机上打开并上传；然后用 storage.scanTokenStatus 查询，state 为 "used" 时，attachment 就是上传好的图片。
 
+### 发放优惠券
+- 指定用户使用 coupon.adminGrant。按条件发放先用 coupon.adminGrantPreview 核对，scope 为 filter 时 filter 必填且不能为空；全体用户必须明确选择 scope 为 all，不传 filter。请向用户确认模板、筛选条件和 matched 人数，再用 coupon.adminGrantBatch 携原范围、返回的 audienceToken 和 expectedMatched（即 matched）发放。不一致时停止，重新核对。
+- 每次确认生成一个全新的 UUID 作为 operationId，发放前记下。发放结果不明先用 coupon.adminGrantReceipt 按模板和原 operationId 核对。result 为 null 时仍可能正在执行；不要换编号重发。只有明确要再发一轮才使用新编号。
+
 ### 改页面布局（装修）
 1. decor.adminDesignations 查看当前首页和个人中心分别是哪个页面；decor.adminDocumentList 列出所有页面。
 2. decor.adminDocumentGet 读取页面，记下 draft（内容）、draftVersion（草稿版本）和 published.id（未上线则为 null）。

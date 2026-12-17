@@ -42,10 +42,14 @@ export const couponErrors = defineErrors({
 
   /** An admin grant named a user id that does not exist. `details` carries `{ userIds }`. */
   COUPON_GRANT_USER_UNKNOWN: { status: 422, message: '部分用户不存在，请检查后重试' },
-  /** A 按筛选发放 whose filter matched nobody. */
+  COUPON_GRANT_OPERATION_CHANGED: {
+    status: 409,
+    message: '本次发券编号已用于另一项操作，请先核对发券结果',
+  },
+
   COUPON_GRANT_AUDIENCE_CHANGED: {
     status: 409,
-    message: '匹配人数已变化，未发放，请刷新列表后重新确认',
+    message: '优惠券或匹配用户已变化，未发放，请刷新后重新确认',
   },
   COUPON_GRANT_AUDIENCE_EMPTY: { status: 422, message: '没有符合条件的用户' },
   /** A 按筛选发放 matched more than `MAX_GRANT_AUDIENCE` users. `details` carries `{ max }`. */

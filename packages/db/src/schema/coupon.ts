@@ -306,3 +306,16 @@ export const userCoupons = pgTable(
 
 export type UserCoupon = typeof userCoupons.$inferSelect;
 export type NewUserCoupon = typeof userCoupons.$inferInsert;
+
+/** Durable confirmation, committed together with the coupons. It must outlive
+ * revocation and template archival. Store no matching filters or contact data. */
+export const couponGrantReceipts = pgTable('coupon_grant_receipts', {
+  operationId: varchar({ length: 36 }).primaryKey(),
+  templateId: integer().notNull(),
+  adminId: integer(),
+  fingerprint: varchar({ length: 64 }).notNull(),
+  result: jsonb()
+    .$type<{ granted: number; skippedUserIds: string[]; matched?: number | undefined }>()
+    .notNull(),
+  createdAt: createdAt(),
+});

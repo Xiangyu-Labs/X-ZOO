@@ -407,6 +407,13 @@
       "when": 1797509381278,
       "tag": "0057_article_attachment_hints",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797509660991,
+      "tag": "0058_coupon_grant_receipts",
+      "breakpoints": true
     }
   ]
 }

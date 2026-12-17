@@ -16,6 +16,7 @@ import { userGroupList, userLabelList } from '@shop/contracts/user/user.taxonomy
 import {
   couponAdminGrant,
   couponAdminGrantBatch,
+  couponAdminGrantPreview,
   couponAdminList,
 } from '@shop/contracts/coupon/coupon.admin.contract';
 import { couponTemplateExample } from '@shop/contracts/coupon/schemas';
@@ -117,6 +118,7 @@ function stubApi(
     on(userAdminBatchSetLabels, { affected: 1 }),
     on(couponAdminList, { items: [couponTemplateExample], total: 1, page: 1, pageSize: 50 }),
     on(couponAdminGrant, { granted: 1, skippedUserIds: [] }),
+    on(couponAdminGrantPreview, { matched: 1, audienceToken: 'a'.repeat(64) }),
     on(couponAdminGrantBatch, { matched: 1, granted: 0, skippedUserIds: ['1001'] }),
   ]);
 }
@@ -474,7 +476,7 @@ describe('用户列表 — 发优惠券', () => {
     await waitFor(() => {
       const grant = calls.find((call) => call.path === '/admin-api/coupons/1/grants');
       expect(grant?.method).toBe('POST');
-      expect(grant?.body).toEqual({ userIds: ['1001'] });
+      expect(grant?.body).toEqual({ operationId: expect.any(String), userIds: ['1001'] });
     });
     expect(await screen.findByText('已发放 1 张')).toBeInTheDocument();
   });
@@ -503,12 +505,24 @@ describe('用户列表 — 发优惠券', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/将按当前筛选条件/)).toBeInTheDocument();
     await pickCoupon(dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: '发 放' }));
-
+    await userEvent.click(within(dialog).getByRole('button', { name: '核对范围' }));
+    const submit = await within(dialog).findByRole('button', { name: '确认发放' });
+    expect(calls.some((c) => c.path.endsWith('/grant-batches'))).toBe(false);
+    expect(calls.find((c) => c.path.endsWith('/grant-previews'))?.body).toEqual({
+      scope: 'filter',
+      filter: { labelId: '7' },
+    });
+    await userEvent.click(submit);
     await waitFor(() => {
       const grant = calls.find((call) => call.path === '/admin-api/coupons/1/grant-batches');
       // The filters, without the page or the sort the list was on.
-      expect(grant?.body).toEqual({ filter: { labelId: '7' }, expectedMatched: 1 });
+      expect(grant?.body).toEqual({
+        scope: 'filter',
+        filter: { labelId: '7' },
+        expectedMatched: 1,
+        operationId: expect.any(String),
+        audienceToken: 'a'.repeat(64),
+      });
     });
     // `granted: 0` is not 已发放.
     expect(

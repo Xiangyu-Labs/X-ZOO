@@ -169,7 +169,10 @@ describe('优惠券列表', () => {
       const grant = calls.find((call) => call.url.includes('/grants'));
       expect(grant?.method).toBe('POST');
       // Whitespace, commas and newlines all separate; ids stay strings.
-      expect(grant?.body).toEqual({ userIds: ['1001', '1002', '1003'] });
+      expect(grant?.body).toEqual({
+        operationId: expect.any(String),
+        userIds: ['1001', '1002', '1003'],
+      });
     });
   });
 

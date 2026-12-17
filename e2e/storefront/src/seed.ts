@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { hashPassword } from '@shop/core/auth';
 import { adminProductCreate, adminCategoryCreate } from '@shop/core/catalog';
 import {
@@ -448,7 +449,7 @@ export async function seedE2E(options: {
     await couponAdminGrant(
       ctx,
       { id: coupon.id },
-      { userIds: [String(primary.id), String(secondary.id)] },
+      { operationId: randomUUID(), userIds: [String(primary.id), String(secondary.id)] },
     );
 
     const now = new Date();

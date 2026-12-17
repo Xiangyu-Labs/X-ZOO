@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { productCategories, productCategoriesMap, products } from '@shop/db/schema/catalog';
@@ -345,7 +346,10 @@ describe('admin templates', () => {
   it('settles outstanding commitments before reopening supply on revoke or resize', async () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 100, remainingCount: 2 });
     const key = { id: String(id) };
-    await service.adminGrant(harness.ctx, key, { userIds: [String(await makeUser())] });
+    await service.adminGrant(harness.ctx, key, {
+      operationId: randomUUID(),
+      userIds: [String(await makeUser())],
+    });
     const [grant] = await harness.ctx.db.select().from(userCoupons);
     await service.adminUpdate(harness.ctx, key, form({ totalCount: 2 }));
     await service.adminRevokeUserCoupon(harness.ctx, { id: String(grant!.id) });
@@ -430,7 +434,55 @@ describe('admin templates', () => {
   });
 });
 
+async function submitBatch(
+  ctx: Ctx,
+  input: { id: string },
+  body: { filter: { labelId?: string }; expectedMatched?: number },
+) {
+  const scope = body.filter.labelId
+    ? { scope: 'filter' as const, filter: body.filter }
+    : { scope: 'all' as const };
+  const preview = await service.adminGrantPreview(ctx, input, scope);
+  return service.adminGrantBatch(ctx, input, {
+    ...scope,
+    operationId: randomUUID(),
+    expectedMatched: body.expectedMatched ?? preview.matched,
+    audienceToken: preview.audienceToken,
+  });
+}
+
 describe('admin grants', () => {
+  it('delivers one receipt for concurrent confirmations even when a second coupon is permitted', async () => {
+    const id = await makeTemplate({ claimMode: 'admin_grant', perUserLimit: 3 });
+    const input = { id: String(id) };
+    const body = { operationId: randomUUID(), userIds: [String(await makeUser())] };
+    const ctx = harness.ctx.as({ kind: 'admin', id: 1, permissions: [], isSuper: true });
+    const [first, repeated] = await Promise.all([
+      service.adminGrant(ctx, input, body),
+      service.adminGrant(ctx, input, body),
+    ]);
+    expect(first).toEqual({ granted: 1, skippedUserIds: [] });
+    expect(repeated).toEqual(first);
+    expect((await templateRow(id)).remainingCount).toBe(4);
+    expect(
+      await service.adminGrantReceipt(ctx, { ...input, operationId: body.operationId }),
+    ).toEqual({ result: first });
+    expect(
+      await service.adminGrantReceipt(ctx.as({ ...ctx.actor, id: 2 }), {
+        ...input,
+        operationId: body.operationId,
+      }),
+    ).toEqual({ result: null });
+    await expectDomainError(
+      service.adminGrant(ctx, input, { ...body, userIds: [String(await makeUser())] }),
+      'COUPON_GRANT_OPERATION_CHANGED',
+    );
+    expect(await service.adminGrant(ctx, input, { ...body, operationId: randomUUID() })).toEqual(
+      first,
+    );
+    expect((await templateRow(id)).remainingCount).toBe(3);
+  });
+
   it('refuses ended fixed windows for named users and filtered grants without consuming quota', async () => {
     const id = await makeTemplate({
       claimMode: 'admin_grant',
@@ -441,11 +493,15 @@ describe('admin grants', () => {
     });
     const userId = await makeUser();
     await expectDomainError(
-      service.adminGrant(harness.ctx, { id: String(id) }, { userIds: [String(userId)] }),
+      service.adminGrant(
+        harness.ctx,
+        { id: String(id) },
+        { operationId: randomUUID(), userIds: [String(userId)] },
+      ),
       'COUPON_CLAIM_WINDOW_CLOSED',
     );
     await expectDomainError(
-      service.adminGrantBatch(harness.ctx, { id: String(id) }, { filter: {} }),
+      submitBatch(harness.ctx, { id: String(id) }, { filter: {} }),
       'COUPON_CLAIM_WINDOW_CLOSED',
     );
     expect((await templateRow(id)).remainingCount).toBe(5);
@@ -459,7 +515,7 @@ describe('admin grants', () => {
     const result = await service.adminGrant(
       harness.ctx,
       { id: String(id) },
-      { userIds: [String(a), String(b)] },
+      { operationId: randomUUID(), userIds: [String(a), String(b)] },
     );
     expect(result).toEqual({ granted: 2, skippedUserIds: [] });
     expect((await templateRow(id)).remainingCount).toBe(8);
@@ -468,12 +524,16 @@ describe('admin grants', () => {
   it('skips a user who is already at the per-user limit rather than failing', async () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', perUserLimit: 1 });
     const [a, b] = [await makeUser(), await makeUser()];
-    await service.adminGrant(harness.ctx, { id: String(id) }, { userIds: [String(a)] });
+    await service.adminGrant(
+      harness.ctx,
+      { id: String(id) },
+      { operationId: randomUUID(), userIds: [String(a)] },
+    );
 
     const second = await service.adminGrant(
       harness.ctx,
       { id: String(id) },
-      { userIds: [String(a), String(b)] },
+      { operationId: randomUUID(), userIds: [String(a), String(b)] },
     );
     expect(second).toEqual({ granted: 1, skippedUserIds: [String(a)] });
   });
@@ -482,7 +542,11 @@ describe('admin grants', () => {
     const id = await makeTemplate({ claimMode: 'admin_grant' });
     const a = await makeUser();
     await expectDomainError(
-      service.adminGrant(harness.ctx, { id: String(id) }, { userIds: [String(a), '999999'] }),
+      service.adminGrant(
+        harness.ctx,
+        { id: String(id) },
+        { operationId: randomUUID(), userIds: [String(a), '999999'] },
+      ),
       'COUPON_GRANT_USER_UNKNOWN',
     );
     // All or nothing: the valid user got nothing either.
@@ -493,7 +557,11 @@ describe('admin grants', () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 2, remainingCount: 2 });
     const userIds = [await makeUser(), await makeUser(), await makeUser()];
     await expectDomainError(
-      service.adminGrant(harness.ctx, { id: String(id) }, { userIds: userIds.map(String) }),
+      service.adminGrant(
+        harness.ctx,
+        { id: String(id) },
+        { operationId: randomUUID(), userIds: userIds.map(String) },
+      ),
       'COUPON_SOLD_OUT',
     );
     expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(0);
@@ -526,11 +594,65 @@ describe('COUPON-011 — admin grant by filter', () => {
       .map((row) => row.userId)
       .sort((a, b) => a - b);
 
+  it('requires reconfirmation when the same count represents a different audience', async () => {
+    const id = await makeTemplate({ claimMode: 'admin_grant', perUserLimit: null });
+    const input = { id: String(id) };
+    const first = await makeUser(),
+      second = await makeUser();
+    const labelId = await makeLabel([first]);
+    const scope = { scope: 'filter' as const, filter: { labelId: String(labelId) } };
+    const preview = await service.adminGrantPreview(harness.ctx, input, scope);
+    const plan = {
+      ...scope,
+      operationId: randomUUID(),
+      expectedMatched: preview.matched,
+      audienceToken: preview.audienceToken,
+    };
+    await harness.ctx.db
+      .update(userLabelsMap)
+      .set({ userId: second })
+      .where(eq(userLabelsMap.labelId, labelId));
+    await expectDomainError(
+      service.adminGrantBatch(harness.ctx, input, plan),
+      'COUPON_GRANT_AUDIENCE_CHANGED',
+    );
+    expect(await holders(id)).toEqual([]);
+    expect((await templateRow(id)).remainingCount).toBe(5);
+    const next = await service.adminGrantPreview(harness.ctx, input, scope);
+    const fresh = { ...plan, operationId: randomUUID(), audienceToken: next.audienceToken };
+    const result = await service.adminGrantBatch(harness.ctx, input, fresh);
+    expect(await service.adminGrantBatch(harness.ctx, input, fresh)).toEqual(result);
+    expect(await holders(id)).toEqual([second]);
+    expect((await templateRow(id)).remainingCount).toBe(4);
+  });
+
+  it('binds an explicit everyone grant to the reviewed offer', async () => {
+    const id = await makeTemplate({ claimMode: 'admin_grant' });
+    const input = { id: String(id) };
+    await makeUser();
+    const scope = { scope: 'all' as const };
+    const preview = await service.adminGrantPreview(harness.ctx, input, scope);
+    await harness.ctx.db
+      .update(couponTemplates)
+      .set({ discountAmount: '5.00' })
+      .where(eq(couponTemplates.id, id));
+    await expectDomainError(
+      service.adminGrantBatch(harness.ctx, input, {
+        ...scope,
+        operationId: randomUUID(),
+        expectedMatched: preview.matched,
+        audienceToken: preview.audienceToken,
+      }),
+      'COUPON_GRANT_AUDIENCE_CHANGED',
+    );
+    expect(await holders(id)).toEqual([]);
+  });
+
   it('requires reconfirmation before a larger audience receives a grant', async () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 10, remainingCount: 10 });
     const labelId = await makeLabel([await makeUser(), await makeUser()]);
     await expect(
-      service.adminGrantBatch(
+      submitBatch(
         harness.ctx,
         { id: String(id) },
         { filter: { labelId: String(labelId) }, expectedMatched: 1 },
@@ -545,7 +667,7 @@ describe('COUPON-011 — admin grant by filter', () => {
     const [a, b, outsider] = [await makeUser(), await makeUser(), await makeUser()];
     const labelId = await makeLabel([a, b]);
 
-    const result = await service.adminGrantBatch(
+    const result = await submitBatch(
       harness.ctx,
       { id: String(id) },
       { filter: { labelId: String(labelId) } },
@@ -565,7 +687,7 @@ describe('COUPON-011 — admin grant by filter', () => {
       .set({ deletedAt: harness.clock.now() })
       .where(eq(users.id, gone));
 
-    const result = await service.adminGrantBatch(harness.ctx, { id: String(id) }, { filter: {} });
+    const result = await submitBatch(harness.ctx, { id: String(id) }, { filter: {} });
 
     expect(result.matched).toBe(2);
     expect(await holders(id)).toEqual([a, b]);
@@ -575,9 +697,13 @@ describe('COUPON-011 — admin grant by filter', () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', perUserLimit: 1 });
     const [a, b] = [await makeUser(), await makeUser()];
     const labelId = await makeLabel([a, b]);
-    await service.adminGrant(harness.ctx, { id: String(id) }, { userIds: [String(a)] });
+    await service.adminGrant(
+      harness.ctx,
+      { id: String(id) },
+      { operationId: randomUUID(), userIds: [String(a)] },
+    );
 
-    const result = await service.adminGrantBatch(
+    const result = await submitBatch(
       harness.ctx,
       { id: String(id) },
       { filter: { labelId: String(labelId) } },
@@ -590,11 +716,7 @@ describe('COUPON-011 — admin grant by filter', () => {
     await makeUser();
     const labelId = await makeLabel([]);
     await expectDomainError(
-      service.adminGrantBatch(
-        harness.ctx,
-        { id: String(id) },
-        { filter: { labelId: String(labelId) } },
-      ),
+      submitBatch(harness.ctx, { id: String(id) }, { filter: { labelId: String(labelId) } }),
       'COUPON_GRANT_AUDIENCE_EMPTY',
     );
   });
@@ -614,7 +736,7 @@ describe('COUPON-011 — admin grant by filter', () => {
       })),
     );
     await expectDomainError(
-      service.adminGrantBatch(harness.ctx, { id: String(id) }, { filter: {} }),
+      submitBatch(harness.ctx, { id: String(id) }, { filter: {} }),
       'COUPON_GRANT_AUDIENCE_TOO_LARGE',
     );
     expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(0);
@@ -624,11 +746,7 @@ describe('COUPON-011 — admin grant by filter', () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 2, remainingCount: 2 });
     const labelId = await makeLabel([await makeUser(), await makeUser(), await makeUser()]);
     await expectDomainError(
-      service.adminGrantBatch(
-        harness.ctx,
-        { id: String(id) },
-        { filter: { labelId: String(labelId) } },
-      ),
+      submitBatch(harness.ctx, { id: String(id) }, { filter: { labelId: String(labelId) } }),
       'COUPON_SOLD_OUT',
     );
     expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(0);
@@ -641,7 +759,7 @@ describe('COUPON-012 — revoke an admin grant', () => {
     await service.adminGrant(
       harness.ctx,
       { id: String(templateId) },
-      { userIds: [String(userId)] },
+      { operationId: randomUUID(), userIds: [String(userId)] },
     );
     const [row] = await harness.ctx.db
       .select({ id: userCoupons.id })
@@ -693,7 +811,7 @@ describe('COUPON-012 — revoke an admin grant', () => {
     const again = await service.adminGrant(
       harness.ctx,
       { id: String(id) },
-      { userIds: [String(userId)] },
+      { operationId: randomUUID(), userIds: [String(userId)] },
     );
     expect(again).toEqual({ granted: 1, skippedUserIds: [] });
     expect((await templateRow(id)).remainingCount).toBe(4);
@@ -702,7 +820,7 @@ describe('COUPON-012 — revoke an admin grant', () => {
     const third = await service.adminGrant(
       harness.ctx,
       { id: String(id) },
-      { userIds: [String(userId)] },
+      { operationId: randomUUID(), userIds: [String(userId)] },
     );
     expect(third).toEqual({ granted: 0, skippedUserIds: [String(userId)] });
   });

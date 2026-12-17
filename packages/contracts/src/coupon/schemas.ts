@@ -226,7 +226,9 @@ export const couponTemplateStatusBody = z.object({
 export type CouponTemplateStatusBody = z.infer<typeof couponTemplateStatusBody>;
 
 /** Hand a template to named users. The template need not be `manual`. */
-export const couponGrantBody = z.object({
+export const grantOperationId = z.string().uuid();
+export const couponGrantBody = z.strictObject({
+  operationId: grantOperationId,
   userIds: z.array(id).min(1).max(200),
 });
 export type CouponGrantBody = z.infer<typeof couponGrantBody>;
@@ -248,22 +250,38 @@ export const MAX_GRANT_AUDIENCE = 1000;
 
 /**
  * Who a 按筛选发放 reaches: the 客户列表's filters, without its paging and
- * sorting. No filter at all is every account that is not deleted.
+ * sorting. Only the explicit all scope may include no filter.
  */
-export const couponGrantAudience = adminUserListQuery.omit({
-  page: true,
-  pageSize: true,
-  sortBy: true,
-  sortOrder: true,
-});
+export const couponGrantAudience = adminUserListQuery
+  .omit({
+    page: true,
+    pageSize: true,
+    sortBy: true,
+    sortOrder: true,
+  })
+  .extend({ keyword: z.string().trim().min(1).max(64).optional() })
+  .strict()
+  .refine((filter) => Object.values(filter).some((v) => v !== undefined), '请选择有效的筛选条件');
 export type CouponGrantAudience = z.infer<typeof couponGrantAudience>;
 
-/** Hand a template to every user the 客户列表's filters match. */
-export const couponGrantBatchBody = z.object({
-  /** If supplied, a changed count requires a fresh decision. Membership is resolved at submission. */
-  expectedMatched: z.number().int().min(1).max(MAX_GRANT_AUDIENCE).optional(),
-  filter: couponGrantAudience,
-});
+const filtered = { scope: z.literal('filter'), filter: couponGrantAudience };
+const everyone = { scope: z.literal('all') };
+export const couponGrantPreviewBody = z.discriminatedUnion('scope', [
+  z.strictObject(filtered),
+  z.strictObject(everyone),
+]);
+export type CouponGrantPreviewBody = z.infer<typeof couponGrantPreviewBody>;
+const matched = z.number().int().min(1).max(MAX_GRANT_AUDIENCE);
+const audienceToken = z.string().regex(/^[0-9a-f]{64}$/);
+export const couponGrantPreviewResult = z.object({ matched, audienceToken });
+export type CouponGrantPreviewResult = z.infer<typeof couponGrantPreviewResult>;
+
+/** Exactly the reviewed membership, not merely another list with the same length. */
+const confirmed = { expectedMatched: matched, audienceToken, operationId: grantOperationId };
+export const couponGrantBatchBody = z.discriminatedUnion('scope', [
+  z.strictObject({ ...filtered, ...confirmed }),
+  z.strictObject({ ...everyone, ...confirmed }),
+]);
 export type CouponGrantBatchBody = z.infer<typeof couponGrantBatchBody>;
 
 export const couponGrantBatchResult = couponGrantResult.extend({

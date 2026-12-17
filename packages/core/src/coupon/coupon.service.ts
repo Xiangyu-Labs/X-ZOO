@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   AdminUserCoupon,
   AdminUserCouponListQuery,
@@ -8,6 +9,8 @@ import type {
   ClaimableCoupon,
   ClaimableCouponListQuery,
   CouponGrantBatchBody,
+  CouponGrantPreviewBody,
+  CouponGrantPreviewResult,
   CouponGrantBatchResult,
   CouponGrantBody,
   CouponGrantResult,
@@ -20,13 +23,17 @@ import type {
   MyCouponListQuery,
   UserCoupon,
 } from '@shop/contracts/coupon/schemas';
-import { MAX_GRANT_AUDIENCE } from '@shop/contracts/coupon/schemas';
+import {
+  MAX_GRANT_AUDIENCE,
+  couponGrantBatchResult,
+  couponGrantResult,
+} from '@shop/contracts/coupon/schemas';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type { DbOrTx, Tx } from '@shop/db';
 import { DomainError } from '../kernel/errors';
 import { SummarizedError } from '../kernel/error-summary';
 import { Money } from '../kernel/money';
-import { requireUserId, type Ctx } from '../kernel/context';
+import { requireUserId, requireAdminId, type Ctx } from '../kernel/context';
 import {
   isClaimWindowOpen,
   quoteLines,
@@ -214,60 +221,132 @@ export async function adminGrant(
   input: { id: string },
   body: CouponGrantBody,
 ): Promise<CouponGrantResult> {
-  return grant(ctx, Number(input.id), body.userIds.map(Number));
+  return confirmGrant(
+    ctx,
+    input,
+    body,
+    (v) => couponGrantResult.parse(v),
+    async (tx, template) => {
+      const userIds = body.userIds.map(Number);
+      const known = await repo.existingUserIds(tx, userIds);
+      const unknown = userIds.filter((userId) => !known.has(userId));
+      if (unknown.length > 0) {
+        throw new DomainError('COUPON_GRANT_USER_UNKNOWN', {
+          details: { userIds: unknown.map(String) },
+        });
+      }
+      return grantInTx(tx, ctx, template, userIds);
+    },
+  );
 }
 
-/**
- * 按筛选发放: every user the 客户列表's filters match, read inside the grant's
- * own transaction so the audience is the one the grant reaches. More than
- * `MAX_GRANT_AUDIENCE` is refused before anything is issued; past that it is
- * `adminGrant` exactly — skip a user at the limit, refuse the whole batch on a
- * supply that runs out.
- */
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const issuer = (ctx: Ctx) => (ctx.actor.kind === 'system' ? null : requireAdminId(ctx));
+
+/** Keep only an irreversible request fingerprint and the business receipt.
+ * Concurrent duplicates serialize before any supply/eligibility checks: an
+ * acknowledged grant remains replayable after later changes to the template. */
+async function confirmGrant<T extends CouponGrantResult>(
+  ctx: Ctx,
+  input: { id: string },
+  body: CouponGrantBody | CouponGrantBatchBody,
+  parse: (raw: unknown) => T,
+  issue: (tx: Tx, template: repo.TemplateRow) => Promise<T>,
+): Promise<T> {
+  const adminId = issuer(ctx);
+  const templateId = Number(input.id);
+  const operationId = body.operationId;
+  const fingerprint = hash([adminId, templateId, body]);
+  return ctx.withTx(async (tx) => {
+    await repo.lockGrant(tx, operationId);
+    const previous = await repo.grantReceipt(tx, operationId);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint)
+        throw new DomainError('COUPON_GRANT_OPERATION_CHANGED');
+      return parse(previous.result);
+    }
+    const template = await repo.findTemplate(tx, templateId);
+    if (!template) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
+    const result = await issue(tx, template);
+    await repo.recordGrant(tx, {
+      operationId,
+      adminId,
+      templateId,
+      fingerprint,
+      result,
+      createdAt: ctx.clock.now(),
+    });
+    return result;
+  });
+}
+
+export async function adminGrantReceipt(ctx: Ctx, input: { id: string; operationId: string }) {
+  const adminId = issuer(ctx);
+  const row = await repo.grantReceipt(ctx.db, input.operationId);
+  return {
+    result:
+      row && row.adminId === adminId && row.templateId === Number(input.id) ? row.result : null,
+  };
+}
+
+async function grantAudience(ctx: Ctx, tx: Tx, body: CouponGrantPreviewBody) {
+  const filter = body.scope === 'all' ? {} : body.filter;
+  const userIds = await user.userIdsForFilter(ctx, tx, filter, MAX_GRANT_AUDIENCE);
+  if (!userIds.length) throw new DomainError('COUPON_GRANT_AUDIENCE_EMPTY');
+  if (userIds.length > MAX_GRANT_AUDIENCE)
+    throw new DomainError('COUPON_GRANT_AUDIENCE_TOO_LARGE', {
+      details: { max: MAX_GRANT_AUDIENCE },
+    });
+  return userIds.sort((a, b) => a - b);
+}
+
+function audienceToken(
+  ctx: Ctx,
+  template: repo.TemplateRow,
+  body: CouponGrantPreviewBody,
+  userIds: readonly number[],
+) {
+  return hash([
+    issuer(ctx),
+    template,
+    body.scope,
+    body.scope === 'filter' ? body.filter : null,
+    userIds,
+  ]);
+}
+
+export async function adminGrantPreview(
+  ctx: Ctx,
+  input: { id: string },
+  body: CouponGrantPreviewBody,
+): Promise<CouponGrantPreviewResult> {
+  return ctx.withTx(async (tx) => {
+    const template = await repo.findTemplate(tx, Number(input.id));
+    if (!template) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
+    const userIds = await grantAudience(ctx, tx, body);
+    return { matched: userIds.length, audienceToken: audienceToken(ctx, template, body, userIds) };
+  });
+}
+
+/** Compare both membership and template terms after taking normal issuance locks. */
 export async function adminGrantBatch(
   ctx: Ctx,
   input: { id: string },
   body: CouponGrantBatchBody,
 ): Promise<CouponGrantBatchResult> {
-  return ctx.withTx(async (tx) => {
-    const template = await repo.findTemplate(tx, Number(input.id));
-    if (!template) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
-
-    const userIds = await user.userIdsForFilter(ctx, tx, body.filter, MAX_GRANT_AUDIENCE);
-    if (userIds.length === 0) throw new DomainError('COUPON_GRANT_AUDIENCE_EMPTY');
-    if (userIds.length > MAX_GRANT_AUDIENCE) {
-      throw new DomainError('COUPON_GRANT_AUDIENCE_TOO_LARGE', {
-        details: { max: MAX_GRANT_AUDIENCE },
-      });
-    }
-
-    if (body.expectedMatched !== undefined && body.expectedMatched !== userIds.length)
-      throw new DomainError('COUPON_GRANT_AUDIENCE_CHANGED');
-
-    const result = await grantInTx(tx, ctx, template, userIds);
-    return { ...result, matched: userIds.length };
-  });
-}
-
-/**
- * The grant path. The console may hand any template, a draft included, to a
- * test account, so the template's status is not checked here.
- */
-async function grant(ctx: Ctx, templateId: number, userIds: number[]): Promise<CouponGrantResult> {
-  return ctx.withTx(async (tx) => {
-    const template = await repo.findTemplate(tx, templateId);
-    if (!template) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
-
-    const known = await repo.existingUserIds(tx, userIds);
-    const unknown = userIds.filter((userId) => !known.has(userId));
-    if (unknown.length > 0) {
-      throw new DomainError('COUPON_GRANT_USER_UNKNOWN', {
-        details: { userIds: unknown.map(String) },
-      });
-    }
-
-    return grantInTx(tx, ctx, template, userIds);
-  });
+  return confirmGrant(
+    ctx,
+    input,
+    body,
+    (v) => couponGrantBatchResult.parse(v),
+    async (tx, template) => {
+      const userIds = await grantAudience(ctx, tx, body);
+      if (body.expectedMatched !== userIds.length)
+        throw new DomainError('COUPON_GRANT_AUDIENCE_CHANGED');
+      const result = await grantInTx(tx, ctx, template, userIds, body);
+      return { ...result, matched: userIds.length };
+    },
+  );
 }
 
 /** One coupon to each user, in the caller's transaction. Shared by both grant routes. */
@@ -276,6 +355,7 @@ async function grantInTx(
   ctx: Ctx,
   template: repo.TemplateRow,
   userIds: readonly number[],
+  confirmation?: CouponGrantBatchBody,
 ): Promise<CouponGrantResult> {
   const sortedUserIds = [...new Set(userIds)].sort((a, b) => a - b);
   if (sortedUserIds.length === 0) return { granted: 0, skippedUserIds: [] };
@@ -284,6 +364,11 @@ async function grantInTx(
   await repo.lockIssueSlots(tx, { templateId: template.id, userIds: sortedUserIds });
   const latest = await repo.lockTemplate(tx, template.id);
   if (!latest) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
+  if (
+    confirmation &&
+    audienceToken(ctx, latest, confirmation, sortedUserIds) !== confirmation.audienceToken
+  )
+    throw new DomainError('COUPON_GRANT_AUDIENCE_CHANGED');
   template = latest;
   if (template.validTo && template.validTo < now)
     throw new DomainError('COUPON_CLAIM_WINDOW_CLOSED');

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { couponTemplates, userCoupons } from '@shop/db/schema/coupon';
@@ -451,7 +452,11 @@ describe('COUPON-008 — one user tapping 领取 twice', () => {
     const userId = await makeUser();
 
     const report = await runConcurrently(4, () =>
-      service.adminGrant(racer(1), { id: String(templateId) }, { userIds: [String(userId)] }),
+      service.adminGrant(
+        racer(1).as({ kind: 'admin', id: 1, permissions: [], isSuper: true }),
+        { id: String(templateId) },
+        { operationId: randomUUID(), userIds: [String(userId)] },
+      ),
     );
 
     expect(report.rejected).toEqual([]);

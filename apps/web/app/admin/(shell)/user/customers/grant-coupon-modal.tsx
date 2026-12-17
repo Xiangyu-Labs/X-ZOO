@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   couponAdminGrant,
   couponAdminGrantBatch,
+  couponAdminGrantPreview,
   couponAdminList,
   couponAdminUserCouponList,
 } from '@shop/contracts/coupon/coupon.admin.contract';
@@ -19,7 +20,7 @@ export type GrantTarget =
   | { kind: 'users'; userIds: string[] }
   | {
       kind: 'filter';
-      filter: BodyInputOf<typeof couponAdminGrantBatch>['filter'];
+      filter: Extract<BodyInputOf<typeof couponAdminGrantPreview>, { scope: 'filter' }>['filter'];
       matched: number;
     };
 
@@ -61,7 +62,19 @@ export function GrantCouponModal({
   const invalidate = [couponAdminList, couponAdminUserCouponList];
   const byIds = useRouteMutation(couponAdminGrant, { invalidate });
   const byFilter = useRouteMutation(couponAdminGrantBatch, { invalidate });
-  const pending = byIds.isPending || byFilter.isPending;
+  const prepare = useRouteMutation(couponAdminGrantPreview, {});
+  const pending = byIds.isPending || byFilter.isPending || prepare.isPending;
+  const [review, setReview] = useState<{
+    target: GrantTarget;
+    templateId: string;
+    matched: number;
+    audienceToken: string;
+    operationId: string;
+  } | null>(null);
+  const confirmed = review?.target === target && review?.templateId === templateId ? review : null;
+  const named = useRef<{ target: GrantTarget; templateId: string; operationId: string } | null>(
+    null,
+  );
   const inFlight = useRef(false);
   const active = useRef<GrantTarget | null>(null);
   useEffect(() => {
@@ -72,6 +85,8 @@ export function GrantCouponModal({
   }, [target]);
 
   const close = () => {
+    setReview(null);
+    named.current = null;
     setTemplateId(undefined);
     setKeyword('');
     setMissing(false);
@@ -106,13 +121,40 @@ export function GrantCouponModal({
     inFlight.current = true;
     const params = { id: templateId };
     try {
+      if (target.kind === 'users') {
+        if (named.current?.target !== target || named.current.templateId !== templateId)
+          named.current = { target, templateId, operationId: crypto.randomUUID() };
+        report(
+          await byIds.mutateAsync({
+            params,
+            body: { userIds: target.userIds, operationId: named.current.operationId },
+          }),
+        );
+        return;
+      }
+      const scope = Object.keys(target.filter).length
+        ? { scope: 'filter' as const, filter: target.filter }
+        : { scope: 'all' as const };
+      if (!confirmed) {
+        const reviewed = await prepare.mutateAsync({ params, body: scope });
+        if (active.current !== target) return;
+        if (reviewed.matched !== target.matched) {
+          void message.warning('匹配人数已变化，请刷新列表后重新确认');
+          return;
+        }
+        setReview({ ...reviewed, target, templateId, operationId: crypto.randomUUID() });
+        return;
+      }
       report(
-        target.kind === 'users'
-          ? await byIds.mutateAsync({ params, body: { userIds: target.userIds } })
-          : await byFilter.mutateAsync({
-              params,
-              body: { filter: target.filter, expectedMatched: target.matched },
-            }),
+        await byFilter.mutateAsync({
+          params,
+          body: {
+            ...scope,
+            expectedMatched: confirmed.matched,
+            audienceToken: confirmed.audienceToken,
+            operationId: confirmed.operationId,
+          },
+        }),
       );
     } catch {
       // The global presenter already showed the refusal; keep the dialog open.
@@ -125,7 +167,7 @@ export function GrantCouponModal({
     <Modal
       open={target !== null}
       title="发优惠券"
-      okText="发放"
+      okText={target?.kind === 'filter' ? (confirmed ? '确认发放' : '核对范围') : '发放'}
       confirmLoading={pending}
       cancelButtonProps={{ disabled: pending }}
       closable={!pending}
@@ -136,7 +178,12 @@ export function GrantCouponModal({
       destroyOnHidden
     >
       <Space direction="vertical" style={{ width: '100%' }}>
-        {pending ? (
+        {confirmed ? (
+          <Typography.Text strong>
+            已核对 {confirmed.matched} 位用户。确认前若优惠券或名单变化，将不会发放。
+          </Typography.Text>
+        ) : null}
+        {pending && !prepare.isPending ? (
           <Typography.Text type="warning">已提交，关闭页面不会撤销本次发券。</Typography.Text>
         ) : null}
         <Form.Item
@@ -155,6 +202,7 @@ export function GrantCouponModal({
             aria-label="优惠券"
             value={templateId}
             onChange={(value: string | undefined) => {
+              setReview(null);
               setTemplateId(value);
               setMissing(false);
             }}
@@ -182,7 +230,7 @@ export function GrantCouponModal({
           {target?.kind === 'filter' ? (
             <>
               将按当前筛选条件（{filterSummary(target.filter)}
-              ）发放。提交时重新匹配，人员可能变化；人数变化将中止本次发放。预计向
+              ）发放。请先核对名单范围，再确认发放。预计向
             </>
           ) : (
             '将向'
@@ -191,7 +239,7 @@ export function GrantCouponModal({
           位用户各发放一张，发放后用户立即可在「我的优惠券」看到。
         </Typography.Paragraph>
         <Typography.Text type="secondary">
-          已达每人限领数量的用户会跳过；库存不足时整批不发放。发错可在 优惠券 → 已领取记录 里作废。
+          已达每人限领数量的用户会跳过；库存不足时整批不发放。结果不明时先核对已领取记录，不要另开一次发放；可在原窗口按原名单重新提交。
         </Typography.Text>
       </Space>
     </Modal>

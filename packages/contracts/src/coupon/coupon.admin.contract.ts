@@ -4,6 +4,9 @@ import { defineRoute } from '../_conventions/route';
 import {
   adminUserCouponListQuery,
   couponGrantBatchBody,
+  couponGrantPreviewBody,
+  couponGrantPreviewResult,
+  grantOperationId,
   couponGrantBatchResult,
   couponGrantBody,
   couponGrantResult,
@@ -222,6 +225,54 @@ export const couponAdminDelete = defineRoute({
   examples: [{ name: 'ok', params: { id: '1' }, response: undefined }],
 });
 
+export const couponAdminGrantPreview = defineRoute({
+  id: 'coupon.adminGrantPreview',
+  method: 'POST',
+  path: '/admin-api/coupons/:id/grant-previews',
+  auth: 'admin',
+  permission: 'coupon:grant:write',
+  summary: '核对发券范围（不发券）',
+  tags: ['coupon'],
+  params: templateParams,
+  body: couponGrantPreviewBody,
+  response: couponGrantPreviewResult,
+  errors: [
+    'COUPON_TEMPLATE_NOT_FOUND',
+    'COUPON_GRANT_AUDIENCE_EMPTY',
+    'COUPON_GRANT_AUDIENCE_TOO_LARGE',
+  ],
+  examples: [
+    {
+      name: 'by-label',
+      params: { id: '1' },
+      body: { scope: 'filter', filter: { labelId: '3' } },
+      response: { matched: 120, audienceToken: 'a'.repeat(64) },
+    },
+  ],
+});
+
+export const couponAdminGrantReceipt = defineRoute({
+  id: 'coupon.adminGrantReceipt',
+  method: 'GET',
+  path: '/admin-api/coupons/:id/grant-receipts/:operationId',
+  auth: 'admin',
+  permission: 'coupon:grant:write',
+  summary: '核对本人发券结果（未查到时可能仍在执行）',
+  tags: ['coupon'],
+  params: templateParams.extend({ operationId: grantOperationId }),
+  response: z.object({
+    result: couponGrantResult.extend({ matched: z.number().int().optional() }).nullable(),
+  }),
+  errors: [],
+  examples: [
+    {
+      name: 'confirmed',
+      params: { id: '1', operationId: 'a7dbd0df-59e9-4403-a915-4771da54adf2' },
+      response: { result: { granted: 2, skippedUserIds: [] } },
+    },
+  ],
+});
+
 export const couponAdminGrant = defineRoute({
   id: 'coupon.adminGrant',
   method: 'POST',
@@ -233,18 +284,24 @@ export const couponAdminGrant = defineRoute({
   params: templateParams,
   body: couponGrantBody,
   response: couponGrantResult,
-  errors: ['COUPON_TEMPLATE_NOT_FOUND', 'COUPON_GRANT_USER_UNKNOWN', 'COUPON_SOLD_OUT'],
+  errors: [
+    'COUPON_TEMPLATE_NOT_FOUND',
+    'COUPON_GRANT_USER_UNKNOWN',
+    'COUPON_SOLD_OUT',
+    'COUPON_GRANT_OPERATION_CHANGED',
+    'COUPON_CLAIM_WINDOW_CLOSED',
+  ],
   examples: [
     {
       name: 'two-users',
       params: { id: '1' },
-      body: { userIds: ['101', '102'] },
+      body: { operationId: 'a7dbd0df-59e9-4403-a915-4771da54adf2', userIds: ['101', '102'] },
       response: { granted: 2, skippedUserIds: [] },
     },
     {
       name: 'one-already-at-limit',
       params: { id: '1' },
-      body: { userIds: ['101', '102'] },
+      body: { operationId: 'a7dbd0df-59e9-4403-a915-4771da54adf2', userIds: ['101', '102'] },
       response: { granted: 1, skippedUserIds: ['102'] },
     },
   ],
@@ -272,6 +329,8 @@ export const couponAdminGrantBatch = defineRoute({
     'COUPON_TEMPLATE_NOT_FOUND',
     'COUPON_SOLD_OUT',
     'COUPON_GRANT_AUDIENCE_CHANGED',
+    'COUPON_GRANT_OPERATION_CHANGED',
+    'COUPON_CLAIM_WINDOW_CLOSED',
     'COUPON_GRANT_AUDIENCE_EMPTY',
     'COUPON_GRANT_AUDIENCE_TOO_LARGE',
   ],
@@ -279,13 +338,24 @@ export const couponAdminGrantBatch = defineRoute({
     {
       name: 'by-label',
       params: { id: '1' },
-      body: { filter: { labelId: '3' } },
+      body: {
+        operationId: '935229da-e8d5-4431-90d3-7e65e6a55f0a',
+        scope: 'filter',
+        filter: { labelId: '3' },
+        expectedMatched: 120,
+        audienceToken: 'a'.repeat(64),
+      },
       response: { matched: 120, granted: 118, skippedUserIds: ['101', '102'] },
     },
     {
       name: 'everyone',
       params: { id: '1' },
-      body: { filter: {} },
+      body: {
+        operationId: '29cb1495-00c4-40e4-b27a-cdadd6311822',
+        scope: 'all',
+        expectedMatched: 640,
+        audienceToken: 'b'.repeat(64),
+      },
       response: { matched: 640, granted: 640, skippedUserIds: [] },
     },
   ],

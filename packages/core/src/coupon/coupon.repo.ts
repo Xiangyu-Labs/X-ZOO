@@ -2,6 +2,7 @@ import type { DbOrTx, Tx } from '@shop/db';
 import type { OrderItemSnapshot } from '@shop/db/schema/order';
 export type PurchaseTerms = NonNullable<OrderItemSnapshot['purchasedTerms']>[number];
 import {
+  couponGrantReceipts,
   couponTemplateCategories,
   couponTemplateProducts,
   couponTemplates,
@@ -1236,4 +1237,21 @@ export async function existingLiveCategoryIds(
     .from(productCategories)
     .where(inArray(productCategories.id, [...categoryIds]));
   return new Set(rows.map((r) => r.id));
+}
+
+export async function lockGrant(tx: Tx, operationId: string) {
+  const key = `coupon:grant:${operationId}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key},0))`);
+}
+
+export async function grantReceipt(db: DbOrTx, operationId: string) {
+  const [row] = await db
+    .select()
+    .from(couponGrantReceipts)
+    .where(eq(couponGrantReceipts.operationId, operationId));
+  return row;
+}
+
+export async function recordGrant(tx: Tx, receipt: typeof couponGrantReceipts.$inferInsert) {
+  await tx.insert(couponGrantReceipts).values(receipt);
 }

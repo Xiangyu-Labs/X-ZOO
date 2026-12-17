@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { APIRequestContext, Page, PlaywrightWorkerArgs } from '@playwright/test';
 import { adminGrant as couponAdminGrant } from '@shop/core/coupon';
 import { addressCreate } from '@shop/core/user';
@@ -53,7 +54,7 @@ export async function returningShopper(
     await couponAdminGrant(
       shop.ctx,
       { id: String(shop.fixtures.couponTemplateId) },
-      { userIds: [String(user!.id)] },
+      { operationId: randomUUID(), userIds: [String(user!.id)] },
     );
   }
 
