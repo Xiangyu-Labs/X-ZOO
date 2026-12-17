@@ -33,8 +33,9 @@ export default defineJob({
   concurrency: 1,
   attempts: 1, // the ledger has its own retry policy; a BullMQ retry would double it
   repeat: { every: 5_000 },
-  handler: async (ctx, payload) => {
+  handler: async (ctx, payload, signal) => {
     const report = await dispatchDueEffects(ctx, {
+      signal,
       batchSize: payload.batchSize,
       budgetMs: payload.budgetMs,
     });

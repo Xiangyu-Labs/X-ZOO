@@ -246,6 +246,7 @@ async function handleSettleEffect(ctx: Ctx, effect: Effect): Promise<void> {
 
   const undelivered: number[] = [];
   for (const member of members) {
+    await effect.assertOwned?.();
     try {
       await autoDeliver(ctx, member.orderId);
     } catch (error) {

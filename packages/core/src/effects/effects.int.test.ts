@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { effects as effectsTable } from '@shop/db/schema/system';
 import { createTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
@@ -94,6 +94,58 @@ describe('recordEffect', () => {
 });
 
 describe('the dispatcher', () => {
+  it('renews a running generation without reviving an expired one', async () => {
+    await record();
+    registerEffectHandler('order', 'order.paid', async (_ctx, effect) => {
+      const original = effect.leaseUntil!.getTime();
+      harness.clock.advance(500);
+      await vi.waitFor(() => expect(effect.leaseUntil!.getTime()).toBeGreaterThan(original), {
+        timeout: 5000,
+      });
+      harness.clock.advance(600);
+      await effect.assertOwned!();
+      expect((await dispatchEffectsOnce(harness.ctx, { batchSize: 1 })).claimed).toBe(0);
+    });
+    expect((await dispatchEffectsOnce(harness.ctx, { leaseMs: 1000, batchSize: 1 })).done).toBe(1);
+  });
+  it.each([true, false])(
+    'never blindly starts another action after losing a generation (external=%s)',
+    async (external) => {
+      await record();
+      let calls = 0;
+      registerEffectHandler('order', 'order.paid', async (_ctx, effect) => {
+        calls++;
+        await effect.assertOwned!(external);
+        harness.clock.advance(1001);
+        const next = await dispatchEffectsOnce(harness.ctx, { batchSize: 1, leaseMs: 1000 });
+        expect(next.parked).toBe(1);
+        await effect.assertOwned!();
+        calls++;
+      });
+      await dispatchEffectsOnce(harness.ctx, {
+        batchSize: 1,
+        leaseMs: 1000,
+        maxAttempts: external ? 8 : 1,
+      });
+      const [row] = await harness.ctx.db.select().from(effectsTable);
+      expect(row).toMatchObject({ status: 'unknown', attempts: 1, leaseLosses: 1 });
+      expect(calls).toBe(1);
+    },
+  );
+  it('caps repeated process losses even when no handler ever settles', async () => {
+    await record();
+    let started = 0;
+    registerEffectHandler('order', 'order.paid', async () => {
+      started++;
+      harness.clock.advance(1001);
+    });
+    for (let i = 0; i < 5; i++)
+      await dispatchEffectsOnce(harness.ctx, { batchSize: 1, leaseMs: 1000, maxAttempts: 3 });
+    expect(started).toBe(3);
+    const [row] = await harness.ctx.db.select().from(effectsTable);
+    expect(row).toMatchObject({ status: 'unknown', attempts: 3, leaseLosses: 3 });
+  });
+
   it.each(['success', 'retry', 'park'])(
     'ignores late %s and outcome reports after the lease is reclaimed',
     async (late) => {
@@ -120,7 +172,7 @@ describe('the dispatcher', () => {
       const slow = dispatchEffectsOnce(harness.ctx, {
         leaseMs: 1000,
         batchSize: 1,
-        maxAttempts: late === 'park' ? 1 : 8,
+        maxAttempts: 8,
       });
       await running;
       harness.clock.advance(1001);
@@ -355,15 +407,33 @@ describe('a dispatcher run drains while there is work', () => {
     registerEffectHandler('order', 'order.paid', async () => {
       harness.clock.advance(1_000); // a slow handler, on the fake clock
     });
-    await queue(20);
-
-    const report = await dispatchDueEffects(harness.ctx, { batchSize: 5, budgetMs: 4_000 });
-
-    // The first batch took 5 s of fake time: past the budget, so no second claim.
-    expect(report).toMatchObject({ claimed: 5, done: 5, passes: 1 });
-    expect(await listEffectsByStatus(harness.ctx.db, 'pending')).toHaveLength(15);
-    // The fifteen left have been due since T0, and it is now T0 + 5 s.
-    expect(report.oldestDueAgeMs).toBe(5_000);
+    await queue(50);
+    const report = await dispatchDueEffects(harness.ctx, { batchSize: 50, budgetMs: 4000 });
+    expect(report).toMatchObject({
+      claimed: 4,
+      done: 4,
+      passes: 1,
+      durationMs: 4000,
+      overBudget: 0,
+    });
+    expect(await listEffectsByStatus(harness.ctx.db, 'pending')).toHaveLength(46);
+    expect(report.oldestDueAgeMs).toBe(4000);
+  });
+  it('stops before the next claim on shutdown and allows the active row to settle', async () => {
+    harness.clock.set(T0);
+    const controller = new AbortController();
+    registerEffectHandler('order', 'order.paid', async () => {
+      controller.abort();
+      harness.clock.advance(4500);
+    });
+    await queue(3);
+    expect((await dispatchDueEffects(harness.ctx, { budgetMs: 0 })).claimed).toBe(0);
+    const report = await dispatchDueEffects(harness.ctx, {
+      signal: controller.signal,
+      budgetMs: 4000,
+    });
+    expect(report).toMatchObject({ claimed: 1, done: 1, durationMs: 4500, overBudget: 1 });
+    expect(await listEffectsByStatus(harness.ctx.db, 'pending')).toHaveLength(2);
   });
 
   it('counts neither a future row nor one under a dispatcher’s lease as waiting', async () => {

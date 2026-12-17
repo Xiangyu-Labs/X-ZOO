@@ -41,6 +41,7 @@ export function registerRefundEffects(): void {
     if (!(repo.OPEN_REFUND_STATUSES as readonly string[]).includes(row.status)) return;
     if (row.status === 'applied' || row.status === 'failed') return;
 
+    await effect.assertOwned?.(true);
     const result = await executeRefund(ctx, refundId);
     if (result.status === 'failed' || result.status === 'unknown') {
       ctx.logger.error(

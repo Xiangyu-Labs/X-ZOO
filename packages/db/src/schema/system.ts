@@ -69,6 +69,12 @@ export const effects = pgTable(
     payload: jsonb().notNull(),
     status: varchar({ length: 16 }).notNull().default('pending'),
     attempts: integer().notNull().default(0),
+    // A stable generation survives renewal; nextRunAt is only a deadline.
+    leaseToken: varchar({ length: 36 }),
+    leaseLosses: integer().notNull().default(0),
+    attemptLimit: integer(),
+    externalStartedAt: instant(),
+
     /** When the dispatcher may next pick this row up. Backoff moves it forward. */
     nextRunAt: instant().notNull().defaultNow(),
     /**

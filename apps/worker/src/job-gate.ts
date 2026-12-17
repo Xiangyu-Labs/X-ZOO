@@ -17,7 +17,8 @@ export function createKeyedGate(): KeyedGate {
 
   return {
     async run<T>(key: string, limit: number, fn: () => Promise<T>): Promise<T> {
-      const cap = Math.max(1, Math.floor(limit));
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('任务并发数必须是正整数');
+      const cap = limit;
       let bucket = buckets.get(key);
       if (!bucket) {
         bucket = { active: 0, waiters: [] };

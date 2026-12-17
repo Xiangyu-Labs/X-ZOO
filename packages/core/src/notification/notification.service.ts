@@ -338,6 +338,7 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
     const userId = recipients[0] ?? null;
     for (const channel of ['wechatOa', 'wechatMini', 'sms'] as const) {
       if (!event.channels.includes(channel) || !open(channel)) continue;
+      await effect.assertOwned?.();
       const key = claimKey(effect.scopeId, channel, userId);
       try {
         const data = await currentData(ctx, payload);
@@ -367,6 +368,7 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
             });
           continue;
         }
+        await effect.assertOwned?.(true);
         const outcome = await runChannel(ctx, channel, { event, channels, userId, data });
         const state =
           outcome.kind === 'sent' ? 'sent' : outcome.kind === 'uncertain' ? 'uncertain' : null;

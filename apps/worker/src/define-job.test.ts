@@ -29,6 +29,21 @@ describe('defineJob', () => {
     expect(() => job({ repeat: {} })).toThrow('repeat');
   });
 
+  it('rejects fractional, non-finite, zero and mixed repeat definitions', () => {
+    for (const invalid of [0, -1, 1.5, Infinity, NaN]) {
+      expect(() => job({ concurrency: invalid })).toThrow(/concurrency/);
+      expect(() => job({ attempts: invalid })).toThrow(/attempts/);
+      expect(() => job({ repeat: { every: invalid } })).toThrow(/repeat/);
+    }
+    for (const repeat of [
+      { every: 1000, pattern: '0 2 * * *' },
+      { pattern: '   ' },
+      { pattern: '60 0 * * *' },
+      { pattern: '*/0 * * * *' },
+    ]) {
+      expect(() => job({ repeat })).toThrow(/repeat/);
+    }
+  });
   it('accepts either a cron pattern or an interval', () => {
     expect(() => job({ repeat: { pattern: '0 3 * * *' } })).not.toThrow();
     expect(() => job({ repeat: { every: 5000 } })).not.toThrow();

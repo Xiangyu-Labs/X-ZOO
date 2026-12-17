@@ -30,7 +30,7 @@ export interface JobDefinition<S extends z.ZodType = z.ZodType> {
   /** `<domain>.<verb>`, globally unique. Becomes the BullMQ job name. */
   name: string;
   schema: S;
-  handler: (ctx: Ctx, payload: z.output<S>) => Promise<void>;
+  handler: (ctx: Ctx, payload: z.output<S>, signal?: AbortSignal) => Promise<void>;
   /** How many of this job may run at once in one worker process. */
   concurrency?: number;
   /** Attempts before the job lands in `failed_jobs`. */
@@ -45,15 +45,58 @@ export type AnyJobDefinition = JobDefinition<z.ZodType>;
 
 const NAME = /^[a-z][a-z0-9-]*\.[a-zA-Z][a-zA-Z0-9]*$/;
 
+// Numeric, five-field schedules in this repository. Validate the entire
+// catalogue before touching the remote scheduler; do not accept a partial
+// shape and silently choose whichever option happens to be truthy.
+function validPattern(pattern: string) {
+  const fields = pattern.trim().split(/\s+/);
+  const bounds = [
+    [0, 59],
+    [0, 23],
+    [1, 31],
+    [1, 12],
+    [0, 7],
+  ] as const;
+  return (
+    fields.length === 5 &&
+    fields.every((field, i) => {
+      const [min, max] = bounds[i]!;
+      return field.split(',').every((term) => {
+        const parsed = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(term);
+        if (!parsed) return false;
+        const [, start, end, step] = parsed;
+        if (step !== undefined && (!Number.isSafeInteger(Number(step)) || Number(step) < 1))
+          return false;
+        if (start === '*') return !end;
+        return (
+          Number(start) >= min &&
+          Number(start) <= max &&
+          (end === undefined || (Number(end) >= Number(start) && Number(end) <= max))
+        );
+      });
+    })
+  );
+}
 export function defineJob<S extends z.ZodType>(definition: JobDefinition<S>): JobDefinition<S> {
   if (!NAME.test(definition.name)) {
     throw new Error(`job "${definition.name}" 必须是 <domain>.<verb> 形式`);
   }
-  if (definition.concurrency !== undefined && definition.concurrency < 1) {
-    throw new Error(`job "${definition.name}": concurrency 必须 >= 1`);
+  for (const field of ['concurrency', 'attempts'] as const) {
+    const value = definition[field];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1))
+      throw new Error(`job "${definition.name}": ${field} 必须是正整数`);
   }
-  if (definition.repeat && !definition.repeat.pattern && !definition.repeat.every) {
-    throw new Error(`job "${definition.name}": repeat 需要 pattern 或 every`);
+  if (definition.repeat !== undefined) {
+    const { every, pattern } = definition.repeat;
+    const hasPattern = pattern !== undefined;
+    if (
+      hasPattern === (every !== undefined) ||
+      (hasPattern && (typeof pattern !== 'string' || !validPattern(pattern))) ||
+      (every !== undefined && (!Number.isSafeInteger(every) || every < 1))
+    )
+      throw new Error(
+        `job "${definition.name}": repeat 必须是有效的五段定时或正整数间隔，且只能选一个`,
+      );
   }
   return definition;
 }
@@ -90,6 +133,7 @@ export function parsePayload<S extends z.ZodType>(
 export function indexJobs(jobs: readonly AnyJobDefinition[]): Map<string, AnyJobDefinition> {
   const index = new Map<string, AnyJobDefinition>();
   for (const job of jobs) {
+    defineJob(job);
     if (job.disabled) continue;
     if (index.has(job.name)) throw new Error(`job "${job.name}" 重复定义`);
     index.set(job.name, job);

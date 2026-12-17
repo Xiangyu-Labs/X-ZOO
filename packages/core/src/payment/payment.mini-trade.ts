@@ -538,6 +538,7 @@ async function uploadShipping(ctx: Ctx, effect: Effect): Promise<void> {
     transactionId: attempt.transactionId,
   });
 
+  await effect.assertOwned?.(true);
   const answer = await miniShippingPort(ctx).uploadShippingInfo(request);
   if (answer.ok || ALREADY_REPORTED.has(answer.errcode)) {
     await ctx.withTx(async (tx) => {
@@ -601,6 +602,7 @@ async function correctShipping(ctx: Ctx, effect: Effect): Promise<void> {
   }
 
   const request = await buildOrAnnounce(ctx, facts, attempt, uploadPayloadOf(upload));
+  await effect.assertOwned?.(true);
   const answer = await miniShippingPort(ctx).uploadShippingInfo(request);
   if (answer.ok || ALREADY_REPORTED.has(answer.errcode) || NOTHING_TO_REPORT.has(answer.errcode)) {
     await ctx.withTx(async (tx) => {

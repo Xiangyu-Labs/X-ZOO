@@ -90,6 +90,13 @@ describe('syncRepeatables', () => {
     expect(schedulers.map((s) => s.name ?? s.key)).toEqual(['system.alpha']);
   });
 
+  it('validates the whole registry before removing or adding schedules', async () => {
+    await syncRepeatables(queue, indexJobs([fakeJob('system.old', 1000)]), logger);
+    const draft = indexJobs([fakeJob('system.next', 2000)]);
+    draft.get('system.next')!.attempts = -1;
+    await expect(syncRepeatables(queue, draft, logger)).rejects.toThrow(/attempts/);
+    expect((await queue.getJobSchedulers()).map((s) => s.name)).toEqual(['system.old']);
+  });
   it('updates a schedule in place when its interval changes', async () => {
     await syncRepeatables(queue, indexJobs([fakeJob('system.alpha', 1000)]), logger);
     await syncRepeatables(queue, indexJobs([fakeJob('system.alpha', 60_000)]), logger);

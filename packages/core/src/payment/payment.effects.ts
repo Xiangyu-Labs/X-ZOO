@@ -44,6 +44,7 @@ export function registerPaymentEffects(): void {
     if (row.transactionId === '') return;
 
     try {
+      await effect.assertOwned?.(true);
       await refundException(ctx, exceptionId, { operatorAdminId: null });
     } catch (error) {
       // A gateway refusal is final for this attempt — retrying a NOT_ENOUGH

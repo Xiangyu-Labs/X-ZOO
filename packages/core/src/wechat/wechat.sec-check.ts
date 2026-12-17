@@ -402,6 +402,7 @@ async function submitMediaCheck(ctx: Ctx, effect: Effect): Promise<void> {
     return;
   }
 
+  await effect.assertOwned?.(true);
   const answer = await contentSecurityPort(ctx).mediaCheckAsync({
     mediaUrl,
     openid: identity.openid,

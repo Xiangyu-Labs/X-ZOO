@@ -8,7 +8,7 @@
     "gen": "tsx scripts/gen.ts",
     "dev": "tsx watch src/main.ts",
     "start": "node dist/main.js",
-    "build": "tsup",
+    "build": "tsx scripts/check-jobs.ts && tsup",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "test:unit": "vitest run --project unit",

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DbOrTx, Tx } from '@shop/db';
 import { effects, type EffectStatus } from '@shop/db/schema/system';
 import { and, asc, desc, eq, inArray, like, lt, lte, notInArray, sql } from 'drizzle-orm';
@@ -66,14 +67,14 @@ export async function insertIgnore(
 export async function claimDue(
   tx: Tx,
   options: {
-    limit: number;
+    maxAttempts: number;
     now: Date;
     leaseMs: number;
     skip?: number[];
     only?: { scope: string; scopeId: string; eventType: string } | undefined;
   },
-): Promise<EffectRow[]> {
-  const claimed = await tx
+) {
+  const [row] = await tx
     .select()
     .from(effects)
     .where(
@@ -87,36 +88,56 @@ export async function claimDue(
       ),
     )
     .orderBy(asc(effects.nextRunAt), asc(effects.id))
-    .limit(options.limit)
+    .limit(1)
     .for('update', { skipLocked: true });
-
-  if (claimed.length === 0) return [];
-  const ids = claimed.map((row) => row.id);
-  await tx
-    .update(effects)
-    .set({
-      attempts: sql`${effects.attempts} + 1`,
-      nextRunAt: new Date(options.now.getTime() + options.leaseMs),
-      dispatchedAt: options.now,
-      updatedAt: options.now,
-    })
-    .where(inArray(effects.id, ids));
-
-  return claimed.map((row) => ({
+  if (!row) return [];
+  const attemptLimit = Math.min(row.attemptLimit ?? options.maxAttempts, options.maxAttempts);
+  const leaseLosses = row.leaseLosses + (row.leaseToken ? 1 : 0);
+  const common = {
     id: row.id,
     scope: row.scope,
     scopeId: row.scopeId,
     eventType: row.eventType,
     payload: row.payload,
-    status: row.status,
-    // The caller sees the attempt number it is about to make.
-    attempts: row.attempts + 1,
     previousOutcome: row.outcome,
     previouslyDispatched: row.dispatchedAt !== null || row.attempts > 0 || row.lastError !== null,
+    attemptLimit,
+    leaseLosses,
+  };
+  // A process crash never settles a failure. Count that lost lease before
+  // permitting a new invocation and keep the original cap across restarts.
+  if (row.attempts >= attemptLimit || (row.leaseToken && row.externalStartedAt)) {
+    const summary = row.externalStartedAt
+      ? '外部处理失去执行权且未确认回执，请先核查外部结果'
+      : '任务达到尝试上限且未获得完成回执，请先核查处理结果';
+    await tx
+      .update(effects)
+      .set({
+        leaseToken: null,
+        leaseLosses,
+        status: 'unknown',
+        lastError: summary,
+        lastErrorSummary: summary,
+        updatedAt: options.now,
+      })
+      .where(eq(effects.id, row.id));
+    return [
+      { ...common, parked: true, attempts: row.attempts, nextRunAt: row.nextRunAt, leaseToken: '' },
+    ];
+  }
+  const claim = {
+    externalStartedAt: null,
+    attempts: row.attempts + 1,
     nextRunAt: new Date(options.now.getTime() + options.leaseMs),
-    lastError: row.lastError,
-    lastErrorSummary: row.lastErrorSummary,
-  }));
+    leaseToken: randomUUID(),
+    leaseLosses,
+    attemptLimit,
+  };
+  await tx
+    .update(effects)
+    .set({ ...claim, dispatchedAt: options.now, updatedAt: options.now })
+    .where(eq(effects.id, row.id));
+  return [{ ...common, ...claim, parked: false }];
 }
 
 /**
@@ -135,26 +156,49 @@ export async function oldestDue(db: DbOrTx, now: Date): Promise<Date | null> {
 }
 
 // Attempts alone are not a token: a manual retry resets them. Include the
-// exact claimed deadline so a timed-out worker cannot finish a newer lease.
+// exact generation so a timed-out worker cannot finish a newer lease.
 export interface Lease {
+  leaseToken: string;
   id: number;
   attempts: number;
   leaseUntil: Date;
 }
 
-function owned(lease: Lease) {
+function owned(lease: Lease, now: Date) {
   return and(
     eq(effects.id, lease.id),
     eq(effects.status, 'pending'),
     eq(effects.attempts, lease.attempts),
-    eq(effects.nextRunAt, lease.leaseUntil),
+    eq(effects.leaseToken, lease.leaseToken),
+    sql`${effects.nextRunAt}>${now}`,
   )!;
+}
+
+export async function renewLease(db: DbOrTx, lease: Lease, now: Date, until: Date) {
+  const claim = await conditionalUpdate(db, effects, {
+    where: owned(lease, now),
+    set: { nextRunAt: until, updatedAt: now },
+  });
+  return claim.won;
+}
+
+export async function stillOwned(db: DbOrTx, lease: Lease, now: Date, external: boolean) {
+  if (external)
+    return (
+      await conditionalUpdate(db, effects, {
+        where: owned(lease, now),
+        set: { externalStartedAt: now },
+      })
+    ).won;
+  const [row] = await db.select({ id: effects.id }).from(effects).where(owned(lease, now)).limit(1);
+  return Boolean(row);
 }
 
 export async function markDone(tx: DbOrTx, lease: Lease, now: Date): Promise<boolean> {
   const result = await conditionalUpdate(tx, effects, {
-    where: owned(lease),
+    where: owned(lease, now),
     set: {
+      leaseToken: null,
       status: 'done' satisfies EffectStatus,
       lastError: null,
       lastErrorSummary: null,
@@ -165,11 +209,16 @@ export async function markDone(tx: DbOrTx, lease: Lease, now: Date): Promise<boo
 }
 
 /** The handler may report its outcome only for its own lease. */
-export async function setOutcome(tx: DbOrTx, lease: Lease, outcome: unknown): Promise<void> {
+export async function setOutcome(
+  tx: DbOrTx,
+  lease: Lease,
+  outcome: unknown,
+  now: Date,
+): Promise<void> {
   await tx
     .update(effects)
     .set({ outcome: (outcome ?? null) as never })
-    .where(owned(lease));
+    .where(owned(lease, now));
 }
 
 export async function scheduleRetry(
@@ -178,8 +227,9 @@ export async function scheduleRetry(
   input: EffectFailure & { runAt: Date; now: Date },
 ): Promise<boolean> {
   const result = await conditionalUpdate(tx, effects, {
-    where: owned(lease),
+    where: owned(lease, input.now),
     set: {
+      leaseToken: null,
       status: 'pending' satisfies EffectStatus,
       nextRunAt: input.runAt,
       lastError: input.error,
@@ -196,8 +246,9 @@ export async function markUnknown(
   input: EffectFailure & { now: Date },
 ): Promise<boolean> {
   const result = await conditionalUpdate(tx, effects, {
-    where: owned(lease),
+    where: owned(lease, input.now),
     set: {
+      leaseToken: null,
       status: 'unknown' satisfies EffectStatus,
       lastError: input.error,
       lastErrorSummary: input.summary,
@@ -495,6 +546,15 @@ export async function retryEffect(
       inArray(effects.status, [...RETRYABLE_EFFECT_STATUSES]),
       scopes ? inArray(effects.scope, [...scopes]) : undefined,
     ),
-    set: { status: 'pending' satisfies EffectStatus, attempts: 0, nextRunAt: now, updatedAt: now },
+    set: {
+      status: 'pending' satisfies EffectStatus,
+      attempts: 0,
+      attemptLimit: null,
+      leaseLosses: 0,
+      leaseToken: null,
+      externalStartedAt: null,
+      nextRunAt: now,
+      updatedAt: now,
+    },
   });
 }

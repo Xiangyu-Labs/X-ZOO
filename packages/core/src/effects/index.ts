@@ -4,6 +4,8 @@ import { summaryOf, UNEXPLAINED } from '../kernel/error-summary';
 import { withTx } from '../kernel/tx';
 import {
   claimDue,
+  renewLease,
+  stillOwned,
   countParked,
   effectStates,
   findById,
@@ -69,6 +71,10 @@ export interface Effect extends EffectKey {
   attempts: number;
   /** Present only while this handler owns a dispatcher claim. */
   leaseUntil?: Date;
+  leaseToken?: string | null;
+  /** Recheck immediately before an irreversible call or starting another
+   * independently idempotent member of a multi-item operation. */
+  assertOwned?: (external?: boolean) => Promise<void>;
 }
 
 export type EffectHandler = (ctx: Ctx, effect: Effect) => Promise<void>;
@@ -112,8 +118,13 @@ export async function recordEffectOutcome(
   effect: Effect,
   outcome: unknown,
 ): Promise<void> {
-  if (effect.leaseUntil)
-    await setOutcome(ctx.db, { ...effect, leaseUntil: effect.leaseUntil }, outcome);
+  if (effect.leaseUntil && effect.leaseToken)
+    await setOutcome(
+      ctx.db,
+      { ...effect, leaseUntil: effect.leaseUntil, leaseToken: effect.leaseToken },
+      outcome,
+      ctx.clock.now(),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -154,13 +165,16 @@ export function resetEffectHandlers(): void {
 // ---------------------------------------------------------------------------
 
 export interface DispatcherOptions {
+  /** Cooperative stop applies to the next claim, never abandons the current row. */
+  signal?: AbortSignal | undefined;
+  deadlineMs?: number;
+
   /** A post-commit fast path may dispatch its own effect, never unrelated work. */
   only?: EffectKey;
   /** Rows claimed per pass. */
   batchSize?: number;
   /**
-   * How long a claimed row stays invisible to other dispatchers. Must exceed
-   * the slowest handler; a crashed dispatcher's rows come back after it.
+   * Renewable lease. Crash recovery never grants more than the recorded cap.
    */
   leaseMs?: number;
   /** After this many attempts the row is parked as `unknown` for a human. */
@@ -214,6 +228,46 @@ const NO_HANDLER = `后台程序里没有这类任务的处理逻辑，${UNEXPLA
  * `FOR UPDATE SKIP LOCKED` and moves `next_run_at` past the lease before it
  * commits.
  */
+async function executeLeased(
+  ctx: Ctx,
+  effect: Effect & Lease,
+  handler: EffectHandler,
+  leaseMs: number,
+) {
+  let lost = false,
+    renewing = false;
+  const lostError = () => new Error('任务执行权已失效，已停止后续操作');
+  effect.assertOwned = async (external = false) => {
+    if (lost || !(await stillOwned(ctx.db, effect, ctx.clock.now(), external))) {
+      lost = true;
+      throw lostError();
+    }
+  };
+  const heartbeat = async () => {
+    if (lost || renewing) return;
+    renewing = true;
+    try {
+      const now = ctx.clock.now(),
+        until = new Date(now.getTime() + leaseMs);
+      if (await renewLease(ctx.db, effect, now, until)) effect.leaseUntil = until;
+      else lost = true;
+    } catch {
+      lost = true;
+      ctx.logger.warn({ effectId: effect.id }, 'effect lease renewal failed');
+    } finally {
+      renewing = false;
+    }
+  };
+  const timer = setInterval(() => void heartbeat(), Math.max(10, Math.floor(leaseMs / 3)));
+  timer.unref();
+  try {
+    if (effect.leaseUntil.getTime() <= ctx.clock.nowMs()) throw lostError();
+    await handler(ctx, effect);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export async function dispatchEffectsOnce(
   ctx: Ctx,
   options: DispatcherOptions = {},
@@ -226,12 +280,26 @@ export async function dispatchEffectsOnce(
   // must not spend its entire lease waiting for a slow first handler.
   const seen: number[] = [];
   for (let index = 0; index < batchSize; index += 1) {
+    if (
+      options.signal?.aborted ||
+      (options.deadlineMs !== undefined && ctx.clock.nowMs() >= options.deadlineMs)
+    )
+      break;
     const [row] = await withTx(ctx.db, (tx) =>
-      claimDue(tx, { limit: 1, now: ctx.clock.now(), leaseMs, only: options.only, skip: seen }),
+      claimDue(tx, { maxAttempts, now: ctx.clock.now(), leaseMs, only: options.only, skip: seen }),
     );
     if (!row) break;
     seen.push(row.id);
     report.claimed += 1;
+    if (row.parked) {
+      report.parked++;
+      ctx.logger.error(
+        { effectId: row.id, attempts: row.attempts, leaseLosses: row.leaseLosses },
+        'unsettled effect parked for review',
+      );
+      continue;
+    }
+
     const effect: Effect & Lease = {
       id: row.id,
       scope: row.scope,
@@ -241,6 +309,7 @@ export async function dispatchEffectsOnce(
       attempts: row.attempts,
       previousOutcome: row.previousOutcome,
       previouslyDispatched: row.previouslyDispatched === true,
+      leaseToken: row.leaseToken,
       leaseUntil: row.nextRunAt,
     };
     const handler = getEffectHandler(row.scope, row.eventType);
@@ -253,7 +322,7 @@ export async function dispatchEffectsOnce(
         summary: NO_HANDLER,
       };
       await settleFailure(ctx.db, effect, failure, {
-        maxAttempts,
+        maxAttempts: row.attemptLimit,
         options,
         now: finishedAt,
         report,
@@ -263,7 +332,7 @@ export async function dispatchEffectsOnce(
     }
 
     try {
-      await handler(ctx, effect);
+      await executeLeased(ctx, effect, handler, leaseMs);
       if (await markDone(ctx.db, effect, ctx.clock.now())) report.done += 1;
     } catch (error) {
       ctx.logger.warn(
@@ -277,7 +346,7 @@ export async function dispatchEffectsOnce(
         'effect handler failed',
       );
       await settleFailure(ctx.db, effect, describeError(error), {
-        maxAttempts,
+        maxAttempts: row.attemptLimit,
         options,
         now: ctx.clock.now(),
         report,
@@ -317,10 +386,7 @@ async function settleFailure(
 
 export interface DispatchRunOptions extends DispatcherOptions {
   /**
-   * Stop claiming new batches after this long. The batch in hand is always
-   * finished, so the run can overshoot by one batch's handlers. Keep it under
-   * the repeat interval, so a run is over before the next one is due and a
-   * redeploy never waits on an unbounded drain.
+   * Stop before each new claim. An in-flight handler may still finish.
    */
   budgetMs?: number;
   /** A hard stop on batches per run, whatever the clock says. Default 100. */
@@ -328,6 +394,8 @@ export interface DispatchRunOptions extends DispatcherOptions {
 }
 
 export interface DispatchRunReport extends DispatchReport {
+  durationMs: number;
+  overBudget: number;
   /** Batches claimed in this run. */
   passes: number;
   /**
@@ -360,6 +428,8 @@ export async function dispatchDueEffects(
   const budgetMs = options.budgetMs ?? DEFAULT_BUDGET_MS;
   const startedAt = ctx.clock.nowMs();
   const total: DispatchRunReport = {
+    durationMs: 0,
+    overBudget: 0,
     claimed: 0,
     done: 0,
     retried: 0,
@@ -369,7 +439,10 @@ export async function dispatchDueEffects(
   };
   const maxPasses = options.maxPasses ?? 100;
   for (let pass = 0; pass < maxPasses; pass += 1) {
-    const report = await dispatchEffectsOnce(ctx, options);
+    const report = await dispatchEffectsOnce(ctx, {
+      ...options,
+      deadlineMs: Math.min(options.deadlineMs ?? Infinity, startedAt + budgetMs),
+    });
     if (report.claimed > 0) total.passes += 1;
     total.claimed += report.claimed;
     total.done += report.done;
@@ -378,6 +451,8 @@ export async function dispatchDueEffects(
     if (report.claimed < batchSize) break;
     if (ctx.clock.nowMs() - startedAt >= budgetMs) break;
   }
+  total.durationMs = Math.max(0, ctx.clock.nowMs() - startedAt);
+  total.overBudget = Number(total.durationMs > budgetMs);
   total.oldestDueAgeMs = await effectsBacklogMs(ctx);
   return total;
 }

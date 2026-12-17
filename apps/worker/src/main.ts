@@ -42,6 +42,7 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
 
   // -- the worker -----------------------------------------------------------
   const maxConcurrency = env.WORKER_CONCURRENCY;
+  const stopping = new AbortController();
   const gate = createKeyedGate();
 
   const worker = new Worker(
@@ -69,7 +70,7 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
       const limit = Math.min(maxConcurrency, definition.concurrency ?? maxConcurrency);
       await gate.run(job.name, limit, async () => {
         const startedAt = ctx.clock.nowMs();
-        await definition.handler(jobCtx, payload);
+        await definition.handler(jobCtx, payload, stopping.signal);
         logger.debug(
           { jobName: job.name, jobId: job.id, durationMs: ctx.clock.nowMs() - startedAt },
           'job done',
@@ -143,6 +144,7 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
   const stop = createShutdown({
     timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
     drain: () => {
+      stopping.abort();
       clearInterval(heartbeat);
       logger.info('worker stopping, waiting for in-flight jobs');
       return worker.close();
@@ -168,7 +170,8 @@ export async function syncRepeatables(
   jobs: Map<string, AnyJobDefinition>,
   logger: { info: (obj: unknown, msg: string) => void },
 ): Promise<void> {
-  const wanted = [...jobs.values()].filter((job) => job.repeat);
+  const wanted = [...indexJobs([...jobs.values()]).values()].filter((job) => job.repeat);
+  for (const definition of wanted) parsePayload(definition, {});
 
   const existing = await queue.getJobSchedulers();
   const wantedNames = new Set(wanted.map((job) => job.name));
