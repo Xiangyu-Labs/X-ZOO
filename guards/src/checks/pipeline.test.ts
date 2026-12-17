@@ -50,19 +50,27 @@ jobs:
           name: playwright-report
   concurrency-soak:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
-      - run: |
+      - env:
+          SHARD: \${{ matrix.shard }}
+          SHARDS: \${{ strategy.job-total }}
+        run: |
           failed=0
-          for round in $(seq 1 50); do
-            pnpm test:int -- --sequence.shuffle || failed=$((failed + 1))
+          for ((round = SHARD; round <= 50; round += SHARDS)); do
+            pnpm test:int -- --sequence.seed="$round" --sequence.shuffle concurrency.int.test.ts order.sequence.int.test.ts || failed=$((failed + 1))
           done
           test "$failed" -eq 0
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: soak-logs
+          name: soak-logs-\${{ matrix.shard }}-\${{ github.run_attempt }}
   images:
-    if: github.event_name == 'push'
+    needs: [images-build, gate]
+    if: github.event_name == 'push' && needs.gate.result == 'success' && needs.images-build.result == 'success'
     concurrency:
       group: next-images-\${{ github.repository }}
       cancel-in-progress: false
@@ -81,7 +89,7 @@ jobs:
     needs: [changes, static, e2e-admin, rehearsal]
     if: always()
     steps:
-      - run: jq -e . <<<"$NEEDS"
+      - run: jq -e '["static"] as $quick | .' <<<"$NEEDS"
 `;
 
 const SCRIPT = 'echo "refusing to guess"\necho "refusing a conflicting release"\n';
@@ -157,16 +165,49 @@ describe('readPipeline', () => {
     expect(problems).toEqual(['the `static` merge-gate job does not run `pnpm guards`']);
   });
 
+  it('requires the quick jobs and holds final image tags until the gate passes', () => {
+    expect(read(WORKFLOW.replace('["static"] as $quick', '[] as $quick')).problems).toEqual([
+      'static may be skipped on a code PR without failing ci-gate',
+    ]);
+    for (const bad of [
+      WORKFLOW.replace('needs: [images-build, gate]', 'needs: [images-build]'),
+      WORKFLOW.replace('needs: [images-build, gate]', 'needs: [gate]'),
+      WORKFLOW.replace("needs.gate.result == 'success'", 'true'),
+      WORKFLOW.replace("needs.images-build.result == 'success'", 'true'),
+    ]) {
+      expect(read(bad).problems).toEqual([
+        'commit-scoped image tags must wait for the gate and candidate builds',
+      ]);
+    }
+  });
+
   it('STAB-001 — fails when the soak loses its schedule, its rounds or its logs', () => {
     expect(read(WORKFLOW.replace('  schedule:\n    - cron: "0 18 * * *"\n', '')).problems).toEqual([
       'has no `schedule:` cron, so the soak never runs (STAB-001)',
     ]);
-    expect(read(WORKFLOW.replace('seq 1 50', 'seq 1 5')).problems).toEqual([
+    expect(read(WORKFLOW.replace('round <= 50', 'round <= 5')).problems).toEqual([
       'the soak is not 50 shuffled rounds (STAB-001)',
     ]);
     expect(read(WORKFLOW.replace('- if: always()', '- if: failure()')).problems).toEqual([
       'the soak does not upload `soak-logs` under `if: always()` (STAB-001)',
     ]);
+  });
+
+  it('STAB-001 — rejects gaps, duplicate seeds, cancelling siblings and colliding artifacts', () => {
+    for (const shards of ['1, 3', '1, 1, 2', '0, 1, 2']) {
+      expect(read(WORKFLOW.replace('1, 2, 3, 4, 5', shards)).problems).toEqual([
+        'the soak is not 50 shuffled rounds (STAB-001)',
+      ]);
+    }
+    for (const [before, after] of [
+      ['--sequence.seed="$round"', '--sequence.seed=1'],
+      ['round += SHARDS', 'round += 2'],
+      ['order.sequence.int.test.ts', ''],
+      ['fail-fast: false', 'fail-fast: true'],
+      ['soak-logs-${{ matrix.shard }}', 'soak-logs'],
+    ] as const) {
+      expect(read(WORKFLOW.replace(before, after)).problems.join(' ')).toContain('STAB-001');
+    }
   });
 
   it('names the shards the drill has and the matrix runs', () => {

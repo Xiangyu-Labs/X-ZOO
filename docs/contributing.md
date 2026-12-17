@@ -72,8 +72,9 @@ Depending on what the change touches, also run:
 - `deploy/**` or `docker/**`: shellcheck, as the `shell` job in `ci.yml` runs it, and the drill,
   `deploy/rehearsal/drill.sh` (it builds the three images; allow about half an hour; one shard is
   `--shard <name>`, see `--shards`; `--parallel` runs the shards side by side as CI does). Commit first: its `ship/` cases ship `HEAD`.
-- `.github/**`: `actionlint`, and `.github/scripts/publish-release.test.sh` if the publish script
-  changed.
+- `.github/**`: `actionlint`, the same shellcheck as CI, and `node --test .github/scripts/ci.test.mjs`
+  (local Git and stubbed services, no credentials). For a publish-script change also run
+  `.github/scripts/publish-release.test.sh` against a throwaway registry.
 
 CI (`.github/workflows/ci.yml`) runs the checklist, shellcheck, the publish-script proof and the
 drill, as jobs side by side: `static` (guards, prettier, contract examples), `typecheck`, `lint`,
@@ -88,8 +89,22 @@ master merges through a merge queue (squash), and a pull request joins it on its
 targets master). Its one required check is `ci-gate`. The heavy suites
 run once, in the queue, on the merged result; a pull request runs the quick gate (`static`,
 `typecheck`, `lint`, `unit`, `shell`), or nothing when it is prose only (`docs/**`, `*.md`, except `docs/invariants.md`); the
-push to master that follows only publishes the images, since master is now the commit the queue
-tested. A failure in the queue throws the pull request out; pushing a fix puts it back.
+push to master only skips the suites with a successful merge-group run of this workflow for that
+exact commit. If that lookup fails, the suites run. Commit-scoped image tags wait for both the
+candidate builds and `ci-gate`. A failure in the queue throws the pull request out; pushing a fix
+puts it back.
+
+Nightly and manual runs split the 50 shuffled concurrency rounds across five isolated runners.
+Each shard finishes its ten seeds even after a test failure; its `soak-logs-<shard>-<attempt>`
+artifact contains the individual round logs. Replay a failing seed (here, 36) with Docker running:
+
+```sh
+corepack pnpm --filter @shop/core exec vitest run --project int \
+  --sequence.seed=36 --sequence.shuffle concurrency.int.test.ts order.sequence.int.test.ts
+```
+
+`.github/scripts/prepare-images.sh` overlaps disposable service pulls and, for rehearsals, loading
+the local artifact. Only transient downloads get another attempt, not failed tests or drills.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat(coupon): …`,
 `fix(order): …`).

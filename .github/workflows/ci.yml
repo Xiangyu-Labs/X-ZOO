@@ -124,20 +124,30 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               full=false
-              code=false
-              while IFS= read -r file; do
-                case "$file" in
-                  docs/invariants.md) code=true ;;
-                  docs/* | *.md) ;;
-                  *) code=true ;;
-                esac
-              done < <(git diff --name-only "$BASE...$HEAD")
+              # Check diff's exit status before trusting an empty file list.
+              # A code → prose rename must still check what was removed.
+              paths="$(mktemp)"
+              trap 'rm -f "$paths"' EXIT
+              if git diff --no-renames --name-only -z "$BASE...$HEAD" > "$paths"; then
+                code=false
+                while IFS= read -r -d '' file; do
+                  case "$file" in
+                    docs/invariants.md) code=true ;;
+                    docs/* | *.md) ;;
+                    *) code=true ;;
+                  esac
+                done < "$paths"
+              else
+                echo "::warning::Cannot classify changes; running the quick checks."
+              fi
               ;;
             push)
-              # A `ci-gate` that passed on this very commit is the queue's.
-              passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-gate" \
-                --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
-              if [ "$passed" -gt 0 ]; then
+              # A successful PR check or a previous push is not a merge-group
+              # pass. A missing/late response costs a full run, never coverage.
+              if timeout -k 5s 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=merge_group&head_sha=$GITHUB_SHA&status=success" |
+                jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[];
+                  .path == ".github/workflows/ci.yml" and .event == "merge_group" and
+                  .head_sha == $sha and .conclusion == "success")' >/dev/null; then
                 code=false
                 full=false
               fi
@@ -279,9 +289,7 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Pre-pull the service images
-        run: |
-          docker pull postgres:17-alpine
-          docker pull redis:7-alpine
+        run: .github/scripts/prepare-images.sh test
 
       - name: Integration tests
         env:
@@ -337,15 +345,14 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             corepack pnpm --filter @shop/e2e-admin exec playwright install --with-deps chromium && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "::warning::playwright install failed (attempt $attempt of 3), retrying"
             sleep $((attempt * 15))
           done
           exit 1
 
       - name: Pre-pull the service images
-        run: |
-          docker pull postgres:17-alpine
-          docker pull redis:7-alpine
+        run: .github/scripts/prepare-images.sh test
 
       - name: Admin e2e
         run: corepack pnpm --filter @shop/e2e-admin e2e --shard=${{ matrix.shard }}
@@ -407,15 +414,14 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             corepack pnpm --filter @shop/e2e-storefront exec playwright install --with-deps chromium && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "::warning::playwright install failed (attempt $attempt of 3), retrying"
             sleep $((attempt * 15))
           done
           exit 1
 
       - name: Pre-pull the service images
-        run: |
-          docker pull postgres:17-alpine
-          docker pull redis:7-alpine
+        run: .github/scripts/prepare-images.sh test
 
       # `serve.ts` builds `apps/mini/dist/h5-mp-emulation` itself. `CI` is set,
       # so `.only` is forbidden, one retry, no reuse of a running server.
@@ -449,53 +455,62 @@ jobs:
   # It never talks to a real WeChat, SMS or Aliyun endpoint and never runs
   # against anything but a Testcontainers database.
   concurrency-soak:
-    name: concurrency soak (50 rounds)
+    name: concurrency soak (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     # Nightly and on demand — never on a pull request: this is a flake hunt,
     # not a gate, and a gate that takes 40 minutes stops being read.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    # Every seed matters, including the ones after a failure. Separate runners,
+    # not parallel test commands sharing a database or Redis on one runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
 
       - name: Pre-pull the service images
-        run: |
-          docker pull postgres:17-alpine
-          docker pull redis:7-alpine
+        run: .github/scripts/prepare-images.sh test
 
-      # One container set, fifty rounds, a different ordering seed each time.
-      # Every round that fails is recorded and the loop continues: "round 37
-      # failed" is a fact about the schedule, and stopping at the first failure
-      # throws away the distribution, which is the thing worth knowing.
-      - name: 50 rounds
+      # Interleave seeds 1–50 across runners. Keep the round number independent
+      # of the shard count so the exact order can be replayed locally.
+      - name: Shuffled rounds
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          [[ $SHARD =~ ^[1-9][0-9]?$ && $SHARDS =~ ^[1-9][0-9]?$ ]]
+          ((SHARD <= SHARDS && SHARDS <= 50))
           mkdir -p soak
           failed=0
-          for round in $(seq 1 50); do
+          ran=0
+          for ((round = SHARD; round <= 50; round += SHARDS)); do
             echo "::group::round $round"
-            # vitest lives in @shop/core, and its file filters are substrings,
-            # not globs: these two match the STAB-001 set.
+            ran=$((ran + 1))
+            # Vitest file filters are substrings, not globs.
             if ! corepack pnpm --filter @shop/core exec vitest run --project int \
                  --sequence.seed="$round" --sequence.shuffle \
                  concurrency.int.test.ts order.sequence.int.test.ts \
                  > "soak/round-$round.log" 2>&1; then
               failed=$((failed + 1))
-              echo "round $round FAILED" | tee -a soak/failures.txt
+              echo "round $round FAILED" | tee -a "soak/failures-$SHARD.txt"
               tail -80 "soak/round-$round.log"
             fi
             echo "::endgroup::"
           done
-          echo "$failed of 50 rounds failed"
+          echo "Shard $SHARD/$SHARDS: $failed of $ran rounds failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$ran" -gt 0
           test "$failed" -eq 0
 
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         if: always()
         with:
-          name: soak-logs
+          name: soak-logs-${{ matrix.shard }}-${{ github.run_attempt }}
           path: soak
 
   mutations:
@@ -516,9 +531,7 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Pre-pull the service images
-        run: |
-          docker pull postgres:17-alpine
-          docker pull redis:7-alpine
+        run: .github/scripts/prepare-images.sh test
 
       - name: Ten mutants
         run: corepack pnpm --filter @shop/guards mutations --json mutations.json
@@ -570,6 +583,9 @@ jobs:
             deploy/*.sh deploy/shop deploy/lib/*.sh deploy/lib/commands/*.sh \
             deploy/rehearsal/*.sh \
             .github/scripts/*.sh
+
+      - name: Exercise the workflow with local fixtures
+        run: node --test .github/scripts/ci.test.mjs
 
   # The publish rules the images job relies on — a conflicting candidate never
   # overwrites a tag, an unanswerable registry is never read as "absent" —
@@ -657,8 +673,10 @@ jobs:
     name: images (web, worker, edge)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [images-build]
-    if: github.event_name == 'push' && !failure() && !cancelled()
+    # A direct push can finish building candidates before the heavy checks.
+    # Never turn those into release tags until the entire gate has passed.
+    needs: [images-build, gate]
+    if: github.event_name == 'push' && !failure() && !cancelled() && needs.gate.result == 'success' && needs.images-build.result == 'success'
     # A release is never cancelled mid-publish. The workflow-level group cancels
     # in progress, which is right for the merge-gate jobs and would kill a
     # publish halfway, so this job carries its own repository-wide group
@@ -791,18 +809,8 @@ jobs:
         with:
           name: drill-images
 
-      - name: Load the images
-        run: zstd -dc drill-images.tar.zst | docker load
-
-      # Failing a release for an unrelated registry hiccup mid-drill teaches
-      # people to rerun rather than to read, so the fixed dependencies are
-      # pulled up front.
-      - name: Pre-pull
-        run: |
-          set -euo pipefail
-          docker pull registry:2
-          grep -E '^NEXT_(POSTGRES|REDIS)_IMAGE=' deploy/deployment.env.example |
-            cut -d= -f2- | xargs -rn1 docker pull
+      - name: Load the images and pre-pull drill dependencies in parallel
+        run: .github/scripts/prepare-images.sh rehearsal
 
       # It publishes the images to a registry container it starts, and deploys,
       # fails, and rolls back a stack several times. Nothing leaves the runner.
@@ -855,8 +863,21 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          printf '%s' "$NEEDS" | jq -e '
-            (.changes.outputs.full == "true") as $full
+          # Only an explicitly planned skip is green. The quick list is
+          # checked against the jobs using outputs.code by the pipeline guard.
+          printf '%s' "$NEEDS" | jq -e --arg event "$GITHUB_EVENT_NAME" '
+            .changes.outputs as $plan
+            | ($plan.code == "true") as $code
+            | ($plan.full == "true") as $full
+            | ["static", "typecheck", "lint", "unit", "shell"] as $quick
             | .changes.result == "success"
-              and ([del(.changes)[] | .result]
-                   | all(. == "success" or (($full | not) and . == "skipped")))' >/dev/null
+              and (($quick - keys) | length == 0)
+              and ([$plan.code, $plan.full] | all(. == "true" or . == "false"))
+              and (if $event == "pull_request" then ($full | not)
+                   elif $event == "push" then $code == $full
+                   else $code and $full end)
+              and (del(.changes) | to_entries | all(
+                .key as $job
+                | .value.result == "success" or
+                  (.value.result == "skipped" and ($full | not)
+                    and (($code | not) or ($quick | index($job) == null)))))' >/dev/null

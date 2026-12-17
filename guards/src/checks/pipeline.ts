@@ -207,6 +207,11 @@ export function readPipeline(
   // Only what is under `jobs:`; the `on:` events sit at the same indent.
   const jobsAt = workflow.search(/^jobs:\s*$/m);
   const jobs = jobsOf(jobsAt < 0 ? workflow : workflow.slice(jobsAt + 'jobs:'.length));
+  const dependencies = (job: string): string[] =>
+    /^ {4}needs:\s*\[([^\]]*)\]/m
+      .exec(job)?.[1]
+      ?.split(',')
+      .map((n) => n.trim()) ?? [];
 
   // The merge queue requires `ci-gate` alone, so a gate job it does not need
   // stops gating. The jobs kept to one event (the soak, the images) are not
@@ -216,11 +221,9 @@ export function readPipeline(
     problems.push('has no `gate` job (`ci-gate`), the one check the merge queue requires');
   } else {
     need(/^ {4}if: always\(\)/m.test(ciGate), 'the `gate` job does not run under `if: always()`');
-    const needs =
-      /^ {4}needs:\s*\[([^\]]*)\]/m
-        .exec(ciGate)?.[1]
-        ?.split(',')
-        .map((n) => n.trim()) ?? [];
+    const needs = dependencies(ciGate);
+    const quick: string[] =
+      /\[([\w", -]+)\] as \$quick/.exec(ciGate)?.[1]?.match(/[a-z][a-z0-9-]*/g) ?? [];
     // `ci-gate` reads a skipped job as nothing to check, which is true only
     // of a skip `changes` decided.
     const skipsBy = /^ {4}if: needs\.changes\.outputs\.(code|full) == 'true'\s*$/m;
@@ -231,6 +234,9 @@ export function readPipeline(
         `the \`gate\` job does not need \`${name}\`, so the merge queue lets it fail`,
       );
       if (name === 'changes') continue;
+      if (skipsBy.exec(job)?.[1] === 'code') {
+        need(quick.includes(name), `${name} may be skipped on a code PR without failing ci-gate`);
+      }
       need(
         skipsBy.test(job),
         `the \`${name}\` job is not skipped by \`changes\` alone (\`if: needs.changes.outputs.code|full == 'true'\`)`,
@@ -241,6 +247,16 @@ export function readPipeline(
       'the `static` job does not run on every pull request that touches code (`outputs.code`)',
     );
   }
+
+  const images = jobs.images ?? '';
+  const imageNeeds = dependencies(images);
+  need(
+    imageNeeds.includes('images-build') &&
+      imageNeeds.includes('gate') &&
+      images.includes("needs.gate.result == 'success'") &&
+      images.includes("needs.images-build.result == 'success'"),
+    'commit-scoped image tags must wait for the gate and candidate builds',
+  );
 
   // The `changes` job is the pull request's path filter; it must not call a
   // file the guards read prose.
@@ -275,18 +291,30 @@ export function readPipeline(
         /github\.event_name == 'workflow_dispatch'/.test(soak),
       'the soak does not run on `schedule` and `workflow_dispatch` only (STAB-001)',
     );
+    // A missing or duplicate one-based shard drops seeds or runs them twice.
+    const shards = matrixShards(soak);
     need(
-      /seq 1 50/.test(soak) && /--sequence\.shuffle/.test(soak),
+      shards.length > 0 &&
+        shards.length <= 50 &&
+        shards.every((name, i) => name === String(i + 1)) &&
+        soak.includes('SHARD: ${{ matrix.shard }}') &&
+        soak.includes('SHARDS: ${{ strategy.job-total }}') &&
+        soak.includes('for ((round = SHARD; round <= 50; round += SHARDS)); do') &&
+        soak.includes('--sequence.seed="$round" --sequence.shuffle') &&
+        soak.includes('concurrency.int.test.ts order.sequence.int.test.ts'),
       'the soak is not 50 shuffled rounds (STAB-001)',
     );
     // Stopping at the first failure throws the distribution away, and the
     // distribution is the thing worth knowing.
     need(
-      /failed=\$\(\(failed \+ 1\)\)/.test(soak) && /test "\$failed" -eq 0/.test(soak),
+      /^ +fail-fast: false\s*$/m.test(soak) &&
+        /failed=\$\(\(failed \+ 1\)\)/.test(soak) &&
+        /test "\$failed" -eq 0/.test(soak),
       'the soak does not run every round and fail on the count (STAB-001)',
     );
     need(
-      /if: always\(\)/.test(soak) && /soak-logs/.test(soak),
+      /if: always\(\)/.test(soak) &&
+        soak.includes('name: soak-logs-${{ matrix.shard }}-${{ github.run_attempt }}'),
       'the soak does not upload `soak-logs` under `if: always()` (STAB-001)',
     );
   }
