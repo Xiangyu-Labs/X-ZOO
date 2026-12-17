@@ -1,5 +1,5 @@
 import { configValues } from '@shop/db/schema/system';
-import type { DbOrTx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 /**
@@ -9,15 +9,21 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
  */
 
 export interface ConfigRow {
+  updatedAt: Date;
   key: string;
   value: unknown;
 }
 
 export async function loadGroup(db: DbOrTx, group: string): Promise<ConfigRow[]> {
   return db
-    .select({ key: configValues.key, value: configValues.value })
+    .select({ key: configValues.key, value: configValues.value, updatedAt: configValues.updatedAt })
     .from(configValues)
     .where(eq(configValues.group, group));
+}
+
+// An entirely unconfigured group has no row yet: row locks alone are not enough.
+export async function lockGroup(tx: Tx, group: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'config:' + group},0))`);
 }
 
 export async function upsertValues(

@@ -1,3 +1,4 @@
+import { instant } from '../_conventions/common';
 import { defineRoute } from '../_conventions/route';
 import {
   agreement,
@@ -148,12 +149,13 @@ export const systemConfigSave = defineRoute({
   summary: '保存配置分组',
   tags: ['system'],
   params: configGroupParams,
-  body: configSaveBody,
+  body: configSaveBody.extend({ expectedUpdatedAt: instant.nullable() }),
   response: configGroupValues,
   // A payment group answers an API token AUTH_TOKEN_CONSOLE_ONLY.
   errors: [
     'SYSTEM_CONFIG_GROUP_NOT_FOUND',
     'SYSTEM_CONFIG_UNKNOWN_KEY',
+    'SYSTEM_CONFIG_CHANGED',
     'CONFIG_FIELD_READ_ONLY',
     'AUTH_TOKEN_CONSOLE_ONLY',
   ],
@@ -161,7 +163,7 @@ export const systemConfigSave = defineRoute({
     {
       name: 'rename-the-shop',
       params: { group: 'site' },
-      body: { values: { siteName: 'X-ZOO 旗舰店' } },
+      body: { expectedUpdatedAt: null, values: { siteName: 'X-ZOO 旗舰店' } },
       response: {
         ...configGroupValuesExample,
         values: { ...configGroupValuesExample.values, siteName: 'X-ZOO 旗舰店' },

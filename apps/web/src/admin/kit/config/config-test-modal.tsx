@@ -2,7 +2,7 @@
 
 import { CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { Alert, Button, Form, List, Modal, Space, Typography, theme } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
 import type { ConfigFieldDescriptor, ConfigTestDescriptor, ConfigValues } from './types';
 
@@ -21,6 +21,7 @@ export interface ConfigTestOutcome {
 export interface ConfigTestModalProps {
   open: boolean;
   onClose: () => void;
+  onEdit: () => void;
   test: ConfigTestDescriptor;
   /** Whether the form holds unsaved changes, which the test will use. */
   dirty: boolean;
@@ -44,6 +45,7 @@ export interface ConfigTestModalProps {
 export function ConfigTestModal({
   open,
   onClose,
+  onEdit,
   test,
   dirty,
   running,
@@ -53,22 +55,46 @@ export function ConfigTestModal({
   renderControl,
 }: ConfigTestModalProps) {
   const [form] = Form.useForm();
-  const [confirming, setConfirming] = useState(false);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const confirming = confirmed !== null;
+  const revision = useRef(0);
+  const validating = useRef(false);
   const { token } = theme.useToken();
-
-  // Closing drops a pending confirmation, so the next open asks again.
-  const close = (): void => {
-    setConfirming(false);
+  const edit = () => {
+    revision.current++;
+    setConfirmed(null);
+    onEdit();
+  };
+  const close = () => {
+    edit();
+    form.resetFields();
     onClose();
   };
 
-  const start = async (): Promise<void> => {
-    const input = (await form.validateFields()) as ConfigValues;
-    if (test.confirm && !confirming) {
-      setConfirming(true);
+  const start = async () => {
+    if (validating.current || running) return;
+    const epoch = revision.current;
+    validating.current = true;
+    let input: ConfigValues;
+    try {
+      input = (await form.validateFields()) as ConfigValues;
+    } catch {
+      if (epoch === revision.current) {
+        setConfirmed(null);
+        const field = form.getFieldsError().find((x) => x.errors.length);
+        if (field) form.scrollToField(field.name, { focus: true });
+      }
+      return;
+    } finally {
+      validating.current = false;
+    }
+    if (epoch !== revision.current) return;
+    const snapshot = JSON.stringify(input);
+    if (test.confirm && confirmed !== snapshot) {
+      setConfirmed(snapshot);
       return;
     }
-    setConfirming(false);
+    setConfirmed(null);
     onRun(input);
   };
 
@@ -95,7 +121,7 @@ export function ConfigTestModal({
         </Typography.Text>
 
         {/* Always mounted, so `validateFields` has a form even when there are no inputs. */}
-        <Form form={form} layout="vertical" disabled={running}>
+        <Form form={form} layout="vertical" disabled={running} onValuesChange={edit}>
           {test.inputs.map((field) => (
             <Form.Item
               key={field.key}

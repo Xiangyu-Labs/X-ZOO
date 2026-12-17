@@ -145,13 +145,14 @@ describe('<ConfigGroupForm> secrets', () => {
     const { bodies } = stubSave();
     renderAdmin(<ConfigGroupForm descriptor={descriptor} values={values} route={saveRoute} />);
 
+    await user.type(screen.getByLabelText('站点名称'), '新');
     await user.click(screen.getByRole('button', { name: zhName('保存') }));
 
     await waitFor(() => expect(bodies).toHaveLength(1));
     const sent = (bodies[0] as { values: Record<string, unknown> }).values;
     expect(sent).not.toHaveProperty('apiSecret');
     expect(sent).not.toHaveProperty('smsSecret');
-    expect(sent['siteName']).toBe('示例商城');
+    expect(sent).toEqual({ siteName: '示例商城新' });
   });
 
   it('sends only the secret that was changed', async () => {
@@ -202,7 +203,7 @@ describe('<ConfigGroupForm> secrets', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     const sent = (bodies[0] as { values: Record<string, unknown> }).values;
     expect(sent).toHaveProperty('icon', null);
-    expect(sent['siteName']).toBe('示例商城');
+    expect(sent).not.toHaveProperty('siteName');
   });
 
   it('clears an already-set secret as null when 清空 is clicked', async () => {
@@ -229,6 +230,7 @@ describe('<ConfigGroupForm> secrets', () => {
     expect(screen.getByTestId('secret-state-apiSecret')).toHaveTextContent('待清空');
     await user.click(screen.getByTestId('secret-clear-apiSecret'));
     expect(screen.getByTestId('secret-state-apiSecret')).toHaveTextContent('已设置');
+    await user.type(screen.getByLabelText('站点名称'), '新');
     await user.click(screen.getByRole('button', { name: zhName('保存') }));
 
     await waitFor(() => expect(bodies).toHaveLength(1));
@@ -241,6 +243,7 @@ describe('<ConfigGroupForm> secrets', () => {
     const calls = stubRoutes([on(saveRoute, { ok: true })]);
     renderAdmin(<ConfigGroupForm descriptor={descriptor} values={values} route={saveRoute} />);
 
+    await user.type(screen.getByLabelText('站点名称'), '新');
     await user.click(screen.getByRole('button', { name: zhName('保存') }));
     await waitFor(() => expect(calls[0]?.url).toBe('/admin-api/config/demo'));
   });
@@ -291,6 +294,7 @@ describe('<ConfigGroupForm> server errors', () => {
     renderAdmin(<ConfigGroupForm descriptor={descriptor} values={values} route={saveRoute} />, {
       queryClient: createAdminQueryClient(),
     });
+    await user.type(screen.getByLabelText('站点名称'), '新');
     await user.click(screen.getByRole('button', { name: zhName('保存') }));
   }
 
@@ -359,6 +363,7 @@ describe('<ConfigGroupForm> rendering', () => {
     );
 
     expect(screen.queryByLabelText('Bucket')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('站点名称'), '新');
     await user.click(screen.getByRole('button', { name: zhName('保存') }));
 
     await waitFor(() => expect(bodies).toHaveLength(1));
@@ -547,6 +552,31 @@ describe('changedConfigKeys', () => {
 });
 
 describe('<ConfigGroupForm> save bar', () => {
+  it('does not rebase a draft on a background refresh, and discards to the latest values', async () => {
+    const user = userEvent.setup();
+    const { bodies } = stubSave();
+    const render = (name: string, version: string) => (
+      <ConfigGroupForm
+        descriptor={descriptor}
+        values={{ ...values, siteName: name }}
+        version={version}
+        route={saveRoute}
+      />
+    );
+    const view = renderAdmin(render('原名', '2026-05-01T12:00:00Z'));
+    await user.type(screen.getByLabelText('站点名称'), '草稿');
+    await user.type(screen.getByTestId('secret-input-smsSecret'), 'local');
+    view.rerender(render('最新', '2026-05-01T12:00:01Z'));
+    expect(screen.getByLabelText('站点名称')).toHaveValue('原名草稿');
+    expect(screen.getByTestId('secret-input-smsSecret')).toHaveValue('local');
+    expect(screen.getByText('其他人已更新设置，当前草稿已保留')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhName('保存') })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: zhName('放弃修改') }));
+    expect(screen.getByLabelText('站点名称')).toHaveValue('最新');
+    expect(screen.getByTestId('secret-input-smsSecret')).toHaveValue('');
+    expect(bodies).toHaveLength(0);
+  });
+
   it('counts unsaved changes and puts them back on 放弃修改', async () => {
     const user = userEvent.setup();
     stubSave();
@@ -568,6 +598,10 @@ describe('<ConfigGroupForm> save bar', () => {
     const { bodies } = stubSave();
     renderAdmin(<ConfigGroupForm descriptor={descriptor} values={values} route={saveRoute} />);
 
+    expect(screen.getByRole('button', { name: zhName('保存') })).toBeDisabled();
+    await user.keyboard('{Control>}s{/Control}');
+    expect(bodies).toHaveLength(0);
+    await user.type(screen.getByLabelText('站点名称'), '2');
     await user.keyboard('{Control>}s{/Control}');
     await waitFor(() => expect(bodies).toHaveLength(1));
   });
@@ -642,7 +676,6 @@ describe('<ConfigGroupForm> units', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect((bodies[0] as { values: Record<string, unknown> }).values).toEqual({
       maxBytes: 2.5 * 1024 * 1024,
-      ttl: 600,
     });
   });
 });
@@ -690,6 +723,32 @@ describe('<ConfigGroupForm> 测试', () => {
       inputs: [{ key: 'phone', label: '接收手机号', kind: 'text' }],
     },
   };
+
+  it('invalidates confirmation as the destination changes and isolates the dialog from save', async () => {
+    const user = userEvent.setup();
+    const calls = stubRoutes([on(saveRoute, { ok: true }), on(testRoute, { ok: true, steps: [] })]);
+    renderAdmin(
+      <ConfigGroupForm
+        descriptor={testable}
+        values={values}
+        route={saveRoute}
+        testRoute={testRoute}
+      />,
+    );
+    await user.type(screen.getByLabelText('站点名称'), '2');
+    await user.click(screen.getByRole('button', { name: zhName('发送测试短信') }));
+    await user.keyboard('{Control>}s{/Control}');
+    await user.click(screen.getByRole('button', { name: zhName('开始测试') }));
+    expect(await screen.findByText('请填写接收手机号')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('接收手机号'), 'a');
+    await user.click(screen.getByRole('button', { name: zhName('开始测试') }));
+    expect(screen.getByText('会真实发送一条短信')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('接收手机号'), 'b');
+    expect(screen.queryByText('会真实发送一条短信')).toBeNull();
+    await user.click(screen.getByRole('button', { name: zhName('开始测试') }));
+    expect(screen.getByText('会真实发送一条短信')).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  });
 
   it('asks first, then tests the unsaved form and shows each step', async () => {
     const user = userEvent.setup();

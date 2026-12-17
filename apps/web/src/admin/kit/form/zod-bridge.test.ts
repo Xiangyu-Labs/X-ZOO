@@ -1,7 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { matchFieldErrors, maxLengthOf } from './zod-bridge';
+import { isFieldRequired, zodFieldRule, matchFieldErrors, maxLengthOf } from './zod-bridge';
+
+it('shares immutable required metadata and field rules without reusing another label', () => {
+  const field = z.string();
+  const schema = z.object({ name: field });
+  const parse = vi.spyOn(field, 'safeParse');
+  const text = { kind: 'text', label: '姓名' } as const;
+  const rule = zodFieldRule(schema, 'name', text);
+  for (let i = 0; i < 50; i++) {
+    expect(isFieldRequired(schema, 'name')).toBe(true);
+    expect(zodFieldRule(schema, 'name', { ...text })).toBe(rule);
+  }
+  expect(parse).toHaveBeenCalledTimes(2);
+  expect(zodFieldRule(schema, 'name', { ...text, label: '收件人' })).not.toBe(rule);
+  expect(isFieldRequired(z.object({ name: z.string().optional() }), 'name')).toBe(false);
+});
 
 describe('maxLengthOf', () => {
   it('reads the limit through optional, nullable, default and transform', () => {

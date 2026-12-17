@@ -684,6 +684,34 @@ describe('no admin hands out more than they hold', () => {
 // ---------------------------------------------------------------------------
 
 describe('config', () => {
+  it('serializes first saves and rejects stale versions without undoing unrelated edits', async () => {
+    const ctx = as(superId);
+    const params = { group: 'wechat-oa' };
+    const { updatedAt: before } = await configGet(ctx, params);
+    const first = await Promise.allSettled(
+      ['one', 'two'].map((token) =>
+        configSave(ctx, params, { expectedUpdatedAt: before, values: { token } }),
+      ),
+    );
+    expect(first.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(first.find((x) => x.status === 'rejected')).toMatchObject({
+      reason: { code: 'SYSTEM_CONFIG_CHANGED' },
+    });
+    const { updatedAt } = await configGet(ctx, params);
+    await expect(
+      configSave(ctx, params, { expectedUpdatedAt: before, values: { encodingAesKey: 'other' } }),
+    ).rejects.toMatchObject({ code: 'SYSTEM_CONFIG_CHANGED' });
+    const changed = await configSave(ctx, params, {
+      expectedUpdatedAt: updatedAt,
+      values: { encodingAesKey: 'other' },
+    });
+    expect(changed.values).toMatchObject({ token: true, encodingAesKey: true });
+    expect(changed.updatedAt).not.toBe(updatedAt);
+    await expect(
+      configSave(ctx, params, { expectedUpdatedAt: updatedAt, values: { token: null } }),
+    ).rejects.toMatchObject({ code: 'SYSTEM_CONFIG_CHANGED' });
+  });
+
   it('never returns a stored secret — only whether one is set', async () => {
     const ctx = as(superId);
     await configSave(

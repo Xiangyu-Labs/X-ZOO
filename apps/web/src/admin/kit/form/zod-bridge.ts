@@ -6,6 +6,14 @@ import { toNamePath, type FieldName, type FieldSpec } from './types';
 
 type AnyObjectSchema = z.ZodObject<z.ZodRawShape>;
 
+// A Zod field is immutable. Weak keys also release ad-hoc schemas when the
+// editor unmounts; no cache of user values or unbounded label history.
+const required = new WeakMap<z.ZodType, boolean>();
+const lastRule = new WeakMap<
+  z.ZodType,
+  { trims: boolean; message: string | null; rule: FormRule }
+>();
+
 /** The schema for one top-level field, or `undefined` for nested/unknown paths. */
 export function fieldSchemaOf(schema: AnyObjectSchema, name: FieldName): z.ZodType | undefined {
   const path = toNamePath(name);
@@ -21,7 +29,11 @@ export function fieldSchemaOf(schema: AnyObjectSchema, name: FieldName): z.ZodTy
 export function isFieldRequired(schema: AnyObjectSchema, name: FieldName): boolean {
   const field = fieldSchemaOf(schema, name);
   if (!field) return false;
-  return !field.safeParse(undefined).success && !field.safeParse(null).success;
+  const cached = required.get(field);
+  if (cached !== undefined) return cached;
+  const result = !field.safeParse(undefined).success && !field.safeParse(null).success;
+  required.set(field, result);
+  return result;
 }
 
 /**
@@ -132,19 +144,23 @@ export function zodFieldRule(
   const field = fieldSchemaOf(schema, name);
   if (!field) return null;
   const trims = spec !== undefined && TRIMMED_KINDS.has(spec.kind);
-  return {
+  const message = emptyMessage(spec);
+  const cached = lastRule.get(field);
+  if (cached?.trims === trims && cached.message === message) return cached.rule;
+  const rule: FormRule = {
     async validator(_rule: unknown, value: unknown) {
       const text = trims && typeof value === 'string' ? value.trim() : value;
       const candidate = emptyValueFor(field, text);
       const result = field.safeParse(candidate);
       if (result.success) return;
       if (candidate === undefined || candidate === null) {
-        const message = emptyMessage(spec);
         if (message !== null) throw new Error(message);
       }
       throw new Error(result.error.issues[0]?.message ?? '输入有误');
     },
   };
+  lastRule.set(field, { trims, message, rule });
+  return rule;
 }
 
 /** Where each error landed: on a field the form renders, or nowhere. */

@@ -4,7 +4,7 @@
 // too (请填写此项, 最多 20 个字), not zod's English or its type-speak.
 import '@shop/contracts/locale';
 import { Button, Card, Col, Flex, Form, Row, type FormInstance } from 'antd';
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { z } from 'zod';
 
 import { ApiError } from '../../api/errors';
@@ -133,15 +133,18 @@ export function ZodForm<S extends AnyObjectSchema>({
   const [internalForm] = Form.useForm();
   const form = externalForm ?? internalForm;
 
-  // Drives `visibleWhen`. `[]` watches the whole value object.
-  const watched = Form.useWatch([], form) as Record<string, unknown> | undefined;
-  const values = watched ?? (initialValues as Record<string, unknown> | undefined) ?? {};
-
-  const defaultSpan = 24 / columns;
-
-  const visibleFields = fields.filter(
-    (spec) => spec.visibleWhen === undefined || spec.visibleWhen(values),
+  // Watch only the result of visibility predicates. Static forms subscribe to
+  // a constant, and typing into an unrelated field does not rebuild every row.
+  const conditions = fields.flatMap((spec, i) =>
+    spec.visibleWhen ? [{ test: spec.visibleWhen, i }] : [],
   );
+  const visibility = (values: Record<string, unknown>) =>
+    conditions.filter(({ test }) => !test(values)).map(({ i }) => i);
+  const hidden =
+    Form.useWatch(visibility, form) ??
+    visibility((initialValues as Record<string, unknown> | undefined) ?? {});
+  const defaultSpan = 24 / columns;
+  const visibleFields = fields.filter((_, i) => !hidden.includes(i));
   // A `hidden` field renders `noStyle`, so it cannot show an error.
   const errorFieldNames = visibleFields
     .filter((spec) => spec.kind !== 'hidden')
@@ -162,7 +165,9 @@ export function ZodForm<S extends AnyObjectSchema>({
     return null;
   }, [error, serverMatch, clientUnmatched]);
 
+  const inFlight = useRef(false);
   async function handleFinish(raw: unknown): Promise<void> {
+    if (disabled || submitting || inFlight.current) return;
     const withCleared = markClearedFields(
       raw,
       visibleFields,
@@ -176,7 +181,12 @@ export function ZodForm<S extends AnyObjectSchema>({
       return;
     }
     setClientUnmatched([]);
-    await onSubmit(result.data as z.output<S>);
+    inFlight.current = true;
+    try {
+      await onSubmit(result.data as z.output<S>);
+    } finally {
+      inFlight.current = false;
+    }
   }
 
   const renderField = (spec: (typeof visibleFields)[number]): ReactNode => {

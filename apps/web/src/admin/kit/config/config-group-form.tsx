@@ -2,6 +2,7 @@
 
 import { ExperimentOutlined } from '@ant-design/icons';
 import {
+  Alert,
   Anchor,
   App,
   Badge,
@@ -21,7 +22,7 @@ import {
   Typography,
   theme,
 } from 'antd';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { RouteInput } from '../../api/call-route';
 import type { AnyRouteDef, ResponseOf } from '../../api/contracts';
@@ -49,6 +50,10 @@ export interface ConfigGroupFormProps<R extends AnyRouteDef, T extends AnyRouteD
   descriptor: ConfigGroupDescriptor;
   /** Current values. `password` keys hold a boolean "is set" flag, not the secret. */
   values: ConfigValues | undefined;
+  /** The version belongs to these values, not to a refetch arriving during an edit. */
+  version?: string | null;
+  onConflict?: () => void;
+
   /** The save route. */
   route: R;
   /**
@@ -56,7 +61,8 @@ export interface ConfigGroupFormProps<R extends AnyRouteDef, T extends AnyRouteD
    * Keep the payload under `body.values`: a 422 names a field `values.<key>`,
    * and that is how the form finds the field to show it on.
    */
-  toInput?: ((payload: ConfigValues) => RouteInput<R>) | undefined;
+  toInput?:
+    ((payload: ConfigValues, expectedUpdatedAt?: string | null) => RouteInput<R>) | undefined;
   invalidate?: readonly AnyRouteDef[] | undefined;
   successMessage?: string | undefined;
   onSuccess?: ((data: ResponseOf<R>) => void) | undefined;
@@ -115,6 +121,8 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
   descriptor,
   values,
   route,
+  version,
+  onConflict,
   toInput,
   invalidate,
   successMessage = '已保存',
@@ -135,20 +143,54 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
   const { token } = theme.useToken();
 
   const watched = Form.useWatch([], form) as ConfigValues | undefined;
-  const current = watched ?? values ?? {};
+
+  const [baseline, setBaseline] = useState({ values, version });
+  const submitting = useRef(false);
+  const current = watched ?? baseline.values ?? {};
+  const [testOpen, setTestOpen] = useState(false);
+  const changed = disabled ? [] : changedConfigKeys(descriptor, current, baseline.values, secrets);
+  const dirty = changed.length > 0;
+  const changedSet = new Set(changed);
+  // Do not roll a locally acknowledged save back to an older query result.
+  const newer =
+    version === undefined
+      ? values !== baseline.values
+      : version !== null &&
+        (!baseline.version || Date.parse(version) > Date.parse(baseline.version));
+  const conflict = newer && dirty;
 
   const mutation = useRouteMutation(route, {
     ...(invalidate ? { invalidate } : {}),
     successMessage,
     onSuccess(data) {
+      if (
+        version !== undefined &&
+        typeof data === 'object' &&
+        data &&
+        'values' in data &&
+        'updatedAt' in data
+      ) {
+        const saved = data as { values: ConfigValues; updatedAt: string | null };
+        form.setFieldsValue(saved.values);
+        setBaseline({ values: saved.values, version: saved.updatedAt });
+      }
       setSecrets({});
       onSuccess?.(data);
     },
+    onError(err) {
+      if (ApiError.is(err) && err.code === 'SYSTEM_CONFIG_CHANGED') onConflict?.();
+    },
+    onSettled() {
+      submitting.current = false;
+    },
   });
 
+  const locked = disabled || mutation.isPending;
+  if (values && newer && !dirty && !mutation.isPending && !testOpen)
+    setBaseline({ values, version });
   useEffect(() => {
-    if (values) form.setFieldsValue(values);
-  }, [values, form]);
+    if (baseline.values) form.setFieldsValue(baseline.values);
+  }, [baseline, form]);
 
   const visibleFields = descriptor.fields.filter((field) => isConfigFieldVisible(field, current));
   // A read-only field has no `name`, and a secret lives outside the form, so
@@ -167,29 +209,34 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
         ? { message: error.message, details: serverMatch.unmatched }
         : null;
 
-  const changed = disabled ? [] : changedConfigKeys(descriptor, current, values, secrets);
-  const dirty = changed.length > 0;
-  const changedSet = new Set(changed);
-
   const defaultSpan = 24 / columns;
 
   const submit = (raw: ConfigValues): void => {
-    const payload = buildConfigPayload(descriptor, raw, secrets);
+    if (locked || submitting.current || testOpen || conflict) return;
+    const keys = new Set(changedConfigKeys(descriptor, raw, baseline.values, secrets));
+    const payload = Object.fromEntries(
+      Object.entries(buildConfigPayload(descriptor, raw, secrets)).filter(([key]) => keys.has(key)),
+    );
+    if (!Object.keys(payload).length) return;
     const input = toInput
-      ? toInput(payload)
+      ? toInput(payload, baseline.version)
       : ({ params: { group: descriptor.group }, body: { values: payload } } as RouteInput<R>);
+    submitting.current = true;
     mutation.mutate(input);
   };
 
   const discard = (): void => {
     form.resetFields();
-    if (values) form.setFieldsValue(values);
+    const latest = newer ? { values, version } : baseline;
+    if (latest.values) form.setFieldsValue(latest.values);
+    setBaseline(latest);
+    mutation.reset();
     setSecrets({});
   };
 
   // Ctrl/⌘+S saves, instead of the browser's "save page as".
   const save = useCallback(() => form.submit(), [form]);
-  useSaveShortcut(save, !disabled);
+  useSaveShortcut(save, !locked && !testOpen && dirty && !conflict);
 
   // Closing the tab, reloading or following a link with unsaved changes asks first.
   useLeaveGuard(dirty);
@@ -223,28 +270,49 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
   }, [loading, focusKey, flashColor, descriptor.fields, message]);
 
   // 「测试」
-  const [testOpen, setTestOpen] = useState(false);
+  const testSession = useRef(0);
+  const testBusy = useRef(false);
   const [outcome, setOutcome] = useState<ConfigTestOutcome | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const testMutation = useRouteMutation((testRoute ?? route) as T, {
     ...(testInvalidate ? { invalidate: testInvalidate } : {}),
   });
-  const runTest = async (input: ConfigValues): Promise<void> => {
+  const clearTest = () => {
+    testSession.current++;
     setTestError(null);
     setOutcome(null);
+  };
+  const runTest = async (input: ConfigValues): Promise<void> => {
+    if (testBusy.current || locked || !testOpen) return;
+    testBusy.current = true;
+    clearTest();
+    const epoch = testSession.current;
     let raw: ConfigValues;
     try {
       raw = (await form.validateFields()) as ConfigValues;
     } catch {
+      testBusy.current = false;
+      if (epoch !== testSession.current) return;
       setTestError('表单里有未通过校验的项，先改正再测试');
+      return;
+    }
+    if (epoch !== testSession.current) {
+      testBusy.current = false;
       return;
     }
     const payload = buildConfigPayload(descriptor, raw, secrets);
     testMutation.mutate(
       { params: { group: descriptor.group }, body: { values: payload, input } } as RouteInput<T>,
       {
-        onSuccess: (data) => setOutcome(data as ConfigTestOutcome),
-        onError: (err) => setTestError(describeTestError(err)),
+        onSuccess: (data) => {
+          if (epoch === testSession.current) setOutcome(data as ConfigTestOutcome);
+        },
+        onError: (err) => {
+          if (epoch === testSession.current) setTestError(describeTestError(err));
+        },
+        onSettled: () => {
+          testBusy.current = false;
+        },
       },
     );
   };
@@ -268,13 +336,13 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
     const isChanged = changedSet.has(field.key);
     const control =
       field.readOnly === true ? (
-        <ReadOnlyField field={field} value={values?.[field.key]} />
+        <ReadOnlyField field={field} value={baseline.values?.[field.key]} />
       ) : field.kind === 'password' ? (
         <SecretField
           field={field}
-          isSet={Boolean(values?.[field.key])}
+          isSet={Boolean(baseline.values?.[field.key])}
           value={secrets[field.key]}
-          disabled={disabled}
+          disabled={locked}
           onChange={(next) =>
             setSecrets((prev) => {
               if (next === undefined) {
@@ -301,7 +369,7 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
                   : []
           }
         >
-          {renderConfigControl(field, disabled)}
+          {renderConfigControl(field, locked)}
         </Form.Item>
       );
     return (
@@ -331,11 +399,30 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
     <Form
       form={form}
       layout="vertical"
-      disabled={disabled}
-      {...defined({ initialValues: values })}
+      disabled={locked}
+      {...defined({ initialValues: baseline.values })}
       onFinish={(raw) => submit(raw as ConfigValues)}
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        {conflict ? (
+          <Alert
+            type="warning"
+            showIcon
+            message="其他人已更新设置，当前草稿已保留"
+            description={
+              '请核对后选择「放弃修改」以加载最新版本。更新项：' +
+              (descriptor.fields
+                .filter(
+                  (field) =>
+                    field.kind !== 'password' &&
+                    JSON.stringify(values?.[field.key]) !==
+                      JSON.stringify(baseline.values?.[field.key]),
+                )
+                .map((f) => f.label)
+                .join('、') || '密钥或其他设置')
+            }
+          />
+        ) : null}
         {descriptor.description || header || banner ? (
           <div>
             {descriptor.description ? (
@@ -395,19 +482,23 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
               <Button
                 icon={<ExperimentOutlined />}
                 onClick={() => {
-                  setOutcome(null);
-                  setTestError(null);
+                  clearTest();
                   setTestOpen(true);
                 }}
               >
                 {descriptor.test!.label}
               </Button>
             ) : null}
-            <Button disabled={!dirty || disabled} onClick={discard}>
+            <Button disabled={!dirty || locked} onClick={discard}>
               放弃修改
             </Button>
             <Tooltip title="Ctrl / ⌘ + S">
-              <Button type="primary" htmlType="submit" loading={mutation.isPending}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                disabled={locked || !dirty || conflict}
+                loading={mutation.isPending}
+              >
                 保存
               </Button>
             </Tooltip>
@@ -458,7 +549,11 @@ export function ConfigGroupForm<R extends AnyRouteDef, T extends AnyRouteDef = A
       {canTest ? (
         <ConfigTestModal
           open={testOpen}
-          onClose={() => setTestOpen(false)}
+          onClose={() => {
+            clearTest();
+            setTestOpen(false);
+          }}
+          onEdit={clearTest}
           test={descriptor.test!}
           dirty={dirty}
           running={testMutation.isPending}

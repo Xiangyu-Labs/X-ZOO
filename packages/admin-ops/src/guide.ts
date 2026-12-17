@@ -50,7 +50,7 @@ export const GUIDE = `# 商城后台操作指南
 
 ### 网站设置、备案号
 - system.configGroupList 列出所有配置分组，system.configGet 读取某一组（params.group，例如 "site"）。
-- 备案号在 site 分组，字段是 icpNumber（备案号）和 icpUrl（备案链接）。保存时调用 system.configSave，params 为 { group: "site" }，body 为 { values: { icpNumber: "粤ICP备xxxxxxxx号" } }。只需要传要改的字段。
+- 备案号在 site 分组，字段是 icpNumber（备案号）和 icpUrl（备案链接）。先用 system.configGet 读取 updatedAt，按原值（含 null）作为 expectedUpdatedAt。保存时调用 system.configSave，params 为 { group: "site" }，body 为 { expectedUpdatedAt: updatedAt, values: { icpNumber: "粤ICP备xxxxxxxx号" } }。只需要传要改的字段。
 - 店名、客服电话、主题色等也在各配置分组里，先读后改。
 
 ### 管理员和身份

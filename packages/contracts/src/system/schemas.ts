@@ -510,6 +510,7 @@ export const configGroupValues = z.object({
 export type ConfigGroupValues = z.infer<typeof configGroupValues>;
 
 export const configSaveBody = z.object({
+  expectedUpdatedAt: instant.nullable().optional(),
   values: z.record(z.string(), z.unknown()),
 });
 export type ConfigSaveBody = z.infer<typeof configSaveBody>;

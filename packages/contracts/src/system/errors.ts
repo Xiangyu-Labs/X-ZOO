@@ -55,6 +55,10 @@ export const systemErrors = defineErrors({
   SYSTEM_FAILED_JOB_NOT_FOUND: { status: 404, message: '该任务记录不存在' },
 
   /** No config group is registered under that name. */
+  SYSTEM_CONFIG_CHANGED: {
+    status: 409,
+    message: '其他人已更新这组设置，草稿已保留，请核对最新内容后重试',
+  },
   SYSTEM_CONFIG_GROUP_NOT_FOUND: { status: 404, message: '配置分组不存在' },
   /**
    * The patch contained a key the group's schema does not declare. Saving it

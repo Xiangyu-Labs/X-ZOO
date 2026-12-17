@@ -340,7 +340,7 @@ describe('/admin-api/system/config', () => {
       json(
         'PUT',
         '/admin-api/system/config/storage',
-        { values: { s3SecretAccessKey: 'super-secret-value' } },
+        { expectedUpdatedAt: null, values: { s3SecretAccessKey: 'super-secret-value' } },
         headers,
       ),
       { params: { group: 'storage' } },
@@ -364,11 +364,11 @@ describe('/admin-api/system/config', () => {
     const headers = await adminCookie(['system:config:read', 'system:config:write']);
     const { PUT } = await import('../system/config/[group]/route');
 
-    await PUT(
+    const first = await PUT(
       json(
         'PUT',
         '/admin-api/system/config/storage',
-        { values: { s3SecretAccessKey: 'super-secret-value' } },
+        { expectedUpdatedAt: null, values: { s3SecretAccessKey: 'super-secret-value' } },
         headers,
       ),
       { params: { group: 'storage' } },
@@ -377,7 +377,10 @@ describe('/admin-api/system/config', () => {
       json(
         'PUT',
         '/admin-api/system/config/storage',
-        { values: { s3SecretAccessKey: true, s3Bucket: 'shop-assets' } },
+        {
+          expectedUpdatedAt: (await first.json()).updatedAt,
+          values: { s3SecretAccessKey: true, s3Bucket: 'shop-assets' },
+        },
         headers,
       ),
       { params: { group: 'storage' } },
@@ -391,7 +394,12 @@ describe('/admin-api/system/config', () => {
     const headers = await adminCookie(['system:config:read']);
     const { PUT } = await import('../system/config/[group]/route');
     const response = await PUT(
-      json('PUT', '/admin-api/system/config/storage', { values: {} }, headers),
+      json(
+        'PUT',
+        '/admin-api/system/config/storage',
+        { expectedUpdatedAt: null, values: {} },
+        headers,
+      ),
       { params: { group: 'storage' } },
     );
     expect(response.status).toBe(403);
@@ -401,7 +409,12 @@ describe('/admin-api/system/config', () => {
     const headers = await adminCookie();
     const { PUT } = await import('../system/config/[group]/route');
     const response = await PUT(
-      json('PUT', '/admin-api/system/config/storage', { values: { nonsense: 1 } }, headers),
+      json(
+        'PUT',
+        '/admin-api/system/config/storage',
+        { expectedUpdatedAt: null, values: { nonsense: 1 } },
+        headers,
+      ),
       { params: { group: 'storage' } },
     );
     expect(response.status).toBe(422);

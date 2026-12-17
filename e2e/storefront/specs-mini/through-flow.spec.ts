@@ -46,8 +46,11 @@ async function tradeToday(adminApi: APIRequestContext) {
 }
 
 async function setStatsCache(adminApi: APIRequestContext, cacheSeconds: number): Promise<void> {
+  const { updatedAt: expectedUpdatedAt } = await (
+    await adminApi.get('/admin-api/system/config/stats')
+  ).json();
   const saved = await adminApi.put('/admin-api/system/config/stats', {
-    data: { values: { cacheSeconds } },
+    data: { expectedUpdatedAt, values: { cacheSeconds } },
   });
   expect(saved.ok(), await saved.text()).toBe(true);
 }

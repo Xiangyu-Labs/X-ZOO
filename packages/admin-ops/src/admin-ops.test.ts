@@ -92,12 +92,17 @@ describe('calling an operation', () => {
         }) as typeof fetch,
       },
       'system.configSave',
-      { params: { group: 'site' }, body: { values: { icpNumber: '粤ICP备1号' } } },
+      {
+        params: { group: 'site' },
+        body: { expectedUpdatedAt: null, values: { icpNumber: '粤ICP备1号' } },
+      },
     );
     expect(seen[0]?.url).toBe('https://shop.test/admin-api/system/config/site');
     expect(seen[0]?.init.method).toBe('PUT');
     expect((seen[0]?.init.headers as Record<string, string>).authorization).toBe('Bearer shp_x');
-    expect(seen[0]?.init.body).toBe('{"values":{"icpNumber":"粤ICP备1号"}}');
+    expect(seen[0]?.init.body).toBe(
+      '{"expectedUpdatedAt":null,"values":{"icpNumber":"粤ICP备1号"}}',
+    );
     expect(result).toEqual({ ok: false, status: 422, data: { code: 'VALIDATION_FAILED' } });
   });
 

@@ -12,6 +12,7 @@ import type { Ctx } from '../kernel/context';
 import { requireAdminId } from '../kernel/context';
 import {
   allConfigGroups,
+  configSnapshot,
   getConfigGroup,
   type ConfigFieldType,
   type ConfigFieldUi,
@@ -23,7 +24,6 @@ import { DomainError } from '../kernel/errors';
 import { enforce, fixedWindow } from '../kernel/rate-limit';
 import { hasPermission } from '../auth/rbac';
 import { invalidateAppConfigCache } from './app-config.service';
-import * as repo from './system.repo';
 // The gen'd bucket: `defineConfigGroup` registers as a side effect of its
 // module being imported, so this is what makes a group exist. `pnpm gen`
 // collects every `src/<domain>/*.config.ts`, so adding a settings screen is one
@@ -266,7 +266,7 @@ export async function configGet(ctx: Ctx, params: { group: string }): Promise<Co
     throw new DomainError('FORBIDDEN', { details: { permission: descriptor.permission } });
   }
 
-  const effective = (await ctx.config.get(def)) as Record<string, unknown>;
+  const { values: effective, updatedAt } = await configSnapshot(ctx.db, def);
   const secrets = secretKeys(def);
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(effective)) {
@@ -274,8 +274,7 @@ export async function configGet(ctx: Ctx, params: { group: string }): Promise<Co
     values[key] = secrets.has(key) ? typeof value === 'string' && value.length > 0 : value;
   }
 
-  const updatedAt = await repo.configGroupUpdatedAt(ctx.db, def.group);
-  return { descriptor, values, updatedAt: updatedAt ? updatedAt.toISOString() : null };
+  return { descriptor, values, updatedAt };
 }
 
 export async function configSave(
@@ -304,7 +303,10 @@ export async function configSave(
 
   // `set` validates the *whole* merged group, so a patch that would leave the
   // group invalid is refused rather than half-written.
-  await ctx.config.set(def, patch as never, { updatedBy: adminIdOrNull(ctx) });
+  await ctx.config.set(def, patch as never, {
+    updatedBy: adminIdOrNull(ctx),
+    expectedUpdatedAt: body.expectedUpdatedAt,
+  });
   // The mini-program's `GET /api/v1/app/config` is a 60-second Redis cache over
   // a few of these groups (`appConfigSourceGroups`); saving one of them drops
   // it, so the operator sees their change in the app now rather than within

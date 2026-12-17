@@ -12,7 +12,16 @@ export function useSaveShortcut(save: () => void, enabled = true): void {
     if (!enabled) return;
     const onKey = (event: KeyboardEvent): void => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        if (event.defaultPrevented) return;
         event.preventDefault();
+        if (
+          event.repeat ||
+          event.isComposing ||
+          document.querySelector(
+            '[role="dialog"]:not([aria-hidden="true"]),[role="alertdialog"]:not([aria-hidden="true"])',
+          )
+        )
+          return;
         save();
       }
     };

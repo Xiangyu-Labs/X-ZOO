@@ -58,7 +58,7 @@ export function SettingsGroupPage({ group }: { group: string }) {
   // 测试 to press into a 403.
   const can = useCan();
   const router = useRouter();
-  const { data, isPending, error } = useRouteQuery(systemConfigGet, input, {
+  const { data, isPending, error, refetch } = useRouteQuery(systemConfigGet, input, {
     presentError: false,
   });
 
@@ -107,6 +107,9 @@ export function SettingsGroupPage({ group }: { group: string }) {
           <Alert type="info" showIcon message="你的身份只能查看这些配置，不能在这里修改" />
         )}
         <ConfigGroupForm
+          key={group}
+          version={data.updatedAt}
+          onConflict={() => refetch()}
           descriptor={{
             group: data.descriptor.group,
             title: data.descriptor.title,
@@ -129,7 +132,10 @@ export function SettingsGroupPage({ group }: { group: string }) {
           }}
           values={data.values}
           route={systemConfigSave}
-          toInput={(payload) => ({ params: { group }, body: { values: payload } })}
+          toInput={(payload, expectedUpdatedAt) => ({
+            params: { group },
+            body: { expectedUpdatedAt: expectedUpdatedAt ?? null, values: payload },
+          })}
           invalidate={[systemConfigGet, systemConfigGroupList]}
           successMessage="已保存"
           onSuccess={LAYOUT_GROUPS.has(group) ? () => router.refresh() : undefined}

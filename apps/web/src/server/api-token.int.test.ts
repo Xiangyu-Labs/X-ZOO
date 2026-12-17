@@ -257,7 +257,12 @@ describe('a personal API token', () => {
 
     const { PUT: saveConfig } = await import('../../app/admin-api/system/config/[group]/route');
     const payment = await saveConfig(
-      request('PUT', '/admin-api/system/config/payment', { values: {} }, bearer(token)),
+      request(
+        'PUT',
+        '/admin-api/system/config/payment',
+        { expectedUpdatedAt: null, values: {} },
+        bearer(token),
+      ),
       { params: Promise.resolve({ group: 'payment' }) },
     );
     expect(payment.status).toBe(403);

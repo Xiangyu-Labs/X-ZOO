@@ -118,14 +118,17 @@ test('a cookie session without a same-site marker cannot mutate', async ({ admin
   // `adminApi` is logged in. Repeat one of its own mutations from an origin
   // the server does not know, and it must be refused — the browser's SameSite
   // is a second lock, not the only one.
+  const { updatedAt: expectedUpdatedAt } = await (
+    await adminApi.get('/admin-api/system/config/sms')
+  ).json();
   const ok = await adminApi.put('/admin-api/system/config/sms', {
-    data: { values: { provider: 'none' } },
+    data: { expectedUpdatedAt, values: { provider: 'none' } },
   });
   expect(ok.status()).toBe(200);
 
   const crossSite = await adminApi.put('/admin-api/system/config/sms', {
     headers: { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
-    data: { values: { provider: 'none' } },
+    data: { expectedUpdatedAt, values: { provider: 'none' } },
   });
   expect(crossSite.status()).toBe(403);
   expect((await crossSite.json()).code).toBe('AUTH_CROSS_SITE_BLOCKED');

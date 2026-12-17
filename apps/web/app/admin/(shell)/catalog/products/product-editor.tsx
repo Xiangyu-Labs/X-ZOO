@@ -192,7 +192,7 @@ export function ProductEditorPage({ productId }: { productId?: string | undefine
   });
   const saving = create.isPending || update.isPending;
   const save = useCallback(() => form.submit(), [form]);
-  useSaveShortcut(save, mayWrite);
+  useSaveShortcut(save, mayWrite && !saving);
 
   // Drives the spec/SKU controls and the mode-dependent fields below.
   const specModeRaw = Form.useWatch<boolean | undefined>('specMode', form);

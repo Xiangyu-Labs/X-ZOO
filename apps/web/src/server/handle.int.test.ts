@@ -390,6 +390,7 @@ describe('what the operation log keeps of a config save', () => {
       new Request('https://shop.example/admin-api/system/config/payment', {
         method: 'PUT',
         body: JSON.stringify({
+          expectedUpdatedAt: null,
           values: { mchId: '1900000109', apiV3Key, merchantPrivateKey: privateKey },
         }),
         headers: {

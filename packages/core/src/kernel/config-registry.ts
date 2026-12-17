@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Redis from 'ioredis';
 import type { DbOrTx } from '@shop/db';
 import type { z } from 'zod';
-import { deleteValues, loadGroup, upsertValues } from './config.repo';
+import { deleteValues, loadGroup, lockGroup, upsertValues } from './config.repo';
 import { DomainError } from './errors';
 import type { Clock } from './clock';
 import { withTx } from './tx';
@@ -237,7 +237,7 @@ export interface ConfigService {
   set<S extends z.ZodObject>(
     group: ConfigGroupDef<S>,
     patch: Partial<z.infer<S>>,
-    options?: { updatedBy?: number | null },
+    options?: { updatedBy?: number | null; expectedUpdatedAt?: string | null | undefined },
   ): Promise<z.infer<S>>;
   invalidate(group: string): Promise<void>;
 }
@@ -334,22 +334,6 @@ export function createConfigService(options: ConfigServiceOptions): ConfigServic
     return raw;
   }
 
-  /** Stored data that no longer matches the schema falls back to defaults field by field. */
-  function typed<S extends z.ZodObject>(
-    group: ConfigGroupDef<S>,
-    raw: Record<string, unknown>,
-  ): z.infer<S> {
-    const parsed = group.schema.safeParse(raw);
-    if (parsed.success) return parsed.data as never;
-    // Rather than failing every request in the shop, drop the broken fields.
-    const repaired: Record<string, unknown> = { ...raw };
-    for (const issue of parsed.error.issues) {
-      const head = issue.path[0];
-      if (typeof head === 'string') delete repaired[head];
-    }
-    return group.schema.parse(repaired) as never;
-  }
-
   return {
     async get(group) {
       return typed(group, await readRaw(group.group));
@@ -366,37 +350,47 @@ export function createConfigService(options: ConfigServiceOptions): ConfigServic
     },
 
     async set(group, patch, setOptions = {}) {
-      const current = await readRaw(group.group);
-      const merged = { ...current, ...patch };
-      const parsed = group.schema.safeParse(merged);
-      if (!parsed.success) {
-        throw new DomainError('VALIDATION_FAILED', {
-          details: parsed.error.issues.map((i) => ({
-            field: i.path.join('.'),
-            message: i.message,
-          })),
-        });
-      }
-      const effective = parsed.data as Record<string, unknown>;
-      const changed = Object.keys(patch).filter(
-        (key) => JSON.stringify(current[key]) !== JSON.stringify(effective[key]),
-      );
-      if (changed.length > 0) {
-        const now = clock.now();
-        await withTx(db, async (tx) => {
+      const result = await withTx(db, async (tx) => {
+        await lockGroup(tx, group.group);
+        const { raw: current, latest } = await snapshot(tx, group.group);
+        const expected = setOptions.expectedUpdatedAt;
+        if (
+          expected !== undefined &&
+          (expected === null ? null : Date.parse(expected)) !== (latest?.getTime() ?? null)
+        ) {
+          throw new DomainError('SYSTEM_CONFIG_CHANGED');
+        }
+        const merged = { ...current, ...patch };
+        const parsed = group.schema.safeParse(merged);
+        if (!parsed.success) {
+          throw new DomainError('VALIDATION_FAILED', {
+            details: parsed.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              message: i.message,
+            })),
+          });
+        }
+        const effective = parsed.data as Record<string, unknown>;
+        const changed = Object.keys(patch).filter(
+          (key) => JSON.stringify(current[key]) !== JSON.stringify(effective[key]),
+        );
+        if (changed.length > 0) {
+          // Keep the comparison token strictly monotonic even for same-ms updates.
+          const now = new Date(Math.max(clock.now().getTime(), (latest?.getTime() ?? -1) + 1));
           await upsertValues(
             tx,
             group.group,
             changed.map((key) => ({ key, value: effective[key] ?? null })),
             { updatedBy: setOptions.updatedBy ?? null, now },
           );
-        });
-      }
+        }
+        return effective;
+      });
       // Invalidate *after* the commit: a reader that raced the write refills
       // from the committed rows, never from the uncommitted ones.
       await cache.del(cacheKey(group.group));
       await cache.publish?.(`${keyPrefix}invalidate`, group.group);
-      return effective as never;
+      return result as never;
     },
 
     async invalidate(group) {
@@ -439,4 +433,37 @@ export function memoryConfigCache(): ConfigCache & { store: Map<string, string> 
       return n;
     },
   };
+}
+
+/** Stored data that no longer matches the schema falls back to defaults field by field. */
+function typed<S extends z.ZodObject>(
+  group: ConfigGroupDef<S>,
+  raw: Record<string, unknown>,
+): z.infer<S> {
+  const parsed = group.schema.safeParse(raw);
+  if (parsed.success) return parsed.data as never;
+  // Rather than failing every request in the shop, drop the broken fields.
+  const repaired: Record<string, unknown> = { ...raw };
+  for (const issue of parsed.error.issues) {
+    const head = issue.path[0];
+    if (typeof head === 'string') delete repaired[head];
+  }
+  return group.schema.parse(repaired) as never;
+}
+
+/** Admin forms must see values and their comparison token from the same committed rows. */
+async function snapshot(db: DbOrTx, group: string) {
+  const rows = await loadGroup(db, group);
+  const raw: Record<string, unknown> = {};
+  let latest: Date | null = null;
+  for (const row of rows) {
+    raw[row.key] = row.value;
+    if (latest === null || row.updatedAt > latest) latest = row.updatedAt;
+  }
+  return { raw, latest };
+}
+
+export async function configSnapshot<S extends z.ZodObject>(db: DbOrTx, group: ConfigGroupDef<S>) {
+  const { raw, latest } = await snapshot(db, group.group);
+  return { values: typed(group, raw), updatedAt: latest?.toISOString() ?? null };
 }
