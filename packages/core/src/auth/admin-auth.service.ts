@@ -2,7 +2,7 @@ import type { AdminLoginBody, AdminProfile } from '@shop/contracts/auth/schemas'
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { toId } from '../kernel/ids';
-import { fixedWindow, resetFixedWindow } from '../kernel/rate-limit';
+import { fixedWindow, resetFixedWindow, reserveFailureSlot } from '../kernel/rate-limit';
 import * as adminRepo from './admin.repo';
 import {
   createAdminSessionStore,
@@ -120,7 +120,7 @@ export class AdminAuthService {
     const subject = `admin:login:fail:${account.trim().toLowerCase()}`;
     return ip
       ? { caller: `${subject}:${ip}`, account: subject }
-      : { caller: subject, account: null };
+      : { caller: subject + ':unknown', account: null };
   }
 
   /**
@@ -210,20 +210,17 @@ export class AdminAuthService {
         details: { retryAfterMs: throttle.retryAfterMs },
       });
     }
-    if (keys.account) {
-      const ceiling = await fixedWindow(ctx.redis, {
-        key: keys.account,
-        limit: this.options.accountCeiling,
-        windowMs: this.options.attemptWindowMs,
-        nowMs: ctx.clock.nowMs(),
+    // Keep the per-address throttle independent of the shared failure budget.
+    const reservation = keys.account
+      ? await reserveFailureSlot(ctx.redis, keys.account, {
+          limit: this.options.accountCeiling,
+          windowMs: this.options.attemptWindowMs,
+        })
+      : null;
+    if (reservation && reservation.retryAfterMs > 0)
+      throw new DomainError('AUTH_TOO_MANY_ATTEMPTS', {
+        details: { retryAfterMs: reservation.retryAfterMs },
       });
-      if (!ceiling.allowed) {
-        throw new DomainError('AUTH_TOO_MANY_ATTEMPTS', {
-          details: { retryAfterMs: ceiling.retryAfterMs },
-        });
-      }
-    }
-
     const verifier = getCaptchaVerifier();
     const attemptsSoFar = this.options.maxAttempts - throttle.remaining - 1;
     if (verifier && captchaRequired({ failedAttempts: attemptsSoFar })) {
@@ -280,8 +277,7 @@ export class AdminAuthService {
       ctx.clock.nowMs(),
     );
 
-    // The account's counter is left alone: a guesser's progress is not wiped
-    // by the owner signing in.
+    await reservation?.release();
     await resetFixedWindow(ctx.redis, keys.caller);
     await adminRepo.touchLastLogin(ctx.db, admin.id, now);
     ctx.logger.info({ adminId: admin.id, account: admin.account }, 'admin login');

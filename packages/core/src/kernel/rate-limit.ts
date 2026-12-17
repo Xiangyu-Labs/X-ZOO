@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type Redis from 'ioredis';
 import { DomainError } from './errors';
 
@@ -62,6 +63,43 @@ export async function fixedWindow(
     remaining: Math.max(0, limit - count),
     resetAt,
     retryAfterMs: allowed ? 0 : Math.max(0, resetAt - nowMs),
+  };
+}
+
+/**
+ * Reserve one failure slot while verification is running. A successful
+ * attempt gives back only its own slot. The reservation expires with this
+ * fixed window; an old success cannot debit a newer window, even on retry.
+ */
+const RESERVE_LUA = `
+local n=tonumber(redis.call('GET',KEYS[1]) or '0')
+if n>=tonumber(ARGV[1]) then return math.max(1,redis.call('PTTL',KEYS[1])) end
+if redis.call('EXISTS',KEYS[2])==1 then return 0 end
+local count=redis.call('INCR',KEYS[1])
+if count==1 then redis.call('PEXPIRE',KEYS[1],ARGV[2]) end
+redis.call('SET',KEYS[2],1,'PX',math.max(1,redis.call('PTTL',KEYS[1])))
+return 0
+`;
+const RETURN_LUA = `
+if redis.call('DEL',KEYS[2])==1 and tonumber(redis.call('GET',KEYS[1]) or '0')>0 then
+ return redis.call('DECR',KEYS[1])
+end
+return 0
+`;
+export async function reserveFailureSlot(
+  redis: Redis,
+  key: string,
+  options: { limit: number; windowMs: number },
+) {
+  const mark = key + ':slot:' + randomUUID();
+  const retryAfterMs = Number(
+    await redis.eval(RESERVE_LUA, 2, key, mark, String(options.limit), String(options.windowMs)),
+  );
+  return {
+    retryAfterMs,
+    release: async () => {
+      await redis.eval(RETURN_LUA, 2, key, mark);
+    },
   };
 }
 

@@ -219,6 +219,22 @@ describe('the throttle when the caller’s address is known', () => {
     ).resolves.toMatchObject({ profile: { account: 'admin' } });
   });
 
+  it('returns only the successful caller’s slot while preserving previous failures', async () => {
+    const bounded = new AdminAuthService(harness.ctx, {
+      bcryptCost: BCRYPT_COST,
+      accountCeiling: 2,
+    });
+    await seedAdmin();
+    const success = () =>
+      bounded.login(harness.ctx, { account: 'admin', password: PASSWORD }, FROM_A);
+    const failure = () =>
+      bounded.login(harness.ctx, { account: 'admin', password: 'incorrect' }, FROM_B);
+    await expect(failure()).rejects.toMatchObject({ code: 'AUTH_INVALID_CREDENTIALS' });
+    for (let i = 0; i < 4; i++) expect((await success()).profile.account).toBe('admin');
+    await expect(failure()).rejects.toMatchObject({ code: 'AUTH_INVALID_CREDENTIALS' });
+    await expect(success()).rejects.toMatchObject({ code: 'AUTH_TOO_MANY_ATTEMPTS' });
+  });
+
   it('still parks the account once guesses from many addresses add up', async () => {
     const ceilinged = new AdminAuthService(harness.ctx, {
       bcryptCost: BCRYPT_COST,
