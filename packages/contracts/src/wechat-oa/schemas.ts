@@ -67,6 +67,14 @@ export const wechatMenuButton: z.ZodType<WechatMenuButtonShape> = leafButton.ext
 });
 
 export const wechatMenu = z.object({
+  version: z.number().int().positive(),
+  targetAppId: z.string(),
+  activeVersion: z.number().int().positive().nullable(),
+  publishState: z.enum(['idle', 'sending', 'unconfirmed', 'other-app', 'refused', 'legacy']),
+  pendingId: z.string().nullable(),
+  pendingAppId: z.string().nullable(),
+  deleteProtected: z.boolean(),
+
   id,
   name: z.string(),
   buttons: z.array(wechatMenuButton),
@@ -85,16 +93,86 @@ export const wechatMenu = z.object({
 });
 export type WechatMenu = z.infer<typeof wechatMenu>;
 
+// Read legacy rows permissively. New writes must preserve the exact action
+// the reviewer sees: never silently strip a third level or a stale action.
+export function menuActionProblems(button: WechatMenuButtonShape, top: boolean): string[] {
+  const problems: string[] = [];
+  if (!button.name.trim()) problems.push('缺少名称');
+  const children = button.sub_button ?? [];
+  if (children.length) {
+    if (!top) problems.push('二级菜单不能再有子菜单');
+    if (children.length > 5) problems.push('最多只能有 5 个子菜单');
+    if (
+      [button.type, button.key, button.url, button.appid, button.pagepath].some(
+        (field) => field !== undefined,
+      )
+    )
+      problems.push('含子菜单时不能再设置动作类型及参数');
+    return problems;
+  }
+  if (button.sub_button !== undefined) problems.push('子菜单不能为空');
+  const other = (...fields: unknown[]) => {
+    if (fields.some((field) => field !== undefined)) problems.push('不能保留其他动作的参数');
+  };
+  switch (button.type) {
+    case 'view':
+      if (!button.url?.trim()) problems.push('缺少跳转链接');
+      other(button.key, button.appid, button.pagepath);
+      break;
+    case 'click':
+      if (!button.key?.trim()) problems.push('缺少 key');
+      other(button.url, button.appid, button.pagepath);
+      break;
+    case 'miniprogram':
+      if (!button.appid?.trim()) problems.push('缺少小程序 appid');
+      if (!button.pagepath?.trim()) problems.push('缺少小程序页面路径');
+      if (!button.url?.trim()) problems.push('缺少低版本客户端的兜底链接');
+      other(button.key);
+      break;
+    default:
+      problems.push('缺少动作类型');
+  }
+  if (button.url?.trim()) {
+    try {
+      const parsed = new URL(button.url);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+        problems.push('链接需使用 http 或 https');
+    } catch {
+      problems.push('链接格式不正确');
+    }
+  }
+  return problems;
+}
+const writeAction = leafButton.extend({ key: z.string().trim().max(128).optional() }).strict();
+const writeButton = writeAction
+  .extend({ sub_button: z.array(writeAction).max(5).optional() })
+  .strict()
+  .superRefine((button, ctx) => {
+    for (const message of menuActionProblems(button, true))
+      ctx.addIssue({ code: 'custom', message });
+    button.sub_button?.forEach((child, index) => {
+      for (const message of menuActionProblems(child, false))
+        ctx.addIssue({ code: 'custom', message, path: ['sub_button', index] });
+    });
+  });
 export const wechatMenuForm = z.object({
   name: z.string().min(1).max(100),
   /** WeChat allows at most 3 top-level buttons. */
-  buttons: z.array(wechatMenuButton).min(1).max(3),
+  buttons: z.array(writeButton).min(1).max(3),
 });
 export type WechatMenuForm = z.infer<typeof wechatMenuForm>;
 
 export const pagedWechatMenus = paged(wechatMenu);
 
 export const wechatMenuExample = {
+  version: 1,
+  targetAppId: 'wx-example',
+  activeVersion: 1,
+  publishState: 'idle',
+  pendingId: null,
+  pendingAppId: null,
+  deleteProtected: true,
+
   id: '1',
   name: '默认菜单',
   buttons: [

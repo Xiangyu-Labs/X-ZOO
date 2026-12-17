@@ -6,6 +6,7 @@ import {
   wechatIdentities,
   wechatMedia,
   wechatOaMenus,
+  wechatOaMenuReceipts as receipts,
   wechatQrcodeCategories,
   wechatQrcodeScans,
   wechatQrcodes,
@@ -18,7 +19,20 @@ import {
   type WechatQrcodeCategory,
 } from '@shop/db/schema/wechat';
 import type { WechatMenuButtonShape } from '@shop/contracts/wechat-oa/schemas';
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import {
+  or,
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  sql,
+} from 'drizzle-orm';
 import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
 import { containsPattern } from '../kernel/like';
 
@@ -89,14 +103,19 @@ export function isUniqueViolation(error: unknown, constraint?: string): boolean 
 
 export async function listMenus(
   db: DbOrTx,
-  args: { offset: number; limit: number },
+  args: { offset: number; limit: number; appId: string },
 ): Promise<{ rows: WechatOaMenu[]; total: number }> {
   const where = isNull(wechatOaMenus.deletedAt);
   const rows = await db
     .select()
     .from(wechatOaMenus)
     .where(where)
-    .orderBy(desc(wechatOaMenus.isActive), desc(wechatOaMenus.id))
+    .orderBy(
+      desc(
+        sql`exists(select 1 from ${receipts} where ${receipts.menuId}=${wechatOaMenus.id} and ${receipts.appId}=${args.appId} and ${receipts.active})`,
+      ),
+      desc(wechatOaMenus.id),
+    )
     .offset(args.offset)
     .limit(args.limit);
   const [count] = await db
@@ -115,13 +134,25 @@ export async function findMenu(db: DbOrTx, id: number): Promise<WechatOaMenu | u
   return rows[0];
 }
 
-export async function findActiveMenu(db: DbOrTx): Promise<WechatOaMenu | undefined> {
-  const rows = await db
+export type MenuReceipt = typeof receipts.$inferSelect;
+export async function activeReceipts(db: DbOrTx, ids: number[]) {
+  if (!ids.length) return [];
+  return db
     .select()
-    .from(wechatOaMenus)
-    .where(and(eq(wechatOaMenus.isActive, true), isNull(wechatOaMenus.deletedAt)))
+    .from(receipts)
+    .where(and(inArray(receipts.menuId, ids), eq(receipts.active, true)));
+}
+
+export async function findActiveMenu(db: DbOrTx, appId: string) {
+  const [active] = await db
+    .select({ row: wechatOaMenus, receipt: receipts })
+    .from(receipts)
+    .innerJoin(wechatOaMenus, eq(wechatOaMenus.id, receipts.menuId))
+    .where(
+      and(eq(receipts.active, true), eq(receipts.appId, appId), isNull(wechatOaMenus.deletedAt)),
+    )
     .limit(1);
-  return rows[0];
+  return active;
 }
 
 export async function insertMenu(
@@ -138,17 +169,21 @@ export async function insertMenu(
 export async function updateMenu(
   db: DbOrTx,
   id: number,
-  patch: { name?: string; buttons?: MenuButtons; now: Date },
+  patch: { version: number; name?: string; buttons?: MenuButtons; now: Date },
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(db, wechatOaMenus, {
     where: and(
       eq(wechatOaMenus.id, id),
+      eq(wechatOaMenus.version, patch.version),
       isNull(wechatOaMenus.deletedAt),
       isNull(wechatOaMenus.publishTicket),
     ),
     set: {
       ...(patch.name === undefined ? {} : { name: patch.name }),
       ...(patch.buttons === undefined ? {} : { buttons: patch.buttons as WechatMenuButton[] }),
+      version: sql`${wechatOaMenus.version}+1`,
+      publishError: null,
+      publishErrorSummary: null,
       updatedAt: patch.now,
     },
   });
@@ -157,11 +192,14 @@ export async function updateMenu(
 export async function softDeleteMenu(
   db: DbOrTx,
   id: number,
+  version: number,
   now: Date,
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(db, wechatOaMenus, {
     where: and(
       eq(wechatOaMenus.id, id),
+      eq(wechatOaMenus.version, version),
+      sql`not exists(select 1 from ${receipts} where ${receipts.menuId}=${wechatOaMenus.id} and ${receipts.active})`,
       eq(wechatOaMenus.isActive, false),
       isNull(wechatOaMenus.publishTicket),
       isNull(wechatOaMenus.deletedAt),
@@ -170,56 +208,103 @@ export async function softDeleteMenu(
   });
 }
 
-/**
- * All menus target the same Official Account. Serialize *reservations* across
- * drafts but never hold a database connection while calling the provider.
- * On process death the same draft may recover after the network deadlines.
- */
+// Reservations serialize only local decisions. A held request can never
+// change account or content. HTTP takes place after this transaction commits.
+interface MenuApproval {
+  version: number;
+  targetAppId: string;
+  requestId: string;
+}
+export function pendingStale(row: WechatOaMenu, now: Date) {
+  return row.publishStartedAt === null || now.getTime() - row.publishStartedAt.getTime() >= 120_000;
+}
+
 export async function reserveMenu(
   tx: Tx,
   id: number,
   ticket: string,
+  approval: MenuApproval,
   now: Date,
-): Promise<
-  | { kind: 'busy'; recover: string | null }
-  | { kind: 'missing' }
-  | { kind: 'reserved'; row: WechatOaMenu; reconcile: boolean }
-> {
+) {
   const t = wechatOaMenus;
+  const { targetAppId: appId, requestId, version } = approval;
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('wechat-oa:publish',0))`);
+  const [draft] = await tx
+    .select()
+    .from(t)
+    .where(and(eq(t.id, id), isNull(t.deletedAt)))
+    .for('update');
+  if (!draft) return { kind: 'missing' } as const;
+  if (draft.version !== version) return { kind: 'changed' } as const;
+  const [prior] = await tx.select().from(receipts).where(eq(receipts.requestId, requestId));
+  if (prior) {
+    if (prior.menuId !== id || prior.appId !== appId || prior.version !== version)
+      return { kind: 'changed' } as const;
+    if (prior.status === 'accepted')
+      return { kind: 'accepted', row: draft, receipt: prior } as const;
+    if (prior.status !== 'pending' || draft.publishRequestId !== requestId)
+      return { kind: 'changed' } as const;
+  }
   const [busy] = await tx
     .select()
     .from(t)
-    .where(and(isNotNull(t.publishTicket), isNull(t.deletedAt)))
-    .limit(1)
-    .for('update');
-  if (busy) {
-    const stale =
-      busy.publishStartedAt === null || now.getTime() - busy.publishStartedAt.getTime() >= 120_000;
-    if (!stale || busy.id !== id) return { kind: 'busy', recover: stale ? busy.name : null };
-  }
-  const [row] = await tx
-    .update(t)
-    .set({ publishTicket: ticket, publishStartedAt: now })
     .where(
       and(
-        eq(t.id, id),
+        isNotNull(t.publishTicket),
         isNull(t.deletedAt),
-        busy?.publishTicket ? eq(t.publishTicket, busy.publishTicket) : isNull(t.publishTicket),
+        or(eq(t.id, id), eq(t.publishAppId, appId)),
       ),
     )
+    .limit(1);
+  if (busy) {
+    if (busy.id !== id)
+      return {
+        kind: 'busy',
+        wait: !pendingStale(busy, now),
+        recover: pendingStale(busy, now) ? busy.name : null,
+      } as const;
+    if (!pendingStale(busy, now)) return { kind: 'busy', wait: false, recover: null } as const;
+    if (busy.publishAppId !== appId || !prior || draft.publishRequestId !== requestId)
+      return { kind: 'changed' } as const;
+  } else if (prior) return { kind: 'changed' } as const;
+  if (!busy)
+    await tx.insert(receipts).values({
+      menuId: id,
+      appId,
+      version,
+      requestId,
+      name: draft.name,
+      buttons: draft.buttons,
+      status: 'pending',
+      createdAt: now,
+    });
+  const [row] = await tx
+    .update(t)
+    .set({
+      publishTicket: ticket,
+      publishStartedAt: now,
+      publishAppId: appId,
+      publishRequestId: requestId,
+      publishError: null,
+      publishErrorSummary: null,
+    })
+    .where(and(eq(t.id, id), eq(t.version, version), isNull(t.deletedAt)))
     .returning();
-  return row ? { kind: 'reserved', row, reconcile: !!busy } : { kind: 'missing' };
+  if (!row) throw new Error('菜单预约状态不一致');
+  return { kind: 'reserved', row, reconcile: Boolean(busy) } as const;
 }
 
-/** The caller rolls back both halves if the exact reserved version vanished. */
 export async function activateMenu(
   tx: Tx,
   id: number,
   ticket: string,
+  approval: MenuApproval,
   now: Date,
-): Promise<WechatOaMenu | undefined> {
+) {
   const t = wechatOaMenus;
+  const { targetAppId: appId, requestId, version } = approval;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('wechat-oa:publish',0))`);
+  // Legacy flag kept for old readers, never used to reconstruct published contents.
   await tx
     .update(t)
     .set({ isActive: false, updatedAt: now })
@@ -228,38 +313,141 @@ export async function activateMenu(
     .update(t)
     .set({
       isActive: true,
+      publishedAppId: appId,
       publishedAt: now,
       publishError: null,
       publishErrorSummary: null,
       publishTicket: null,
       publishStartedAt: null,
+      publishRequestId: null,
       updatedAt: now,
     })
-    .where(and(eq(t.id, id), isNull(t.deletedAt), eq(t.publishTicket, ticket)))
+    .where(
+      and(
+        eq(t.id, id),
+        eq(t.version, version),
+        isNull(t.deletedAt),
+        eq(t.publishTicket, ticket),
+        eq(t.publishAppId, appId),
+        eq(t.publishRequestId, requestId),
+      ),
+    )
     .returning();
-  return row;
+  if (!row) return undefined;
+  await tx
+    .update(receipts)
+    .set({ active: false })
+    .where(and(eq(receipts.active, true), eq(receipts.appId, appId)));
+  const [receipt] = await tx
+    .update(receipts)
+    .set({ status: 'accepted', active: true, resolvedAt: now })
+    .where(
+      and(
+        eq(receipts.menuId, id),
+        eq(receipts.appId, appId),
+        eq(receipts.version, version),
+        eq(receipts.requestId, requestId),
+        eq(receipts.status, 'pending'),
+      ),
+    )
+    .returning();
+  return receipt ? { row, receipt } : undefined;
 }
 
-/** A definite refusal releases the draft. An unknown result keeps it frozen for reconciliation. */
 export async function recordMenuPublishError(
-  db: DbOrTx,
+  tx: Tx,
   id: number,
   ticket: string,
+  requestId: string,
   failure: { error: string; summary: string },
   now: Date,
   uncertain: boolean,
-): Promise<ConditionalUpdateResult> {
+) {
   const t = wechatOaMenus;
-  return conditionalUpdate(db, t, {
-    where: and(eq(t.id, id), eq(t.publishTicket, ticket), isNull(t.deletedAt)),
+  const result = await conditionalUpdate(tx, t, {
+    where: and(
+      eq(t.id, id),
+      eq(t.publishTicket, ticket),
+      eq(t.publishRequestId, requestId),
+      isNull(t.deletedAt),
+    ),
     set: {
       publishError: failure.error.slice(0, 255),
       publishErrorSummary: failure.summary.slice(0, 255),
       publishStartedAt: null,
       publishTicket: uncertain ? ticket : null,
+      publishRequestId: uncertain ? requestId : null,
       updatedAt: now,
     },
   });
+  if (result.won && !uncertain)
+    await tx
+      .update(receipts)
+      .set({ status: 'refused', resolvedAt: now })
+      .where(and(eq(receipts.requestId, requestId), eq(receipts.status, 'pending')));
+  return result;
+}
+
+// Operator has verified the original account out of band. This never sends
+// a change to either account or pretends to have received a success receipt.
+export async function releasePending(
+  tx: Tx,
+  id: number,
+  version: number,
+  pendingId: string,
+  operator: number,
+  now: Date,
+) {
+  const t = wechatOaMenus;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('wechat-oa:publish',0))`);
+  const [row] = await tx
+    .select()
+    .from(t)
+    .where(and(eq(t.id, id), eq(t.version, version), isNull(t.deletedAt)))
+    .for('update');
+  if (
+    !row?.publishTicket ||
+    !pendingStale(row, now) ||
+    (row.publishRequestId ?? row.publishTicket) !== pendingId
+  )
+    return false;
+  if (row.publishRequestId) {
+    const released = await conditionalUpdate(tx, receipts, {
+      set: { status: 'released', resolvedAt: now, resolvedBy: operator },
+      where: and(
+        eq(receipts.requestId, pendingId),
+        eq(receipts.menuId, id),
+        eq(receipts.status, 'pending'),
+      ),
+    });
+    if (!released.won) return false;
+  } else {
+    await tx.insert(receipts).values({
+      menuId: id,
+      version,
+      appId: row.publishAppId ?? '',
+      requestId: pendingId,
+      name: row.name,
+      buttons: row.buttons,
+      status: 'released',
+      createdAt: row.publishStartedAt ?? now,
+      resolvedAt: now,
+      resolvedBy: operator,
+    });
+  }
+  await tx
+    .update(t)
+    .set({
+      version: version + 1,
+      publishStartedAt: null,
+      publishTicket: null,
+      publishRequestId: null,
+      publishError: null,
+      publishErrorSummary: null,
+      updatedAt: now,
+    })
+    .where(eq(t.id, id));
+  return true;
 }
 
 // ---------------------------------------------------------------------------

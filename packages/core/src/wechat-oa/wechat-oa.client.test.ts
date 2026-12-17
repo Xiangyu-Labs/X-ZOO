@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Ctx } from '../kernel/context';
-import { expectOk } from './wechat-oa.client';
+import { expectOk, confirmMenuReceipt } from './wechat-oa.client';
 
 const warn = vi.fn();
 const ctx = { logger: { warn } } as unknown as Pick<Ctx, 'logger'>;
@@ -11,11 +11,16 @@ describe('expectOk', () => {
       errcode: 0,
       errmsg: 'ok',
     });
-    expect(expectOk(ctx, {}, '发布菜单')).toEqual({});
+    expect(expectOk(ctx, {}, '读取菜单')).toEqual({});
+    expect(() => confirmMenuReceipt(ctx, { errcode: 0 })).not.toThrow();
+    for (const invalid of [null, {}, [], { errcode: '0' }, { errcode: null }, '']) {
+      expect(() => confirmMenuReceipt(ctx, invalid)).toThrow();
+    }
+    expect(() => confirmMenuReceipt(ctx, { errcode: 40017 })).toThrow(/40017/);
   });
 
   // The message is the admin toast and `publish_error`: Chinese and the
-  // errcode, never WeChat's English errmsg, which goes to the log (AGENTS rule 1).
+  // errcode, never WeChat's English errmsg (AGENTS rule 1).
   it('refuses with what failed, why and the errcode, and keeps the errmsg out of it', () => {
     const refusal = (() => {
       try {
@@ -37,7 +42,7 @@ describe('expectOk', () => {
     });
     expect(JSON.stringify(refusal)).not.toContain('invalid ip');
     expect(warn).toHaveBeenCalledWith(
-      { what: '发布菜单', errcode: 40164, errmsg: 'invalid ip 1.2.3.4, not in whitelist' },
+      { what: '发布菜单', errcode: 40164 },
       'wechat oa call refused',
     );
   });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { attachments } from '@shop/db/schema/storage';
 import { users } from '@shop/db/schema/user';
 import {
@@ -486,11 +487,60 @@ describe('menu publish', () => {
     },
   ];
 
+  it('keeps the accepted version immutable and refuses stale save, delete and publish', async () => {
+    const draft = await menu.create(ctx(), { name: '原菜单', buttons: tree });
+    await menu.publish(ctx(), { ...draft, requestId: randomUUID() });
+    const edit = {
+      name: '新菜单',
+      buttons: [{ name: '客服', type: 'click' as const, key: 'contact' }],
+    };
+    const updated = await menu.update(ctx(), draft, edit);
+    expect(updated).toMatchObject({
+      version: 2,
+      isActive: false,
+      activeVersion: 1,
+      deleteProtected: true,
+    });
+    for (const attempt of [
+      () => menu.update(ctx(), draft, edit),
+      () => menu.remove(ctx(), draft),
+      () => menu.publish(ctx(), { ...draft, requestId: randomUUID() }),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({ code: 'WECHAT_OA_MENU_BUSY' });
+    }
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(1);
+    oa.behaviour.failMenu = { errcode: 40017, errmsg: 'test' };
+    await expect(menu.publish(ctx(), { ...updated, requestId: randomUUID() })).rejects.toThrow(
+      /40017/,
+    );
+    expect(await menu.current(ctx())).toMatchObject({
+      name: '原菜单',
+      version: 1,
+      isActive: true,
+      buttons: tree,
+    });
+    expect(oa.publishedMenu).toEqual(tree);
+    expect((await menu.list(ctx(), { page: 1, pageSize: 20 })).items[0]).toMatchObject({
+      name: '新菜单',
+      publishState: 'refused',
+      buttons: edit.buttons,
+    });
+  });
+  it('keeps an incomplete configuration out of the publishing state', async () => {
+    const draft = await menu.create(ctx(), { name: '原菜单', buttons: tree });
+    await harness.ctx.config.set(wechatConfig, { oaAppSecret: '' });
+    await expect(menu.publish(ctx(), { ...draft, requestId: randomUUID() })).rejects.toMatchObject({
+      code: 'WECHAT_OA_NOT_CONFIGURED',
+    });
+    const changed = await menu.update(ctx(), draft, { name: '可修改', buttons: tree });
+    expect(changed).toMatchObject({ version: 2, pendingId: null });
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(0);
+  });
   it('sends the tree to WeChat and only then marks the row live', async () => {
     const draft = await menu.create(ctx(), { name: '默认菜单', buttons: tree });
     expect(draft.isActive).toBe(false);
 
-    const published = await menu.publish(ctx(), { id: draft.id });
+    const published = await menu.publish(ctx(), { ...draft, requestId: randomUUID() });
     expect(published.isActive).toBe(true);
     expect(published.publishedAt).not.toBeNull();
     expect(published.publishError).toBeNull();
@@ -502,7 +552,9 @@ describe('menu publish', () => {
     const draft = await menu.create(ctx(), { name: '默认菜单', buttons: tree });
     oa.behaviour.failMenu = { errcode: 40017, errmsg: 'invalid button type' };
 
-    await expect(menu.publish(ctx(), { id: draft.id })).rejects.toThrow(/40017/);
+    await expect(menu.publish(ctx(), { ...draft, requestId: randomUUID() })).rejects.toThrow(
+      /40017/,
+    );
 
     const [row] = await harness.ctx.db
       .select()
@@ -522,7 +574,9 @@ describe('menu publish', () => {
     const draft = await menu.create(ctx(), { name: '默认菜单', buttons: tree });
 
     oa.behaviour.failMenu = { errcode: 45999, errmsg: 'something new' };
-    const refused = await menu.publish(ctx(), { id: draft.id }).catch((error: unknown) => error);
+    const refused = await menu
+      .publish(ctx(), { ...draft, requestId: randomUUID() })
+      .catch((error: unknown) => error);
     // The toast reads the error's message: the number, never the errmsg.
     expect(refused).toBeInstanceOf(DomainError);
     expect((refused as DomainError).message).toBe('发布菜单失败（错误码 45999）');
@@ -541,7 +595,7 @@ describe('menu publish', () => {
       apiBaseUrl: oa.url,
     });
     await flushTestRedis(harness.redis);
-    await expect(menu.publish(ctx(), { id: draft.id })).rejects.toThrow();
+    await expect(menu.publish(ctx(), { ...draft, requestId: randomUUID() })).rejects.toThrow();
     [listed] = (await menu.list(ctx(), { page: 1, pageSize: 20 })).items;
     expect(listed?.publishErrorSummary).toBe('AppID 不正确（错误码 40013）');
     expect(listed?.publishError).toContain('40013');
@@ -549,15 +603,15 @@ describe('menu publish', () => {
 
     // Accepted at last: both go.
     await configure();
-    const published = await menu.publish(ctx(), { id: draft.id });
+    const published = await menu.publish(ctx(), { ...draft, requestId: randomUUID() });
     expect(published).toMatchObject({ publishError: null, publishErrorSummary: null });
   });
 
   it('moves the live flag to the newly published menu', async () => {
     const first = await menu.create(ctx(), { name: '一月菜单', buttons: tree });
-    await menu.publish(ctx(), { id: first.id });
+    await menu.publish(ctx(), { ...first, requestId: randomUUID() });
     const second = await menu.create(ctx(), { name: '春节菜单', buttons: tree });
-    await menu.publish(ctx(), { id: second.id });
+    await menu.publish(ctx(), { ...second, requestId: randomUUID() });
 
     const current = await menu.current(ctx());
     expect(current?.id).toBe(second.id);
@@ -567,11 +621,11 @@ describe('menu publish', () => {
 
   it('refuses to delete the live menu and allows deleting a draft', async () => {
     const live = await menu.create(ctx(), { name: '线上菜单', buttons: tree });
-    await menu.publish(ctx(), { id: live.id });
-    await expect(menu.remove(ctx(), { id: live.id })).rejects.toThrow(/不能删除/);
+    await menu.publish(ctx(), { ...live, requestId: randomUUID() });
+    await expect(menu.remove(ctx(), live)).rejects.toThrow(/不能删除/);
 
     const draft = await menu.create(ctx(), { name: '草稿', buttons: tree });
-    await expect(menu.remove(ctx(), { id: draft.id })).resolves.toBeUndefined();
+    await expect(menu.remove(ctx(), draft)).resolves.toBeUndefined();
   });
 
   it('refuses to publish for a shop that has configured no account', async () => {
@@ -580,7 +634,7 @@ describe('menu publish', () => {
     // what "this shop has no Official Account" means.
     await harness.ctx.config.set(wechatConfig, { oaAppId: '' });
 
-    await expect(menu.publish(ctx(), { id: draft.id })).rejects.toThrow(
+    await expect(menu.publish(ctx(), { ...draft, requestId: randomUUID() })).rejects.toThrow(
       /WECHAT_OA_NOT_CONFIGURED|未配置|公众号/,
     );
     // And it refused before it called: a 502 from WeChat reads like an outage.

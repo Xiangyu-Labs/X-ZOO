@@ -107,6 +107,32 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
     headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers },
   });
 
+it('accepts the exact menu action tree over HTTP without silently dropping an action or a level', async () => {
+  await seedAdmin({ isSuper: true });
+  const { POST: login } = await import('../../app/admin-api/auth/login/route');
+  const { POST: createMenu } = await import('../../app/admin-api/wechat-menus/route');
+  const auth = await login(post('/admin-api/auth/login', { account: 'admin', password: PASSWORD }));
+  const headers = { cookie: `${ADMIN_COOKIE}=${sessionCookie(auth)}` };
+  const send = (button: unknown) =>
+    createMenu(post('/admin-api/wechat-menus', { name: '自定义菜单', buttons: [button] }, headers));
+  const view = { name: '首页', type: 'view', url: 'https://shop.example/' };
+  for (const malformed of [
+    { ...view, key: 'unused' },
+    { name: '父栏目', sub_button: [{ ...view, sub_button: [view] }] },
+    { name: '小程序', type: 'miniprogram', appid: 'wx' },
+  ]) {
+    const response = await send(malformed);
+    expect(response.status).toBe(422);
+  }
+  const result = await send({ name: '客服', type: 'click', key: '  CONTACT  ' });
+  expect(result.status).toBe(201);
+  expect(await result.json()).toMatchObject({
+    version: 1,
+    isActive: false,
+    buttons: [{ key: 'CONTACT' }],
+  });
+});
+
 describe('the health routes', () => {
   it('answer on both surfaces without a session', async () => {
     const { GET: storefront } = await import('../../app/api/v1/health/route');

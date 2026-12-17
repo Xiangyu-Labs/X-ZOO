@@ -9,9 +9,11 @@ import { handle } from '../../../../../src/server';
  * Its own atom (`wechat-oa:menu:publish`): editing a draft changes a row,
  * publishing changes what every follower sees within minutes.
  */
-export const POST = handle(wechatOaMenuPublish, async (ctx, { params }) => {
-  const published = await wechatOaMenu.publish(ctx, params);
-  ctx.audit(`wechat-menu:${params.id}`);
+export const POST = handle(wechatOaMenuPublish, async (ctx, { params, body }) => {
+  const published = await wechatOaMenu.publish(ctx, { ...params, ...body });
+  ctx.audit(
+    body.releasePendingId ? `wechat-menu-reviewed:${params.id}` : `wechat-menu:${params.id}`,
+  );
   return published;
 });
 

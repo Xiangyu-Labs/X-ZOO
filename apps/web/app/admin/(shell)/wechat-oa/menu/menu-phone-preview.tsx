@@ -1,7 +1,8 @@
 'use client';
 
 import { Alert, Typography } from 'antd';
-import { useState } from 'react';
+import { useState, useRef } from 'react';
+import { menuActionProblems } from '@shop/contracts/wechat-oa/schemas';
 import { wechatOaReplySimulate } from '@shop/contracts/wechat-oa/wechat-oa.reply.contract';
 import type {
   WechatMenuButtonShape,
@@ -44,9 +45,9 @@ function actionOf(button: WechatMenuButtonShape): string | null {
     case 'view':
       return button.url ? `打开网页 ${button.url}` : '打开网页（还没填网址）';
     case 'miniprogram':
-      return `打开小程序 ${button.pagepath || '（首页）'}`;
+      return `打开小程序 ${button.appid || '（缺少 AppID）'} ${button.pagepath || '（缺少页面路径）'}，兜底链接 ${button.url || '（未填写）'}`;
     case 'click':
-      return `向公众号发送事件 key = ${button.key || '（还没填）'}`;
+      return `向公众号发送事件 key = ${button.key?.trim() || '（还没填）'}`;
     default:
       return '没有设置动作';
   }
@@ -61,11 +62,13 @@ export function menuWarnings(buttons: readonly WechatMenuButtonShape[]): string[
     if (shown !== button.name) {
       warnings.push(`${where}「${label}」太长，手机上显示为「${shown}」`);
     }
-    if ((button.sub_button ?? []).length > 0) return;
-    if (button.type === 'view' && !button.url) warnings.push(`${where}「${label}」还没填网址`);
-    if (button.type === 'click' && !button.key) warnings.push(`${where}「${label}」还没填 key`);
-    if (button.type === 'miniprogram' && !button.appid) {
-      warnings.push(`${where}「${label}」还没填小程序 AppID`);
+    for (const problem of menuActionProblems(button, where === '按钮')) {
+      const labelByIssue: Record<string, string> = {
+        缺少跳转链接: '还没填网址',
+        '缺少 key': '还没填 key',
+        '缺少小程序 appid': '还没填小程序 AppID',
+      };
+      warnings.push(`${where}「${label}」${labelByIssue[problem] ?? problem}`);
     }
   };
   for (const button of buttons) {
@@ -84,12 +87,20 @@ type Bubble = { from: 'user' | 'shop' | 'system'; text: string };
  * together.
  */
 export function MenuPhonePreview({ buttons }: { buttons: readonly WechatMenuButtonShape[] }) {
+  return <Preview key={JSON.stringify(buttons)} buttons={buttons} />;
+}
+
+function Preview({ buttons }: { buttons: readonly WechatMenuButtonShape[] }) {
+  const sequence = useRef(0);
+
   const can = useCan();
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const simulate = useRouteMutation(wechatOaReplySimulate);
 
   const tap = (button: WechatMenuButtonShape, index: number | null): void => {
+    const token = ++sequence.current;
+    simulate.reset();
     const action = actionOf(button);
     if (action === null) {
       setOpenIndex(openIndex === index ? null : index);
@@ -98,11 +109,12 @@ export function MenuPhonePreview({ buttons }: { buttons: readonly WechatMenuButt
     setOpenIndex(null);
     const tapped: Bubble[] = [{ from: 'system', text: `点了「${button.name}」：${action}` }];
     setBubbles(tapped);
-    if (button.type !== 'click' || !button.key || !can('wechat-oa:reply:read')) return;
+    if (button.type !== 'click' || !button.key?.trim() || !can('wechat-oa:reply:read')) return;
     simulate.mutate(
-      { body: { kind: 'click', text: button.key } },
+      { body: { kind: 'click', text: button.key.trim() } },
       {
         onSuccess: (data) => {
+          if (sequence.current !== token) return;
           const result = data as WechatReplySimulateResult;
           setBubbles([
             ...tapped,

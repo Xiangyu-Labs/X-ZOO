@@ -1,3 +1,4 @@
+import { wechatMenuForm } from '@shop/contracts/wechat-oa/schemas';
 import type { WechatMenuButtonShape } from '@shop/contracts/wechat-oa/schemas';
 import { describe, expect, it } from 'vitest';
 import { validateMenuTree } from './wechat-oa.menu.service';
@@ -15,6 +16,24 @@ const view = (name: string, url = 'https://shop.example.com/'): WechatMenuButton
 });
 
 describe('validateMenuTree', () => {
+  it('rejects hidden or incomplete actions before parsing can discard them, and trims click keys', () => {
+    const valid = view('商品');
+    for (const button of [
+      { ...valid, key: 'a' },
+      { ...valid, sub_button: [valid] },
+      { name: '上级', sub_button: [{ ...valid, sub_button: [valid] }] },
+      { name: '商城', type: 'miniprogram', appid: 'app' },
+      { name: '网页', type: 'view', url: 'missing-scheme' },
+    ]) {
+      expect(wechatMenuForm.safeParse({ name: '菜单', buttons: [button] }).success).toBe(false);
+    }
+    expect(
+      wechatMenuForm.parse({
+        name: '菜单',
+        buttons: [{ name: '联系客服', type: 'click', key: ' service ' }],
+      }).buttons[0]?.key,
+    ).toBe('service');
+  });
   it('accepts a parent with children and a leaf beside it', () => {
     expect(() =>
       validateMenuTree([

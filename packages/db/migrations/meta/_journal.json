@@ -358,6 +358,13 @@
       "when": 1797497709230,
       "tag": "0050_wechat_app_identity_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797498326490,
+      "tag": "0051_oa_menu_receipts",
+      "breakpoints": true
     }
   ]
 }

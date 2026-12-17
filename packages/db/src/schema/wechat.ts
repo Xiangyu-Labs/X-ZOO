@@ -111,6 +111,10 @@ export const wechatOaMenus = pgTable(
     name: varchar({ length: 100 }).notNull(),
     buttons: jsonb().$type<WechatMenuButton[]>().notNull(),
     isActive: boolean().notNull().default(false),
+    version: integer().notNull().default(1),
+    publishedAppId: varchar({ length: 64 }),
+    publishAppId: varchar({ length: 64 }),
+    publishRequestId: varchar({ length: 36 }),
     /** A commit-sized reservation, never a database transaction across the HTTP call. */
     publishTicket: varchar({ length: 36 }),
     publishStartedAt: instant(),
@@ -134,6 +138,34 @@ export const wechatOaMenus = pgTable(
   ],
 );
 
+// Append-only confirmation content: edits never rewrite what the publisher saw.
+// Only resolution metadata (result, time and which receipt is current) changes.
+export const wechatOaMenuReceipts = pgTable(
+  'wechat_oa_menu_receipts',
+  {
+    id: pk(),
+    menuId: fk()
+      .notNull()
+      .references(() => wechatOaMenus.id, { onDelete: 'restrict' }),
+    appId: varchar({ length: 64 }).notNull(),
+    version: integer().notNull(),
+    requestId: varchar({ length: 36 }).notNull(),
+    name: varchar({ length: 100 }).notNull(),
+    buttons: jsonb().$type<WechatMenuButton[]>().notNull(),
+    status: varchar({ length: 16, enum: ['pending', 'accepted', 'refused', 'released'] }).notNull(),
+    active: boolean().notNull().default(false),
+    createdAt: createdAt(),
+    resolvedAt: instant(),
+    resolvedBy: fk(),
+  },
+  (t) => [
+    uniqueIndex('wechat_menu_request_uq').on(t.requestId),
+    uniqueIndex('wechat_menu_active_app_uq')
+      .on(t.appId)
+      .where(sql`active`),
+    index('wechat_menu_receipt_menu_idx').on(t.menuId, t.appId),
+  ],
+);
 export type WechatOaMenu = typeof wechatOaMenus.$inferSelect;
 export type NewWechatOaMenu = typeof wechatOaMenus.$inferInsert;
 

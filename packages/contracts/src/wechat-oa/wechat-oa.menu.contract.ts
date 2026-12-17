@@ -6,9 +6,7 @@ import { pagedWechatMenus, wechatMenu, wechatMenuExample, wechatMenuForm } from 
 /**
  * The Official Account bottom menu, `/admin-api/wechat-menus`.
  *
- * A menu is a row, several may exist, and exactly one is active
- * (`wechat_oa_menus_active_uq`), so "what did we publish last week" has an
- * answer and "put last week's menu back" is not a manual retype.
+ * A menu has one editable draft and immutable, account-specific receipts.
  *
  * **Saving is not publishing.** `PUT` writes the draft; `POST …/publish` is the
  * only route that talks to `cgi-bin/menu/create`, and it is the only one that
@@ -17,6 +15,14 @@ import { pagedWechatMenus, wechatMenu, wechatMenuExample, wechatMenuForm } from 
  */
 
 const menuParams = z.object({ id });
+const draftVersion = z.number().int().positive();
+export const menuPublishConfirmation = z.object({
+  version: draftVersion,
+  targetAppId: z.string().trim().min(1).max(64),
+  requestId: z.string().uuid(),
+  releasePendingId: z.string().min(1).max(36).optional(),
+});
+export type MenuPublishConfirmation = z.infer<typeof menuPublishConfirmation>;
 
 export const wechatOaMenuList = defineRoute({
   id: 'wechatOa.menuList',
@@ -45,6 +51,9 @@ export const wechatOaMenuList = defineRoute({
             id: '2',
             name: '春节菜单',
             isActive: false,
+            activeVersion: null,
+            deleteProtected: false,
+            publishState: 'refused',
             publishedAt: null,
             publishError: 'cgi-bin/menu/create 40055: invalid button url domain',
             publishErrorSummary:
@@ -91,7 +100,13 @@ export const wechatOaMenuCreate = defineRoute({
     {
       name: 'two-buttons',
       body: { name: '默认菜单', buttons: wechatMenuExample.buttons },
-      response: { ...wechatMenuExample, isActive: false, publishedAt: null },
+      response: {
+        ...wechatMenuExample,
+        isActive: false,
+        activeVersion: null,
+        deleteProtected: false,
+        publishedAt: null,
+      },
     },
   ],
 });
@@ -105,14 +120,14 @@ export const wechatOaMenuUpdate = defineRoute({
   summary: '编辑菜单',
   tags: ['wechat-oa'],
   params: menuParams,
-  body: wechatMenuForm,
+  body: wechatMenuForm.extend({ version: draftVersion }),
   response: wechatMenu,
   errors: ['WECHAT_OA_MENU_NOT_FOUND', 'WECHAT_OA_MENU_BUSY', 'WECHAT_OA_MENU_INVALID'],
   examples: [
     {
       name: 'rename',
       params: { id: '1' },
-      body: { name: '春节菜单', buttons: wechatMenuExample.buttons },
+      body: { version: 1, name: '春节菜单', buttons: wechatMenuExample.buttons },
       response: { ...wechatMenuExample, name: '春节菜单' },
     },
   ],
@@ -125,12 +140,13 @@ export const wechatOaMenuDelete = defineRoute({
   auth: 'admin',
   permission: 'wechat-oa:menu:write',
   summary: '删除菜单',
+  query: z.object({ version: z.coerce.number().int().positive() }),
   tags: ['wechat-oa'],
   params: menuParams,
   response: z.void(),
   status: 204,
   errors: ['WECHAT_OA_MENU_NOT_FOUND', 'WECHAT_OA_MENU_BUSY', 'WECHAT_OA_MENU_INVALID'],
-  examples: [{ name: 'ok', params: { id: '2' }, response: undefined }],
+  examples: [{ name: 'ok', params: { id: '2' }, query: { version: 1 }, response: undefined }],
 });
 
 /**
@@ -149,6 +165,7 @@ export const wechatOaMenuPublish = defineRoute({
   auth: 'admin',
   permission: 'wechat-oa:menu:publish',
   summary: '发布菜单到微信',
+  body: menuPublishConfirmation,
   tags: ['wechat-oa'],
   params: menuParams,
   response: wechatMenu,
@@ -160,5 +177,16 @@ export const wechatOaMenuPublish = defineRoute({
     'WECHAT_OA_NOT_CONFIGURED',
     'WECHAT_OA_API_FAILED',
   ],
-  examples: [{ name: 'published', params: { id: '1' }, response: wechatMenuExample }],
+  examples: [
+    {
+      name: 'published',
+      params: { id: '1' },
+      body: {
+        version: 1,
+        targetAppId: 'wx-example',
+        requestId: '9611c5ab-0f0a-48cc-aaed-242309891f49',
+      },
+      response: wechatMenuExample,
+    },
+  ],
 });

@@ -28,6 +28,14 @@ import { WechatMenusPage } from './wechat-menus';
  */
 
 const menu: WechatMenu = {
+  version: 1,
+  targetAppId: 'wx-oa',
+  activeVersion: 1,
+  publishState: 'idle',
+  pendingId: null,
+  pendingAppId: null,
+  deleteProtected: true,
+
   id: '1',
   name: '默认菜单',
   buttons: [
@@ -144,6 +152,9 @@ describe('公众号自定义菜单', () => {
           id: '2',
           name: '清明菜单',
           isActive: false,
+          activeVersion: null,
+          publishState: 'refused',
+          deleteProtected: false,
           publishedAt: null,
           ...refusal,
         },
@@ -189,6 +200,37 @@ describe('公众号自定义菜单', () => {
     });
   });
 
+  it('distinguishes pending confirmation from refusal and freezes edits', async () => {
+    stubApi({
+      drafts: [
+        {
+          ...menu,
+          id: '2',
+          name: '待核对的菜单',
+          publishState: 'unconfirmed',
+          pendingId: 'p',
+          pendingAppId: 'wx-oa',
+        },
+        {
+          ...menu,
+          id: '3',
+          name: '推送的菜单',
+          publishState: 'sending',
+          pendingId: 'q',
+          pendingAppId: 'wx-oa',
+        },
+        { ...menu, id: '4', name: '新版菜单', isActive: false, version: 2 },
+      ],
+    });
+    renderAdmin(<WechatMenusPage />, { identity: allPermissions });
+    const pending = (await screen.findByText('待核对的菜单')).closest('tr')!;
+    expect(within(pending).getByText('结果待核对')).toBeInTheDocument();
+    expect(within(pending).getByRole('button', { name: zhName('编辑') })).toBeDisabled();
+    expect(within(pending).getByRole('button', { name: /^核\s*对$/ })).toBeEnabled();
+    expect(screen.getByText('发布中')).toBeInTheDocument();
+    expect(screen.getByText('有未发布修改')).toBeInTheDocument();
+    expect(screen.queryByText('发布失败')).not.toBeInTheDocument();
+  });
   it('publishes through the publish sub-resource, not by saving', async () => {
     const calls = stubApi();
     renderAdmin(<WechatMenusPage />, { identity: allPermissions });
@@ -199,6 +241,11 @@ describe('公众号自定义菜单', () => {
 
     await waitFor(() => {
       const publish = calls.find((call) => call.url.includes('/publish'));
+      expect(publish?.body).toMatchObject({
+        version: 1,
+        targetAppId: 'wx-oa',
+        requestId: expect.any(String),
+      });
       expect(publish?.method).toBe('POST');
       expect(publish?.url).toContain('/admin-api/wechat-menus/1/publish');
     });
@@ -302,6 +349,10 @@ describe('公众号自定义菜单', () => {
 describe('menu phone preview', () => {
   it('cuts labels where WeChat does and names the buttons that do nothing', () => {
     expect(shownLabel('联系客服', 8)).toBe('联系客服');
+    const missing = menuWarnings([{ name: '入口', type: 'miniprogram', appid: 'wx' }]).join(' ');
+    expect(missing).toContain('缺少小程序页面路径');
+    expect(missing).toContain('缺少低版本客户端的兜底链接');
+
     expect(shownLabel('联系在线客服', 8)).toBe('联系在线…');
     expect(shownLabel('Contact', 8)).toBe('Contact');
     expect(

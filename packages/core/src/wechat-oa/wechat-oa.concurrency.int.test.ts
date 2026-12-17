@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { wechatAutoReplies, wechatOaMenus, wechatQrcodeScans } from '@shop/db/schema/wechat';
 import { createTestCtx, flushTestRedis, runConcurrently, type TestCtx } from '@shop/testing';
 import { eq } from 'drizzle-orm';
@@ -125,7 +126,10 @@ describe('publishing two menus at once', () => {
       markAccepted();
       await release;
     };
-    const publishing = menu.publish(ctx(), draft);
+    const publishing = menu.publish(ctx(), {
+      ...draft,
+      requestId: '00000000-1111-4111-8111-000000000001',
+    });
     try {
       await accepted;
       const race = await runConcurrently(2, (i) =>
@@ -149,12 +153,17 @@ describe('publishing two menus at once', () => {
   it('reconciles a lost success reply without sending another menu', async () => {
     const draft = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
     oa.behaviour.dropMenuResponse = true;
-    await expect(menu.publish(ctx(), draft)).rejects.toMatchObject({
+    await expect(
+      menu.publish(ctx(), { ...draft, requestId: '00000000-1111-4111-8111-000000000001' }),
+    ).rejects.toMatchObject({
       code: 'WECHAT_OA_MENU_UNCONFIRMED',
     });
     await expect(menu.remove(ctx(), draft)).rejects.toMatchObject({ code: 'WECHAT_OA_MENU_BUSY' });
     expect(await menu.current(ctx())).toBeNull();
-    const result = await menu.publish(ctx(), draft);
+    const result = await menu.publish(ctx(), {
+      ...draft,
+      requestId: '00000000-1111-4111-8111-000000000001',
+    });
     expect(result.isActive).toBe(true);
     expect(result.buttons).toEqual(oa.publishedMenu);
     expect(oa.callsTo('/cgi-bin/menu/get')).toHaveLength(1);
@@ -163,7 +172,7 @@ describe('publishing two menus at once', () => {
 
   it('rolls back deactivation if the reserved target cannot be activated', async () => {
     const old = await menu.create(ctx(), { name: '旧菜单', buttons: menuTree('旧菜单') });
-    await menu.publish(ctx(), old);
+    await menu.publish(ctx(), { ...old, requestId: randomUUID() });
     const draft = await menu.create(ctx(), { name: '新菜单', buttons: menuTree('新菜单') });
     oa.behaviour.afterMenuAccepted = async () => {
       // Simulate a previous release bypassing the new reservation guard.
@@ -172,15 +181,102 @@ describe('publishing two menus at once', () => {
         .set({ publishTicket: 'replaced' })
         .where(eq(wechatOaMenus.id, Number(draft.id)));
     };
-    await expect(menu.publish(ctx(), draft)).rejects.toMatchObject({
+    await expect(
+      menu.publish(ctx(), { ...draft, requestId: '00000000-1111-4111-8111-000000000001' }),
+    ).rejects.toMatchObject({
       code: 'WECHAT_OA_MENU_UNCONFIRMED',
     });
     expect((await menu.current(ctx()))?.id).toBe(old.id);
     harness.clock.advance(121_000);
-    expect((await menu.publish(ctx(), draft)).isActive).toBe(true);
+    expect(
+      (await menu.publish(ctx(), { ...draft, requestId: '00000000-1111-4111-8111-000000000001' }))
+        .isActive,
+    ).toBe(true);
     expect((await menu.current(ctx()))?.buttons).toEqual(oa.publishedMenu);
   });
 
+  it('deduplicates a confirmation in flight and after success but permits an explicit new approval', async () => {
+    const draft = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
+    const approval = { ...draft, requestId: randomUUID() };
+    let accepted!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((done) => {
+      accepted = done;
+    });
+    const waiting = new Promise<void>((done) => {
+      finish = done;
+    });
+    oa.behaviour.afterMenuAccepted = async () => {
+      accepted();
+      await waiting;
+    };
+    const first = menu.publish(ctx(), approval);
+    try {
+      await started;
+      const [held] = (await menu.list(ctx(), { page: 1, pageSize: 20 })).items;
+      expect(held).toMatchObject({
+        publishState: 'sending',
+        publishError: null,
+        deleteProtected: true,
+      });
+      await expect(menu.publish(ctx(), approval)).rejects.toMatchObject({
+        code: 'WECHAT_OA_MENU_BUSY',
+      });
+    } finally {
+      finish();
+    }
+    await first;
+    expect((await menu.publish(ctx(), approval)).isActive).toBe(true);
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(1);
+    await menu.publish(ctx(), { ...draft, requestId: randomUUID() });
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(2);
+  });
+  it('isolates recovery and active receipts across accounts, and only releases a reviewed ticket', async () => {
+    const old = await menu.create(ctx(), { name: '旧菜单', buttons: menuTree('旧菜单') });
+    await menu.publish(ctx(), { ...old, requestId: randomUUID() });
+    const draft = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
+    const approval = { ...draft, requestId: randomUUID() };
+    oa.behaviour.dropMenuResponse = true;
+    await expect(menu.publish(ctx(), approval)).rejects.toMatchObject({
+      code: 'WECHAT_OA_MENU_UNCONFIRMED',
+    });
+    const pending = (await menu.list(ctx(), { page: 1, pageSize: 20 })).items.find(
+      (item) => item.id === draft.id,
+    )!;
+    expect(pending).toMatchObject({
+      publishState: 'unconfirmed',
+      pendingId: approval.requestId,
+      publishError: null,
+    });
+    await harness.ctx.config.set(wechatConfig, { oaAppSecret: '' });
+    await expect(menu.publish(ctx(), approval)).rejects.toMatchObject({
+      code: 'WECHAT_OA_NOT_CONFIGURED',
+    });
+    expect(
+      (await menu.list(ctx(), { page: 1, pageSize: 20 })).items.find((item) => item.id === draft.id)
+        ?.pendingId,
+    ).toBe(approval.requestId);
+    await harness.ctx.config.set(wechatConfig, { oaAppId: 'new-oa', oaAppSecret: 'new-secret' });
+    expect(await menu.current(ctx())).toBeNull();
+    await expect(menu.publish(ctx(), approval)).rejects.toMatchObject({
+      code: 'WECHAT_OA_MENU_BUSY',
+    });
+    const isolated = (await menu.list(ctx(), { page: 1, pageSize: 20 })).items.find(
+      (item) => item.id === draft.id,
+    )!;
+    expect(isolated.publishState).toBe('other-app');
+    await expect(
+      menu.publish(ctx(), { ...isolated, requestId: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'WECHAT_OA_MENU_BUSY' });
+    const released = await menu.publish(ctx(), {
+      ...isolated,
+      requestId: randomUUID(),
+      releasePendingId: approval.requestId,
+    });
+    expect(released).toMatchObject({ pendingId: null, publishState: 'idle' });
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(2);
+    expect(oa.callsTo('/cgi-bin/menu/get')).toHaveLength(0);
+  });
   it('leaves exactly one live menu', async () => {
     const drafts = await Promise.all([
       menu.create(ctx(), { name: '春季', buttons: menuTree('春季') }),
@@ -190,7 +286,7 @@ describe('publishing two menus at once', () => {
     // Calls to the single remote menu are serialized, then each local
     // activation is guarded by the exact published ticket.
     const report = await runConcurrently(2, (index) =>
-      menu.publish(ctx(), { id: drafts[index]!.id }),
+      menu.publish(ctx(), { ...drafts[index]!, requestId: randomUUID() }),
     );
     expect(report.rejected).toEqual([]);
 
@@ -207,14 +303,14 @@ describe('publishing two menus at once', () => {
 
   it('leaves exactly one live menu when one is already live', async () => {
     const first = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
-    await menu.publish(ctx(), { id: first.id });
+    await menu.publish(ctx(), { ...first, requestId: randomUUID() });
 
     const rest = await Promise.all([
       menu.create(ctx(), { name: '夏季', buttons: menuTree('夏季') }),
       menu.create(ctx(), { name: '秋季', buttons: menuTree('秋季') }),
     ]);
     const report = await runConcurrently(2, (index) =>
-      menu.publish(ctx(), { id: rest[index]!.id }),
+      menu.publish(ctx(), { ...rest[index]!, requestId: randomUUID() }),
     );
     expect(report.rejected).toEqual([]);
 

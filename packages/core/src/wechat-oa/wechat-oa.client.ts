@@ -1,6 +1,6 @@
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
-import { getWechatClient, wechatRefusal, type WechatCall } from '../wechat';
+import { getWechatClient, wechatRefusal, type WechatCall, type WechatCoreClient } from '../wechat';
 import type { WechatMenuButton } from './wechat-oa.repo';
 
 /**
@@ -16,8 +16,8 @@ import type { WechatMenuButton } from './wechat-oa.repo';
  * Every function raises `WECHAT_OA_API_FAILED` with WeChat's own `errcode` in
  * `details` and in the message (「发布菜单失败：…（错误码 40164）」). That number is
  * the only thing that makes a failed menu publish diagnosable, so it is never
- * swallowed into a bare 操作失败. WeChat's English `errmsg` is logged and goes
- * nowhere else: the message is what a toast and `publish_error` show
+ * swallowed into a bare 操作失败. Provider diagnostics are not logged: the
+ * message is what a toast and `publish_error` show
  * (AGENTS rule 1).
  */
 
@@ -30,7 +30,7 @@ interface Envelope {
 export function expectOk<T extends Envelope>(ctx: Pick<Ctx, 'logger'>, result: T, what: string): T {
   const errcode = result.errcode ?? 0;
   if (errcode !== 0) {
-    ctx.logger.warn({ what, errcode, errmsg: result.errmsg }, 'wechat oa call refused');
+    ctx.logger.warn({ what, errcode }, 'wechat oa call refused');
     throw new DomainError('WECHAT_OA_API_FAILED', {
       message: wechatRefusal(`${what}失败`, errcode),
       details: { errcode },
@@ -48,16 +48,32 @@ async function oaCall<T extends Envelope>(ctx: Ctx, req: WechatCall, what: strin
 // menu
 // ---------------------------------------------------------------------------
 
-export async function publishMenu(ctx: Ctx, buttons: WechatMenuButton[]): Promise<void> {
-  await oaCall(
-    ctx,
-    { method: 'POST', path: '/cgi-bin/menu/create', body: { button: buttons } },
-    '发布菜单',
-  );
+export function confirmMenuReceipt(ctx: Pick<Ctx, 'logger'>, result: unknown): void {
+  if (
+    typeof result !== 'object' ||
+    result === null ||
+    Array.isArray(result) ||
+    !Number.isSafeInteger((result as Envelope).errcode)
+  )
+    throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+  expectOk(ctx, result as Envelope, '发布菜单');
 }
 
-// Compare only the action fields WeChat preserves. The provider can add empty
-// sub_button arrays and metadata, neither of which changes the menu.
+export async function publishMenu(
+  ctx: Ctx,
+  client: WechatCoreClient,
+  buttons: WechatMenuButton[],
+  onSubmission: (submitted: boolean) => void,
+): Promise<void> {
+  const receipt = await client.call<unknown>(
+    'oa',
+    { method: 'POST', path: '/cgi-bin/menu/create', body: { button: buttons } },
+    onSubmission,
+  );
+  confirmMenuReceipt(ctx, receipt);
+}
+
+/** Compare only effective actions, not decoration added by the provider. */
 function actions(buttons: WechatMenuButton[]): unknown[] {
   return buttons.map((b) =>
     b.sub_button?.length
@@ -66,11 +82,18 @@ function actions(buttons: WechatMenuButton[]): unknown[] {
   );
 }
 
-export async function remoteMenuMatches(ctx: Ctx, buttons: WechatMenuButton[]): Promise<boolean> {
+export async function remoteMenuMatches(
+  ctx: Ctx,
+  client: WechatCoreClient,
+  buttons: WechatMenuButton[],
+): Promise<boolean> {
   try {
-    const result = await oaCall<Envelope & { menu?: { button?: WechatMenuButton[] } }>(
+    const result = expectOk(
       ctx,
-      { method: 'GET', path: '/cgi-bin/menu/get' },
+      await client.call<Envelope & { menu?: { button?: WechatMenuButton[] } }>('oa', {
+        method: 'GET',
+        path: '/cgi-bin/menu/get',
+      }),
       '核对菜单',
     );
     const actual = result.menu?.button;

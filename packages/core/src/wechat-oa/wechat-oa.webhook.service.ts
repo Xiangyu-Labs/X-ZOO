@@ -434,7 +434,7 @@ async function onEvent(
     case 'click':
       // A menu button's key is matched against the keyword rules, so an
       // operator configures 联系客服 once instead of twice.
-      return matchKeyword(ctx, eventKey);
+      return matchKeyword(ctx, eventKey.trim());
     default:
       return null;
   }

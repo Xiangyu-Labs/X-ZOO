@@ -118,7 +118,7 @@ export interface WechatCoreClient {
   invalidateAccessToken(app: WechatApp): Promise<void>;
   sendTemplateMessage(input: TemplateMessageInput): Promise<WechatSendResult>;
   sendSubscribeMessage(input: SubscribeMessageInput): Promise<WechatSendResult>;
-  call<T>(app: WechatApp, req: WechatCall): Promise<T>;
+  call<T>(app: WechatApp, req: WechatCall, onSubmission?: (submitted: boolean) => void): Promise<T>;
   /** For the endpoints that answer a file on success and JSON on failure. */
   callBytes(app: WechatApp, req: WechatCall): Promise<WechatBytesResult>;
   /**
@@ -204,8 +204,8 @@ export function resetWechatTokenFlight(): void {
 // the client
 // ---------------------------------------------------------------------------
 
-export function createWechatClient(ctx: Ctx): WechatCoreClient {
-  const load = () => ctx.config.get(wechatConfig);
+export function createWechatClient(ctx: Ctx, snapshot?: WechatConfig): WechatCoreClient {
+  const load = () => (snapshot ? Promise.resolve(snapshot) : ctx.config.get(wechatConfig));
 
   function credentials(config: WechatConfig, app: WechatApp): { appId: string; secret: string } {
     const appId = app === 'oa' ? config.oaAppId : config.miniAppId;
@@ -631,7 +631,7 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
       );
     },
 
-    call: (app, req) => authedCall(app, req),
+    call: (app, req, onSubmission) => authedCall(app, req, undefined, onSubmission),
     callBytes: authedBytes,
     upload: (app, req) =>
       authedCall(

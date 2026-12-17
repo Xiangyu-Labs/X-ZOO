@@ -1,3 +1,4 @@
+import { menuActionProblems } from '@shop/contracts/wechat-oa/schemas';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import type {
@@ -6,13 +7,14 @@ import type {
   WechatMenuForm,
 } from '@shop/contracts/wechat-oa/schemas';
 import { requirePermission } from '../auth/rbac';
-import type { Ctx } from '../kernel/context';
+import { requireAdminId, type Ctx } from '../kernel/context';
+import type { MenuPublishConfirmation } from '@shop/contracts/wechat-oa/wechat-oa.menu.contract';
 import { summaryOf, UNEXPLAINED } from '../kernel/error-summary';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId } from '../kernel/ids';
-import { wechatErrcodeHint } from '../wechat';
+import { createWechatClient, wechatConfig, wechatErrcodeHint } from '../wechat';
 import { publishMenu as publishRemoteMenu, remoteMenuMatches } from './wechat-oa.client';
-import { requireOaCredentials } from './wechat-oa.credentials';
+import { wechatOaConfig } from '../system';
 import { wechatOaPermissions } from './permissions';
 import * as repo from './wechat-oa.repo';
 
@@ -54,38 +56,12 @@ export function validateMenuTree(buttons: readonly WechatMenuButtonShape[]): voi
 }
 
 function validateButton(button: WechatMenuButtonShape, path: string, top: boolean): void {
-  const children = button.sub_button ?? [];
-  const fail = (message: string): never => {
-    throw new DomainError('WECHAT_OA_MENU_INVALID', { message: `菜单「${path}」${message}` });
-  };
-
-  if (button.name.trim() === '') fail('缺少名称');
-
-  if (children.length > 0) {
-    if (!top) fail('二级菜单不能再有子菜单');
-    if (children.length > 5) fail('最多只能有 5 个子菜单');
-    // A parent button is a label. WeChat ignores any action on it, which is how
-    // an operator ends up convinced the URL "does not work".
-    if (button.type !== undefined) fail('含子菜单时不能再设置动作类型');
-    children.forEach((child, index) => validateButton(child, `${path}-${index + 1}`, false));
-    return;
-  }
-
-  switch (button.type) {
-    case 'view':
-      if (!button.url?.trim()) fail('缺少跳转链接');
-      break;
-    case 'click':
-      if (!button.key?.trim()) fail('缺少 key');
-      break;
-    case 'miniprogram':
-      if (!button.appid?.trim()) fail('缺少小程序 appid');
-      if (!button.pagepath?.trim()) fail('缺少小程序页面路径');
-      if (!button.url?.trim()) fail('缺少低版本客户端的兜底链接');
-      break;
-    default:
-      fail('缺少动作类型');
-  }
+  const issue = menuActionProblems(button, top)[0];
+  if (issue)
+    throw new DomainError('WECHAT_OA_MENU_INVALID', { message: `菜单「${path}」${issue}` });
+  button.sub_button?.forEach((child, index) =>
+    validateButton(child, `${path}-${index + 1}`, false),
+  );
 }
 
 export async function list(
@@ -93,123 +69,184 @@ export async function list(
   query: { page: number; pageSize: number },
 ): Promise<Paged<WechatMenu>> {
   requirePermission(ctx, wechatOaPermissions['menu:read']);
+  const appId = (await ctx.config.get(wechatConfig)).oaAppId.trim();
   const { rows, total } = await repo.listMenus(ctx.db, {
+    appId,
     offset: (query.page - 1) * query.pageSize,
     limit: query.pageSize,
   });
-  return { items: rows.map(toMenu), total, page: query.page, pageSize: query.pageSize };
+  const active = await repo.activeReceipts(
+    ctx.db,
+    rows.map((r) => r.id),
+  );
+  return {
+    items: rows.map((row) => toMenu(ctx, row, appId, active)),
+    total,
+    page: query.page,
+    pageSize: query.pageSize,
+  };
 }
 
 /** The live menu, or `null` when nothing has been published yet. */
 export async function current(ctx: Ctx): Promise<WechatMenu | null> {
   requirePermission(ctx, wechatOaPermissions['menu:read']);
-  const row = await repo.findActiveMenu(ctx.db);
-  return row ? toMenu(row) : null;
+  const appId = (await ctx.config.get(wechatConfig)).oaAppId.trim();
+  const active = await repo.findActiveMenu(ctx.db, appId);
+  return active ? snapshot(ctx, active.row, active.receipt) : null;
 }
 
 export async function create(ctx: Ctx, body: WechatMenuForm): Promise<WechatMenu> {
   requirePermission(ctx, wechatOaPermissions['menu:write']);
   validateMenuTree(body.buttons);
   const row = await repo.insertMenu(ctx.db, { name: body.name, buttons: [...body.buttons] });
-  return toMenu(row);
+  return view(ctx, row);
 }
 
 export async function update(
   ctx: Ctx,
-  params: { id: string },
+  params: { id: string; version: number },
   body: WechatMenuForm,
 ): Promise<WechatMenu> {
   requirePermission(ctx, wechatOaPermissions['menu:write']);
   validateMenuTree(body.buttons);
   const id = fromId(params.id);
   const { affected } = await repo.updateMenu(ctx.db, id, {
+    version: params.version,
     name: body.name,
     buttons: [...body.buttons],
     now: ctx.clock.now(),
   });
   if (affected === 0) {
-    if (await repo.findMenu(ctx.db, id)) throw new DomainError('WECHAT_OA_MENU_BUSY');
+    const current = await repo.findMenu(ctx.db, id);
+    if (current)
+      throw current.version !== params.version ? changed() : new DomainError('WECHAT_OA_MENU_BUSY');
     throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
   }
 
-  // An edit to the live menu does not reach WeChat: publishing is a separate
-  // permission and a separate decision. The row stays `is_active` and the
-  // operator sees "已发布" next to a draft that has moved on — which is the
-  // truth, and the publish button is right there.
+  // The accepted snapshot is never edited by this endpoint.
   const row = await repo.findMenu(ctx.db, id);
   if (!row) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
-  return toMenu(row);
+  return view(ctx, row);
 }
 
-export async function remove(ctx: Ctx, params: { id: string }): Promise<void> {
+export async function remove(ctx: Ctx, params: { id: string; version: number }): Promise<void> {
   requirePermission(ctx, wechatOaPermissions['menu:write']);
   const id = fromId(params.id);
-  const { affected } = await repo.softDeleteMenu(ctx.db, id, ctx.clock.now());
+  const { affected } = await repo.softDeleteMenu(ctx.db, id, params.version, ctx.clock.now());
   if (affected === 1) return;
   const row = await repo.findMenu(ctx.db, id);
   if (!row) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+  if (row.version !== params.version) throw changed();
   if (row.publishTicket) throw new DomainError('WECHAT_OA_MENU_BUSY');
   throw new DomainError('WECHAT_OA_MENU_INVALID', { message: '已发布的菜单不能删除' });
 }
 
-async function reserve(ctx: Ctx, id: number, ticket: string) {
-  // Concurrent clicks can both succeed, but only one WeChat call at a time.
-  // Back off without a connection and fail visibly if the first stays busy.
-  for (let attempt = 0; attempt < 40; attempt += 1) {
+function changed() {
+  return new DomainError('WECHAT_OA_MENU_BUSY', {
+    message: '菜单版本、公众号或发布状态已改变，请刷新并重新核对全部按钮',
+  });
+}
+
+async function reserve(ctx: Ctx, id: number, ticket: string, approval: MenuPublishConfirmation) {
+  // Concurrent confirmations of different drafts get at most three retries.
+  // A duplicate in flight returns immediately and never submits a second call.
+  for (const delay of [0, 80, 250, 650]) {
+    if (delay) await pause(delay);
     const held = await ctx.withTx(async (tx) => {
-      const claim = await repo.reserveMenu(tx, id, ticket, ctx.clock.now());
-      if (claim.kind === 'missing') throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
-      if (claim.kind === 'reserved') validateMenuTree(claim.row.buttons);
-      return claim;
+      const result = await repo.reserveMenu(tx, id, ticket, approval, ctx.clock.now());
+      if (result.kind === 'missing') throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+      if (result.kind === 'changed') throw changed();
+      if (result.kind === 'reserved') validateMenuTree(result.row.buttons);
+      return result;
     });
-    if (held.kind === 'reserved') return held;
+    if (held.kind !== 'busy') return held;
     if (held.recover !== null)
       throw new DomainError('WECHAT_OA_MENU_BUSY', {
-        message: `请先重新发布「${held.recover}」，核对上次发布结果`,
+        message: `请先核对「${held.recover}」的上次发布结果`,
       });
-    await pause(30);
+    if (!held.wait) break;
   }
   throw new DomainError('WECHAT_OA_MENU_BUSY');
 }
 
-/**
- * Freeze a single version before the remote call. A lost response or process
- * death is recovered by re-clicking publish: compare the OA's menu first,
- * completing only the local activation when WeChat already accepted it.
- */
-export async function publish(ctx: Ctx, params: { id: string }): Promise<WechatMenu> {
+export async function publish(
+  ctx: Ctx,
+  params: { id: string } & MenuPublishConfirmation,
+): Promise<WechatMenu> {
   requirePermission(ctx, wechatOaPermissions['menu:publish']);
-  await requireOaCredentials(ctx);
+  const [oa, config] = await Promise.all([
+    ctx.config.get(wechatOaConfig),
+    ctx.config.get(wechatConfig),
+  ]);
+  const appId = config.oaAppId.trim();
   const id = fromId(params.id);
+  if (params.releasePendingId) {
+    const key = params.releasePendingId;
+    const operator = requireAdminId(ctx);
+    if (
+      appId !== params.targetAppId ||
+      !(await ctx.withTx((tx) =>
+        repo.releasePending(tx, id, params.version, key, operator, ctx.clock.now()),
+      ))
+    )
+      throw changed();
+    const row = await repo.findMenu(ctx.db, id);
+    if (!row) throw new DomainError('WECHAT_OA_MENU_NOT_FOUND');
+    return view(ctx, row);
+  }
+  if (!oa.enabled || !appId || !config.oaAppSecret.trim())
+    throw new DomainError('WECHAT_OA_NOT_CONFIGURED');
+  if (params.targetAppId !== appId) throw changed();
   const ticket = randomUUID();
-  const { row, reconcile } = await reserve(ctx, id, ticket);
+  const held = await reserve(ctx, id, ticket, params);
+  if (held.kind === 'accepted') return snapshot(ctx, held.row, held.receipt);
+  const { row, reconcile } = held;
+  const client = createWechatClient(ctx, config);
+  let submitted = false;
   let stage: 'read' | 'send' | 'activate' = 'read';
   try {
-    if (!reconcile || !(await remoteMenuMatches(ctx, row.buttons))) {
+    if (reconcile) {
+      // A missing/mismatching menu is not permission to publish again: a new
+      // decision requires manual review of the old result and a fresh approval.
+      if (!(await remoteMenuMatches(ctx, client, row.buttons)))
+        throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+    } else {
       stage = 'send';
-      await publishRemoteMenu(ctx, row.buttons);
+      await publishRemoteMenu(ctx, client, row.buttons, (state) => {
+        submitted = state;
+      });
     }
     stage = 'activate';
     const active = await ctx.withTx(async (tx) => {
-      const fresh = await repo.activateMenu(tx, id, ticket, ctx.clock.now());
-      if (!fresh?.isActive) throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
+      const fresh = await repo.activateMenu(tx, id, ticket, params, ctx.clock.now());
+      if (!fresh) throw new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
       return fresh;
     });
-    return toMenu(active);
+    return snapshot(ctx, active.row, active.receipt);
   } catch (error) {
-    const uncertain = stage !== 'send' || errcodeOf(error) === null;
+    const uncertain = reconcile || stage === 'activate' || (submitted && errcodeOf(error) === null);
     const pending = new DomainError('WECHAT_OA_MENU_UNCONFIRMED');
     const failure = uncertain
       ? { error: pending.message, summary: pending.message }
       : describePublishError(error);
-    const recorded = await repo
-      .recordMenuPublishError(ctx.db, id, ticket, failure, ctx.clock.now(), uncertain)
+    const recorded = await ctx
+      .withTx((tx) =>
+        repo.recordMenuPublishError(
+          tx,
+          id,
+          ticket,
+          params.requestId,
+          failure,
+          ctx.clock.now(),
+          uncertain,
+        ),
+      )
       .catch((writeError: unknown) => {
         ctx.logger.error({ err: writeError, menuId: id }, 'menu result could not be recorded');
         return null;
       });
     if (uncertain || recorded?.affected !== 1) {
-      ctx.logger.warn({ err: error, menuId: id, stage }, 'menu result needs reconciliation');
+      ctx.logger.warn({ menuId: id, stage }, 'menu result needs reconciliation');
       throw pending;
     }
     throw error;
@@ -244,9 +281,15 @@ const MENU_CODES: Record<number, string> = {
  */
 function describePublishError(error: unknown): { error: string; summary: string } {
   const errcode = errcodeOf(error);
-  const raw = error instanceof Error ? error.message : String(error);
+  const raw = error instanceof DomainError ? error.message : '菜单尚未发送，请核对配置并重试';
   if (errcode === null) {
-    return { error: raw, summary: summaryOf(error) ?? `菜单没有发布成功，${UNEXPLAINED}` };
+    return {
+      error: raw,
+      summary:
+        error instanceof DomainError
+          ? (summaryOf(error) ?? `菜单没有发布成功，${UNEXPLAINED}`)
+          : raw,
+    };
   }
   const known = MENU_CODES[errcode] ?? wechatErrcodeHint(errcode);
   return {
@@ -264,20 +307,67 @@ function errcodeOf(error: unknown): number | null {
   return typeof code === 'number' && code !== 0 ? code : null;
 }
 
-function toMenu(row: repo.WechatOaMenu): WechatMenu {
+async function view(ctx: Ctx, row: repo.WechatOaMenu) {
+  const appId = (await ctx.config.get(wechatConfig)).oaAppId.trim();
+  return toMenu(ctx, row, appId, await repo.activeReceipts(ctx.db, [row.id]));
+}
+
+// Current always uses the immutable receipt, including its name and version.
+function snapshot(ctx: Ctx, row: repo.WechatOaMenu, receipt: repo.MenuReceipt): WechatMenu {
+  const result = toMenu(ctx, row, receipt.appId, [receipt]);
+  return {
+    ...result,
+    isActive: receipt.active,
+    name: receipt.name,
+    buttons: receipt.buttons,
+    version: receipt.version,
+    publishedAt: receipt.resolvedAt?.toISOString() ?? null,
+    updatedAt: (receipt.resolvedAt ?? receipt.createdAt).toISOString(),
+  };
+}
+
+function toMenu(
+  ctx: Ctx,
+  row: repo.WechatOaMenu,
+  appId: string,
+  receipts: repo.MenuReceipt[],
+): WechatMenu {
+  const active = receipts.find(
+    (item) => item.menuId === row.id && item.appId === appId && item.active,
+  );
+  const refusal = row.publishAppId === appId && !row.publishTicket && row.publishError !== null;
+  const publishState: WechatMenu['publishState'] = row.publishTicket
+    ? !repo.pendingStale(row, ctx.clock.now())
+      ? 'sending'
+      : row.publishAppId === appId && row.publishRequestId
+        ? 'unconfirmed'
+        : 'other-app'
+    : refusal
+      ? 'refused'
+      : row.publishedAt && !row.publishedAppId
+        ? 'legacy'
+        : 'idle';
   return {
     id: toId(row.id),
+    version: row.version,
+    targetAppId: appId,
     name: row.name,
-    buttons: row.buttons as WechatMenu['buttons'],
-    isActive: row.isActive,
-    publishedAt: row.publishedAt?.toISOString() ?? null,
-    publishError: row.publishTicket ? '菜单发布结果等待核对' : row.publishError,
-    // A refusal recorded before summaries were written has only the raw text.
-    publishErrorSummary: row.publishTicket
-      ? '发布中或等待核对，如长时间未完成，请重新点击发布核对微信菜单'
-      : row.publishError === null
-        ? null
-        : (row.publishErrorSummary ?? `菜单没有发布成功，${UNEXPLAINED}`),
+    buttons: row.buttons,
+    isActive: active?.version === row.version,
+    activeVersion: active?.version ?? null,
+    publishState,
+    deleteProtected: Boolean(
+      row.publishTicket ||
+      row.isActive ||
+      receipts.some((item) => item.menuId === row.id && item.active),
+    ),
+    pendingId: row.publishTicket ? (row.publishRequestId ?? row.publishTicket) : null,
+    pendingAppId: row.publishTicket ? row.publishAppId : null,
+    publishedAt: active?.resolvedAt?.toISOString() ?? null,
+    publishError: refusal ? row.publishError : null,
+    publishErrorSummary: refusal
+      ? (row.publishErrorSummary ?? `菜单没有发布成功，${UNEXPLAINED}`)
+      : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

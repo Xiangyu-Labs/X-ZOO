@@ -1,4 +1,5 @@
 'use client';
+import { useState } from 'react';
 
 import { Alert, Button, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
 import {
@@ -9,7 +10,11 @@ import {
   wechatOaMenuPublish,
   wechatOaMenuUpdate,
 } from '@shop/contracts/wechat-oa/wechat-oa.menu.contract';
-import { wechatMenuForm, type WechatMenu } from '@shop/contracts/wechat-oa/schemas';
+import {
+  wechatMenuForm,
+  type WechatMenu,
+  type WechatMenuButtonShape,
+} from '@shop/contracts/wechat-oa/schemas';
 
 import { useInvalidateRoutes, useRouteMutation, useRouteQuery } from '@/admin/api/hooks';
 import { ConfirmButton } from '@/admin/kit/confirm-button';
@@ -85,16 +90,21 @@ export function WechatMenusPage() {
             render: (row) => (
               <>
                 <Can permission="wechat-oa:menu:write">
-                  <Button type="link" size="small" onClick={() => modal.show(row)}>
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={Boolean(row.pendingId)}
+                    onClick={() => modal.show(row)}
+                  >
                     编辑
                   </Button>
                 </Can>
-                <PublishButton id={row.id} />
-                <Tooltip title={row.isActive ? '生效中的菜单不能删除，先发布另一套' : ''}>
+                <PublishButton row={row} />
+                <Tooltip title={row.deleteProtected ? '生效中或尚待核对的菜单不能删除' : ''}>
                   <span>
                     <ConfirmButton
                       route={wechatOaMenuDelete}
-                      input={{ params: { id: row.id } }}
+                      input={{ params: { id: row.id }, query: { version: row.version } }}
                       title={`删除菜单「${row.name}」？`}
                       description="微信上已经生效的菜单不会因此消失。"
                       invalidate={[wechatOaMenuList]}
@@ -104,7 +114,7 @@ export function WechatMenusPage() {
                         type: 'link',
                         size: 'small',
                         danger: true,
-                        disabled: row.isActive,
+                        disabled: row.deleteProtected,
                       }}
                     >
                       删除
@@ -149,7 +159,12 @@ export function WechatMenusPage() {
         }
         route={modal.record ? wechatOaMenuUpdate : wechatOaMenuCreate}
         toInput={(values) =>
-          modal.record ? { params: { id: modal.record.id }, body: values } : { body: values }
+          modal.record
+            ? {
+                params: { id: modal.record.id },
+                body: { ...values, version: modal.record.version },
+              }
+            : { body: values }
         }
         invalidate={[wechatOaMenuList, wechatOaMenuCurrent]}
         successMessage="已保存草稿"
@@ -169,7 +184,17 @@ export function WechatMenusPage() {
  * The row is where the operator is looking when they press 发布.
  */
 function MenuStatus({ row }: { row: WechatMenu }) {
-  const state = row.isActive ? <Tag color="success">已生效</Tag> : <Tag color="default">草稿</Tag>;
+  if (row.publishState === 'sending') return <Tag color="processing">发布中</Tag>;
+  if (row.publishState === 'unconfirmed') return <Tag color="warning">结果待核对</Tag>;
+  if (row.publishState === 'other-app') return <Tag color="warning">原公众号结果待核对</Tag>;
+  if (row.publishState === 'legacy') return <Tag color="warning">旧版记录待核实</Tag>;
+  const state = row.isActive ? (
+    <Tag color="success">已生效</Tag>
+  ) : row.activeVersion !== null ? (
+    <Tag color="gold">有未发布修改</Tag>
+  ) : (
+    <Tag color="default">草稿</Tag>
+  );
   if (!row.publishError) return state;
   return (
     <Space direction="vertical" size={2}>
@@ -192,31 +217,110 @@ function MenuStatus({ row }: { row: WechatMenu }) {
  * when the live menu was the one refused), and the toast that says so lasts
  * three seconds.
  */
-function PublishButton({ id }: { id: string }) {
+function ReviewButtons({ buttons }: { buttons: readonly WechatMenuButtonShape[] }) {
+  return (
+    <ul>
+      {buttons.map((b, index) => (
+        <li key={index}>
+          <strong>{b.name}</strong>
+          {b.sub_button?.length ? (
+            <ReviewButtons buttons={b.sub_button} />
+          ) : b.type === 'view' ? (
+            `：网页 ${b.url}`
+          ) : b.type === 'click' ? (
+            `：事件 ${b.key}`
+          ) : b.type === 'miniprogram' ? (
+            `：小程序 ${b.appid}，路径 ${b.pagepath}，兜底链接 ${b.url}`
+          ) : (
+            '：缺少动作'
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PublishButton({ row }: { row: WechatMenu }) {
   const refresh = useInvalidateRoutes();
+  const [approval, setApproval] = useState<{
+    draft: WechatMenu;
+    key: string;
+    release: boolean;
+  } | null>(null);
   const mutation = useRouteMutation(wechatOaMenuPublish, {
     invalidate: [wechatOaMenuList, wechatOaMenuCurrent],
-    successMessage: '已发布到微信',
-    // Not awaited: the button is free again as soon as the refusal is back,
-    // and the rows and the alert catch up when the re-read lands.
     onError: () => {
       void refresh(wechatOaMenuList, wechatOaMenuCurrent);
     },
   });
-  return (
-    <Can permission="wechat-oa:menu:publish">
+  const action = (release: boolean) => {
+    const opened = approval?.release === release ? approval : null;
+    const draft = opened?.draft ?? row;
+    const recover = draft.publishState === 'unconfirmed';
+    const text = release ? '已人工核对，解除冻结' : recover ? '核对' : '发布';
+    return (
       <Popconfirm
-        title="确认发布这套菜单？"
-        description="发布后，所有关注者的底部菜单会在几分钟内变成这一套。"
-        okText="发布"
+        open={Boolean(opened)}
+        onOpenChange={(open) => {
+          if (open) setApproval({ draft: row, key: crypto.randomUUID(), release });
+          else if (opened) setApproval(null);
+        }}
+        title={
+          release
+            ? '确认已在原公众号核对并结束本次发布？'
+            : recover
+              ? '核对微信上的菜单？'
+              : '确认发布这套菜单？'
+        }
+        description={
+          <div
+            style={{ maxWidth: 440, maxHeight: '55vh', overflow: 'auto', overflowWrap: 'anywhere' }}
+          >
+            <p>
+              {draft.name} · 第 {draft.version} 版 · 公众号{' '}
+              {release ? draft.pendingAppId || '未知，请核对旧记录' : draft.targetAppId}
+            </p>
+            <ReviewButtons buttons={draft.buttons} />
+            {release
+              ? '仅解除本地冻结，记录操作人。不发送菜单，也不将旧草稿标为已生效。'
+              : recover
+                ? '只读取原公众号并对比，不重复发送。'
+                : '发布后，所有关注者的底部菜单会在几分钟内变成这一套。'}
+          </div>
+        }
+        okText={text}
         cancelText="取消"
         okButtonProps={{ loading: mutation.isPending }}
-        onConfirm={() => mutation.mutate({ params: { id } })}
+        onConfirm={() => {
+          if (!opened || mutation.isPending) return;
+          const { id, version, targetAppId, pendingId } = draft;
+          mutation.mutate({
+            params: { id },
+            body: {
+              version,
+              targetAppId,
+              requestId: recover && !release && pendingId ? pendingId : opened.key,
+              ...(release && pendingId ? { releasePendingId: pendingId } : {}),
+            },
+          });
+          setApproval(null);
+        }}
       >
-        <Button type="link" size="small" loading={mutation.isPending}>
-          发布
+        <Button
+          type="link"
+          size="small"
+          loading={mutation.isPending}
+          disabled={!draft.targetAppId || draft.publishState === 'sending'}
+        >
+          {text}
         </Button>
       </Popconfirm>
+    );
+  };
+  return (
+    <Can permission="wechat-oa:menu:publish">
+      {row.publishState !== 'other-app' ? action(false) : null}
+      {row.publishState === 'unconfirmed' || row.publishState === 'other-app' ? action(true) : null}
     </Can>
   );
 }
