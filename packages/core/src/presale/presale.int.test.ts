@@ -957,6 +957,18 @@ describe('refunding', () => {
 });
 
 describe('the window sweep', () => {
+  it('passes the first opening with tied timestamps and a one-row window', async () => {
+    await harness.ctx.config.set(presaleConfig, { windowSweepLimit: 1 });
+    const startAt = new Date('2026-05-31T23:00:00.000Z');
+    const first = await makeActivity({ startAt });
+    const second = await makeActivity({ startAt });
+    expect((await sweepPresaleWindows(harness.ctx)).opened).toBe(1);
+    expect(await effectsFor(String(first.activityId), 'presale.opened')).toHaveLength(1);
+    expect((await sweepPresaleWindows(harness.ctx)).opened).toBe(1);
+    expect(await effectsFor(String(second.activityId), 'presale.opened')).toHaveLength(1);
+    expect((await sweepPresaleWindows(harness.ctx)).opened).toBe(0);
+  });
+
   it('closes a campaign whose window has passed and records it once', async () => {
     const fixture = await makeActivity({
       startAt: new Date('2026-05-01T00:00:00.000Z'),

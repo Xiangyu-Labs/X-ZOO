@@ -330,6 +330,13 @@
       "when": 1797495670460,
       "tag": "0046_presale_actual_returns",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797496032881,
+      "tag": "0047_campaign_window_progress",
+      "breakpoints": true
     }
   ]
 }

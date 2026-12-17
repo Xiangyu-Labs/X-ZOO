@@ -1,3 +1,4 @@
+import { sweepRows } from '../kernel/sweep';
 import type { Ctx } from '../kernel/context';
 import { recordEffect } from '../effects/index';
 import { presaleConfig } from './presale.config';
@@ -57,20 +58,26 @@ export async function closeEndedActivities(ctx: Ctx): Promise<{ scanned: number;
   });
 
   let closed = 0;
-  for (const id of ids) {
-    const won = await ctx.withTx(async (tx) => {
-      const result = await repo.closeActivity(tx, { id, now });
-      if (!result.won) return false;
-      await recordEffect(tx, ctx, {
-        scope: 'presale',
-        scopeId: String(id),
-        eventType: 'presale.closed',
-        payload: { activityId: String(id), at: now.toISOString() },
+  await sweepRows(
+    ctx,
+    'presale.close',
+    ids,
+    async (id) => {
+      const won = await ctx.withTx(async (tx) => {
+        const result = await repo.closeActivity(tx, { id, now });
+        if (!result.won) return false;
+        await recordEffect(tx, ctx, {
+          scope: 'presale',
+          scopeId: String(id),
+          eventType: 'presale.closed',
+          payload: { activityId: String(id), at: now.toISOString() },
+        });
+        return true;
       });
-      return true;
-    });
-    if (won) closed += 1;
-  }
+      if (won) closed += 1;
+    },
+    (id, until) => repo.deferClose(ctx.db, id, until),
+  );
   return { scanned: ids.length, closed };
 }
 
@@ -93,17 +100,25 @@ export async function recordOpenedActivities(ctx: Ctx): Promise<number> {
   });
 
   let opened = 0;
-  for (const id of ids) {
-    const first = await ctx.withTx((tx) =>
-      recordEffect(tx, ctx, {
-        scope: 'presale',
-        scopeId: String(id),
-        eventType: 'presale.opened',
-        payload: { activityId: String(id), at: now.toISOString() },
-      }),
-    );
-    if (first) opened += 1;
-  }
+  await sweepRows(
+    ctx,
+    'presale.open',
+    ids,
+    async (id) => {
+      const first = await ctx.withTx(async (tx) => {
+        const claim = await repo.claimOpening(tx, id, now);
+        if (!claim.won) return false;
+        return recordEffect(tx, ctx, {
+          scope: 'presale',
+          scopeId: String(id),
+          eventType: 'presale.opened',
+          payload: { activityId: String(id), at: now.toISOString() },
+        });
+      });
+      if (first) opened += 1;
+    },
+    (id, until) => repo.deferOpen(ctx.db, id, until),
+  );
   return opened;
 }
 

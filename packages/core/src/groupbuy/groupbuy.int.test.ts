@@ -1115,6 +1115,29 @@ describe('the expiry sweep', () => {
     expect(await closeEndedActivities(harness.ctx)).toEqual({ scanned: 0, closed: 0 });
   });
 
+  it('defers a failed group without starving the next expired group at limit one', async () => {
+    await harness.ctx.config.set(groupbuyConfig, { groupExpirySweepLimit: 1 });
+    const fixture = await makeActivity({ seatsRequired: 3, ttlSeconds: 3600, stock: 10 });
+    const first = await placeOrder({ userId: await makeUser(), fixture });
+    const next = await placeOrder({ userId: await makeUser(), fixture });
+    await pay(first.orderId);
+    await pay(next.orderId);
+    harness.clock.set('2026-06-01T02:00:00.000Z');
+    const fault = {
+      ...harness.ctx,
+      withTx: async () => {
+        throw new Error('controlled transaction failure');
+      },
+    };
+    expect(await settleExpiredGroups(fault)).toMatchObject({ scanned: 1, failed: 0 });
+    expect(await settleExpiredGroups(harness.ctx)).toMatchObject({ scanned: 1, failed: 1 });
+    expect(await effectsFor(next.orderId, 'groupbuy.refund')).toHaveLength(1);
+    expect(await effectsFor(first.orderId, 'groupbuy.refund')).toHaveLength(0);
+    harness.clock.set('2026-06-01T02:03:00.000Z');
+    expect(await settleExpiredGroups(harness.ctx)).toMatchObject({ scanned: 1, failed: 1 });
+    expect(await effectsFor(first.orderId, 'groupbuy.refund')).toHaveLength(1);
+  });
+
   it('fails an under-filled team and asks for one refund per paid member', async () => {
     const fixture = await makeActivity({ seatsRequired: 3, ttlSeconds: 3_600, stock: 10 });
     const leader = await makeUser();

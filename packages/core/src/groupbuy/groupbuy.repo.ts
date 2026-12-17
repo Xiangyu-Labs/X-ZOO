@@ -231,6 +231,12 @@ export async function setActivityStatus(
 }
 
 /** `active` campaigns whose window has passed, oldest end first — the close sweep's work. */
+export async function deferClose(db: DbOrTx, id: number, until: Date) {
+  await db
+    .update(groupbuyActivities)
+    .set({ closeRetryAt: until })
+    .where(eq(groupbuyActivities.id, id));
+}
 export async function findClosableActivityIds(
   db: DbOrTx,
   args: { now: Date; limit: number },
@@ -240,12 +246,16 @@ export async function findClosableActivityIds(
     .from(groupbuyActivities)
     .where(
       and(
+        sql`(${groupbuyActivities.closeRetryAt} is null or ${groupbuyActivities.closeRetryAt} <= ${args.now.toISOString()})`,
         eq(groupbuyActivities.status, 'active'),
         isNull(groupbuyActivities.deletedAt),
         lte(groupbuyActivities.endAt, args.now),
       ),
     )
-    .orderBy(asc(groupbuyActivities.endAt))
+    .orderBy(
+      sql`coalesce(${groupbuyActivities.closeRetryAt},${groupbuyActivities.endAt}) asc`,
+      asc(groupbuyActivities.id),
+    )
     .limit(args.limit);
   return rows.map((row) => row.id);
 }
@@ -1084,6 +1094,9 @@ export async function listOpenGroups(
 }
 
 /** The expiry sweep. Reads `groupbuy_groups_expiry_idx` and nothing else. */
+export async function deferExpiry(db: DbOrTx, id: number, until: Date) {
+  await db.update(groupbuyGroups).set({ expireRetryAt: until }).where(eq(groupbuyGroups.id, id));
+}
 export async function findExpiredGroupIds(
   db: DbOrTx,
   args: { now: Date; limit: number },
@@ -1091,8 +1104,17 @@ export async function findExpiredGroupIds(
   const rows = await db
     .select({ id: groupbuyGroups.id })
     .from(groupbuyGroups)
-    .where(and(eq(groupbuyGroups.status, 'forming'), lt(groupbuyGroups.expiresAt, args.now)))
-    .orderBy(asc(groupbuyGroups.expiresAt))
+    .where(
+      and(
+        sql`(${groupbuyGroups.expireRetryAt} is null or ${groupbuyGroups.expireRetryAt} <= ${args.now.toISOString()})`,
+        eq(groupbuyGroups.status, 'forming'),
+        lt(groupbuyGroups.expiresAt, args.now),
+      ),
+    )
+    .orderBy(
+      sql`coalesce(${groupbuyGroups.expireRetryAt},${groupbuyGroups.expiresAt}) asc`,
+      asc(groupbuyGroups.id),
+    )
     .limit(args.limit);
   return rows.map((row) => row.id);
 }

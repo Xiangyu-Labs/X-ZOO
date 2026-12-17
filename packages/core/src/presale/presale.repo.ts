@@ -904,6 +904,12 @@ export async function orderLines(
  * precisely so this query is an index scan of the few rows that matter
  * (SMOKE-011).
  */
+export async function deferClose(db: DbOrTx, id: number, until: Date) {
+  await db
+    .update(presaleActivities)
+    .set({ closeRetryAt: until })
+    .where(eq(presaleActivities.id, id));
+}
 export async function findClosableActivityIds(
   db: DbOrTx,
   args: { now: Date; limit: number },
@@ -913,12 +919,16 @@ export async function findClosableActivityIds(
     .from(presaleActivities)
     .where(
       and(
+        sql`(${presaleActivities.closeRetryAt} is null or ${presaleActivities.closeRetryAt} <= ${args.now.toISOString()})`,
         eq(presaleActivities.status, 'active'),
         isNull(presaleActivities.deletedAt),
         lte(presaleActivities.endAt, args.now),
       ),
     )
-    .orderBy(asc(presaleActivities.endAt))
+    .orderBy(
+      sql`coalesce(${presaleActivities.closeRetryAt},${presaleActivities.endAt}) asc`,
+      asc(presaleActivities.id),
+    )
     .limit(args.limit);
   return rows.map((row) => row.id);
 }
@@ -934,6 +944,27 @@ export async function findClosableActivityIds(
  * effects ledger is the exactly-once, so this query only has to be bounded:
  * hence the lookback rather than "every active campaign, forever".
  */
+export async function deferOpen(db: DbOrTx, id: number, until: Date) {
+  await db
+    .update(presaleActivities)
+    .set({ openRetryAt: until })
+    .where(eq(presaleActivities.id, id));
+}
+/** Set in the same transaction as the unique effect. Existing rows whose
+ * effects pre-date this column are acknowledged on their next scan. */
+export async function claimOpening(tx: Tx, id: number, now: Date) {
+  return conditionalUpdate(tx, presaleActivities, {
+    where: and(
+      eq(presaleActivities.id, id),
+      isNull(presaleActivities.openedEventAt),
+      eq(presaleActivities.status, 'active'),
+      isNull(presaleActivities.deletedAt),
+      lte(presaleActivities.startAt, now),
+      gt(presaleActivities.endAt, now),
+    ),
+    set: { openedEventAt: now },
+  });
+}
 export async function findOpenedActivityIds(
   db: DbOrTx,
   args: { since: Date; now: Date; limit: number },
@@ -943,6 +974,8 @@ export async function findOpenedActivityIds(
     .from(presaleActivities)
     .where(
       and(
+        sql`(${presaleActivities.openRetryAt} is null or ${presaleActivities.openRetryAt} <= ${args.now.toISOString()})`,
+        isNull(presaleActivities.openedEventAt),
         eq(presaleActivities.status, 'active'),
         isNull(presaleActivities.deletedAt),
         gte(presaleActivities.startAt, args.since),
@@ -950,7 +983,10 @@ export async function findOpenedActivityIds(
         gt(presaleActivities.endAt, args.now),
       ),
     )
-    .orderBy(asc(presaleActivities.startAt))
+    .orderBy(
+      sql`coalesce(${presaleActivities.openRetryAt},${presaleActivities.startAt}) asc`,
+      asc(presaleActivities.id),
+    )
     .limit(args.limit);
   return rows.map((row) => row.id);
 }

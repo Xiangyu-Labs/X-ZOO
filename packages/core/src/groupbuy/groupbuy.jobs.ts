@@ -1,4 +1,5 @@
 import type { Tx } from '@shop/db';
+import { sweepRows } from '../kernel/sweep';
 import type { Ctx } from '../kernel/context';
 import { recordEffect } from '../effects/index';
 import { groupbuyConfig } from './groupbuy.config';
@@ -119,10 +120,16 @@ export async function closeEndedActivities(ctx: Ctx): Promise<{ scanned: number;
     limit: config.groupExpirySweepLimit,
   });
   let closed = 0;
-  for (const id of ids) {
-    const result = await ctx.withTx((tx) => repo.closeActivity(tx, { id, now }));
-    if (result.won) closed += 1;
-  }
+  await sweepRows(
+    ctx,
+    'groupbuy.close',
+    ids,
+    async (id) => {
+      const result = await ctx.withTx((tx) => repo.closeActivity(tx, { id, now }));
+      if (result.won) closed += 1;
+    },
+    (id, until) => repo.deferClose(ctx.db, id, until),
+  );
   return { scanned: ids.length, closed };
 }
 
@@ -144,13 +151,19 @@ export async function settleExpiredGroups(ctx: Ctx): Promise<SweepReport> {
     cancelled: 0,
     refunds: 0,
   };
-  for (const id of ids) {
-    const result = await settleGroup(ctx, id);
-    report.refunds += result.refunds;
-    if (result.outcome === 'succeeded') report.succeeded += 1;
-    else if (result.outcome === 'failed') report.failed += 1;
-    else if (result.outcome === 'cancelled') report.cancelled += 1;
-  }
+  await sweepRows(
+    ctx,
+    'groupbuy.expire',
+    ids,
+    async (id) => {
+      const result = await settleGroup(ctx, id);
+      report.refunds += result.refunds;
+      if (result.outcome === 'succeeded') report.succeeded += 1;
+      else if (result.outcome === 'failed') report.failed += 1;
+      else if (result.outcome === 'cancelled') report.cancelled += 1;
+    },
+    (id, until) => repo.deferExpiry(ctx.db, id, until),
+  );
   if (report.scanned > 0) {
     ctx.logger.info({ ...report }, 'groupbuy: settled expired groups');
   }

@@ -77,6 +77,9 @@ export const presaleActivities = pgTable(
     totalQuota: integer(),
     perOrderQuantity: integer().notNull().default(1),
     /** The window in which the presale may be bought. */
+    closeRetryAt: instant(),
+    openRetryAt: instant(),
+    openedEventAt: instant(),
     startAt: instant().notNull(),
     endAt: instant().notNull(),
     /** `deposit` mode only: the window in which the balance may be paid. */

@@ -73,6 +73,7 @@ export const groupbuyActivities = pgTable(
     /** Units one order may buy. */
     perOrderQuantity: integer().notNull().default(1),
     /** Activity window. */
+    closeRetryAt: instant(),
     startAt: instant().notNull(),
     endAt: instant().notNull(),
     shippingTemplateId: fk().references(() => shippingTemplates.id, { onDelete: 'restrict' }),
@@ -163,6 +164,7 @@ export const groupbuyGroups = pgTable(
     seatsTotal: integer().notNull(),
     seatsTaken: integer().notNull().default(0),
     status: groupbuyGroupsStatus().notNull().default('forming'),
+    expireRetryAt: instant(),
     expiresAt: instant().notNull(),
     succeededAt: instant(),
     failedAt: instant(),
