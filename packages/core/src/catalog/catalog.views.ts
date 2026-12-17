@@ -12,20 +12,14 @@ import * as repo from './catalog.repo';
  * request only inserts, and this folds the new rows in, one statement per
  * batch.
  *
- * **The watermark** is the last `product_events.id` folded, kept in Redis
- * (there is no table for it, and the counter does not deserve a migration).
- * A run claims its range by compare-and-set *before* it writes, and gives it
- * back if the write fails, so two runs never fold the same range: a crash in
- * between loses at most one batch of views rather than counting any twice.
- * A missing watermark (first run after deploy, or a Redis that lost it) starts
- * at the newest settled event, and so does one ahead of every event (the table
- * was restored or truncated): the rows before it were already counted by the
- * old per-request bump, or are lost, and this is a display counter — the
- * events themselves, which the reports read, are untouched.
+ * **The watermark** and the counter now advance in a single transaction.
+ * Import the old Redis cursor once, then keep that key as a compatibility
+ * mirror for a controlled rollback. Never run different worker versions
+ * concurrently during the transition.
  *
  * **The grace period.** Ids are handed out at insert, not at commit, so the
  * fold only reaches events at least `graceMs` old: a view whose transaction
- * is still open is never stepped over.
+ * runs longer than the grace period can still be omitted from this display statistic.
  */
 
 export const VIEW_WATERMARK_KEY = 'catalog:views:folded-through';
@@ -49,14 +43,11 @@ export interface FoldViewsReport {
   through: number | null;
 }
 
-/** The newest event of any age. */
-const newestEventId = (ctx: Ctx): Promise<number | null> => repo.lastSettledEventId(ctx.db, 0);
-
-const CLAIM_LUA = `
-local current = redis.call('GET', KEYS[1])
-if current == false then return -1 end
-if current ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2])
+const MIRROR = `
+local v=redis.call('get',KEYS[1])
+if (not v) or (not tonumber(v)) or tonumber(v)<tonumber(ARGV[1]) then
+  redis.call('set',KEYS[1],ARGV[1])
+end
 return 1
 `;
 
@@ -75,52 +66,32 @@ export async function foldProductViews(
     through: null,
   };
 
-  const settled = await repo.lastSettledEventId(ctx.db, graceMs);
-  const stored = await ctx.redis.get(VIEW_WATERMARK_KEY);
-  if (stored === null) {
-    await ctx.redis.set(VIEW_WATERMARK_KEY, String(settled ?? 0), 'NX');
-    return { ...report, initialised: true, through: settled ?? 0 };
+  if (
+    !Number.isSafeInteger(batchSize) ||
+    batchSize < 1 ||
+    !Number.isSafeInteger(maxBatches) ||
+    maxBatches < 1
+  )
+    throw new RangeError('invalid fold limits');
+  let seed: number | undefined;
+  if ((await repo.viewCursor(ctx.db)) === undefined) {
+    const stored = await ctx.redis.get(VIEW_WATERMARK_KEY);
+    if (stored && /^[0-9]+$/.test(stored)) seed = Number(stored);
   }
-
-  let from = Number(stored);
-  if (!Number.isSafeInteger(from) || from < 0 || from > ((await newestEventId(ctx)) ?? 0)) {
-    // The watermark is ahead of every event there is: the table went back
-    // (a restore, a truncate) or the key was garbage. Start again from here
-    // rather than wait for the ids to catch up with it.
-    const claimed = await ctx.redis.eval(
-      CLAIM_LUA,
-      1,
-      VIEW_WATERMARK_KEY,
-      stored,
-      String(settled ?? 0),
-    );
-    return { ...report, initialised: claimed === 1, through: settled ?? 0 };
-  }
-  report.through = from;
-  while (settled !== null && from < settled && report.batches < maxBatches) {
-    const through = Math.min(settled, from + batchSize);
-    const claimed = await ctx.redis.eval(
-      CLAIM_LUA,
-      1,
-      VIEW_WATERMARK_KEY,
-      String(from),
-      String(through),
-    );
-    // Another run moved the watermark (or it vanished): stop, it has this range.
-    if (claimed !== 1) break;
-    try {
-      const folded = await ctx.withTx((tx) =>
-        repo.foldViewEvents(tx, { afterId: from, throughId: through }),
-      );
-      report.products += folded.products;
-      report.views += folded.views;
-    } catch (error) {
-      await ctx.redis.eval(CLAIM_LUA, 1, VIEW_WATERMARK_KEY, String(through), String(from));
-      throw error;
-    }
-    report.batches += 1;
-    from = through;
-    report.through = from;
+  do {
+    const result = await ctx.withTx((tx) => repo.foldViewBatch(tx, { seed, batchSize, graceMs }));
+    report.through = result.through;
+    report.initialised = result.initialised;
+    if (!result.folded) break;
+    report.batches++;
+    report.products += result.folded.products;
+    report.views += result.folded.views;
+    if (!result.more) break;
+  } while (report.batches < maxBatches);
+  try {
+    await ctx.redis.eval(MIRROR, 1, VIEW_WATERMARK_KEY, String(report.through));
+  } catch {
+    ctx.logger.warn({ through: report.through }, 'catalog: compatibility view watermark stale');
   }
   return report;
 }

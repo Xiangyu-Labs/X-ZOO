@@ -2458,6 +2458,31 @@ describe('shopper notifications', () => {
 });
 
 describe('activity views, folded asynchronously by the worker', () => {
+  it('recovers a lost commit receipt and skips a competing delivery', async () => {
+    await harness.redis.del(ACTIVITY_VIEWS_PENDING_KEY);
+    const item = await makeActivity({ stock: 10 });
+    const view = () => service.detail(harness.as(anonymousActor), { id: String(item.activityId) });
+    await view();
+    const context = harness.ctx;
+    const lost: Ctx = {
+      ...context,
+      withTx: async (run) => {
+        await context.withTx(run);
+        throw new Error('receipt lost');
+      },
+    };
+    await expect(foldActivityViews(lost)).rejects.toThrow('receipt lost');
+    await view();
+    expect(await foldActivityViews(context)).toEqual({ activities: 0, views: 0 });
+    const results = await Promise.all([foldActivityViews(context), foldActivityViews(context)]);
+    expect(results.reduce((a, b) => a + b.views, 0)).toBe(1);
+    const [row] = await context.db
+      .select({ views: groupbuyActivities.views })
+      .from(groupbuyActivities)
+      .where(eq(groupbuyActivities.id, item.activityId));
+    expect(row?.views).toBe(2);
+  });
+
   it('buffers detail() views in Redis without locking the activity row, then folds them once', async () => {
     await harness.redis.del(ACTIVITY_VIEWS_PENDING_KEY);
     const first = await makeActivity({ stock: 10 });

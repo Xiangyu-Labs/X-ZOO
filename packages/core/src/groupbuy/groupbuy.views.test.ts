@@ -8,33 +8,26 @@ import {
 
 function makeFakeRedis(initial: Record<string, number> = {}) {
   const hash = new Map<string, number>(Object.entries(initial));
+  let inFlight: string[] = [];
   const redis = {
     hincrby: vi.fn(async (_key: string, field: string, by: number) => {
       const next = (hash.get(field) ?? 0) + by;
       hash.set(field, next);
       return next;
     }),
-    eval: vi.fn(async (_script: string, _keysCount: number, _key: string) => {
-      const out: string[] = [];
-      for (const [k, v] of hash) out.push(k, String(v));
-      hash.clear();
-      return out;
+    eval: vi.fn(async (_script: string, count: number, _key: string, ...args: string[]) => {
+      if (count === 1) {
+        if (inFlight[1] === args[0]) inFlight = [];
+        return 1;
+      }
+      if (!inFlight.length && hash.size > 0) {
+        inFlight = ['_batch', args[1]!];
+        for (const [key, value] of hash) inFlight.push(key, String(value));
+        hash.clear();
+      }
+      return inFlight;
     }),
-    pipeline: vi.fn(() => {
-      const ops: Array<[string, number]> = [];
-      return {
-        hincrby(_key: string, field: string, by: number) {
-          ops.push([field, by]);
-          return this;
-        },
-        exec: vi.fn(async () => {
-          for (const [field, by] of ops) {
-            hash.set(field, (hash.get(field) ?? 0) + by);
-          }
-          return [];
-        }),
-      };
-    }),
+    inflight: () => inFlight,
     snapshot: () => Object.fromEntries(hash),
   };
   return redis;
@@ -87,12 +80,20 @@ describe('groupbuy activity view buffering & folding', () => {
     expect(await foldActivityViews(ctx)).toEqual({ activities: 0, views: 0 });
   });
 
-  it('restores drained counts back to Redis when the DB write fails', async () => {
+  it('keeps the immutable batch apart from new arrivals until a successful retry', async () => {
     const redis = makeFakeRedis({ '10': 2, '20': 1 });
     const ctx = makeCtx(redis, async () => {
       throw new Error('db timeout');
     });
     await expect(foldActivityViews(ctx)).rejects.toThrow('db timeout');
-    expect(redis.snapshot()).toEqual({ '10': 2, '20': 1 });
+    const batch = redis.inflight();
+    expect(batch.slice(2)).toEqual(['10', '2', '20', '1']);
+    await recordActivityView(ctx, 10);
+    expect(redis.snapshot()).toEqual({ '10': 1 });
+    await expect(foldActivityViews(ctx)).rejects.toThrow('db timeout');
+    expect(redis.inflight()).toEqual(batch);
+    expect(await foldActivityViews(makeCtx(redis))).toEqual({ activities: 2, views: 3 });
+    expect(redis.inflight()).toEqual([]);
+    expect(redis.snapshot()).toEqual({ '10': 1 });
   });
 });

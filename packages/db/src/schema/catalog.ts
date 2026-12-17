@@ -686,3 +686,9 @@ export const productReviews = pgTable(
 
 export type ProductReview = typeof productReviews.$inferSelect;
 export type NewProductReview = typeof productReviews.$inferInsert;
+
+/** One row per derived counter. The range and the count commit together. */
+export const catalogViewCursors = pgTable('catalog_view_cursors', {
+  name: varchar({ length: 32 }).primaryKey(),
+  throughId: fk().notNull(),
+});

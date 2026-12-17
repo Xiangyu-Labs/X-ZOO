@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { DbOrTx, Tx } from '@shop/db';
 import {
   productCategories,
+  catalogViewCursors,
   productCategoriesMap,
   productDescriptions,
   productFavorites,
@@ -800,18 +801,60 @@ export async function restoreProduct(
   });
 }
 
-/**
- * The newest `product_events` id recorded at least `graceMs` ago, by the
- * database's clock — the one `created_at` defaults from — or `null` when there
- * is none. The view fold stops here, so an insert whose id was handed out but
- * whose transaction has not committed yet is never stepped over.
- */
+export async function viewCursor(db: DbOrTx) {
+  const [row] = await db
+    .select()
+    .from(catalogViewCursors)
+    .where(eq(catalogViewCursors.name, 'product'));
+  return row?.throughId;
+}
+
+/** Only the first bootstrap uses the old Redis value. Thereafter even a
+ * missing Redis key cannot advance or rewind committed database progress. */
+export async function foldViewBatch(
+  tx: Tx,
+  args: { seed: number | undefined; batchSize: number; graceMs: number },
+) {
+  const condition = eq(catalogViewCursors.name, 'product');
+  let [locked] = await tx.select().from(catalogViewCursors).where(condition).for('update');
+  let initialised = false;
+  if (!locked) {
+    const end = await lastSettledEventId(tx, 0);
+    const seedValid =
+      args.seed !== undefined &&
+      Number.isSafeInteger(args.seed) &&
+      args.seed >= 0 &&
+      args.seed <= (end ?? 0);
+    const value = seedValid ? args.seed! : ((await lastSettledEventId(tx, args.graceMs)) ?? 0);
+    const inserted = await tx
+      .insert(catalogViewCursors)
+      .values({ name: 'product', throughId: value })
+      .onConflictDoNothing()
+      .returning();
+    initialised = inserted.length > 0 && !seedValid;
+    [locked] = await tx.select().from(catalogViewCursors).where(condition).for('update');
+  }
+  if (!locked) throw new Error('catalog: view cursor unavailable');
+  const from = locked.throughId;
+  const limit = (await lastSettledEventId(tx, args.graceMs)) ?? 0;
+  if (from > limit && from > ((await lastSettledEventId(tx, 0)) ?? 0)) {
+    await tx.update(catalogViewCursors).set({ throughId: limit }).where(condition);
+    return { through: limit, initialised: true, folded: null, more: false };
+  }
+  if (initialised || from >= limit)
+    return { through: from, initialised, folded: null, more: false };
+  const through = Math.min(limit, from + args.batchSize);
+  const folded = await foldViewEvents(tx, { afterId: from, throughId: through });
+  await tx.update(catalogViewCursors).set({ throughId: through }).where(condition);
+  return { through, initialised, folded, more: through < limit };
+}
+/** Greatest committed event ID within the grace window. */
 export async function lastSettledEventId(db: DbOrTx, graceMs: number): Promise<number | null> {
   const [row] = await db
     .select({ id: productEvents.id })
     .from(productEvents)
     .where(lte(productEvents.createdAt, sql`now() - (${graceMs}::int * interval '1 millisecond')`))
-    .orderBy(desc(productEvents.createdAt), desc(productEvents.id))
+    .orderBy(desc(productEvents.id))
     .limit(1);
   return row?.id ?? null;
 }

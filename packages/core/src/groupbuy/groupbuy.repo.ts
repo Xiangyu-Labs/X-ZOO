@@ -7,6 +7,7 @@ import {
 } from '@shop/db/schema/catalog';
 import {
   groupbuyActivities,
+  groupbuyViewReceipts,
   groupbuyActivitySkus,
   groupbuyGroups,
   groupbuyMembers,
@@ -418,6 +419,7 @@ export async function listLiveParticipantAvatars(
 
 export async function foldActivityViews(
   tx: Tx,
+  batchId: string,
   entries: readonly { activityId: number; delta: number }[],
 ): Promise<{ activities: number; views: number }> {
   if (entries.length === 0) return { activities: 0, views: 0 };
@@ -431,11 +433,14 @@ export async function foldActivityViews(
     sql`, `,
   );
   const result = await tx.execute<{ activities: number; views: number }>(sql`
-    with folded as (
+    with claimed as (
+      insert into ${groupbuyViewReceipts} (batch_id) values (${batchId})
+        on conflict do nothing returning batch_id
+    ),folded as (
       update ${groupbuyActivities}
          set views = ${groupbuyActivities.views} + v.delta
         from unnest(array[${ids}], array[${deltas}]) as v(id, delta)
-       where ${groupbuyActivities.id} = v.id
+       where exists (select 1 from claimed) and ${groupbuyActivities.id} = v.id
          and ${isNull(groupbuyActivities.deletedAt)}
       returning v.delta
     )

@@ -250,3 +250,9 @@ export const groupbuyMembers = pgTable(
 
 export type GroupbuyMember = typeof groupbuyMembers.$inferSelect;
 export type NewGroupbuyMember = typeof groupbuyMembers.$inferInsert;
+
+/** Immutable receipts: repeated Redis deliveries count the UUID once. */
+export const groupbuyViewReceipts = pgTable('groupbuy_view_receipts', {
+  batchId: varchar({ length: 36 }).primaryKey(),
+  createdAt: createdAt(),
+});

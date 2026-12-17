@@ -1747,6 +1747,35 @@ describe('product views, folded by the worker', () => {
     expect(await fold()).toMatchObject({ views: 1 });
   });
 
+  it('persists a recovered view range without double counting after a lost acknowledgement', async () => {
+    const product = await makeProduct(asAdmin());
+    await fold();
+    await storefront.productDetail(harness.ctx, { id: product.id });
+    const ctx = harness.ctx;
+    const rollback: Ctx = {
+      ...ctx,
+      withTx: async (run) =>
+        ctx.withTx(async (tx) => {
+          await run(tx);
+          throw new Error('abort fold');
+        }),
+    };
+    await expect(foldProductViews(rollback, { graceMs: 0 })).rejects.toThrow('abort fold');
+    expect(await viewsOf(product.id)).toBe(0);
+    const ambiguous: Ctx = {
+      ...ctx,
+      withTx: async (run) => {
+        await ctx.withTx(run);
+        throw new Error('ack lost');
+      },
+    };
+    await expect(foldProductViews(ambiguous, { graceMs: 0 })).rejects.toThrow('ack lost');
+    expect(await viewsOf(product.id)).toBe(1);
+    await harness.redis.del(VIEW_WATERMARK_KEY);
+    await storefront.productDetail(harness.ctx, { id: product.id });
+    expect(await fold()).toMatchObject({ views: 1, initialised: false });
+    expect(await viewsOf(product.id)).toBe(2);
+  });
   it('never folds one range twice when two runs overlap', async () => {
     const product = await makeProduct(asAdmin());
     await fold();

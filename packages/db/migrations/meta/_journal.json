@@ -337,6 +337,13 @@
       "when": 1797496032881,
       "tag": "0047_campaign_window_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797496133242,
+      "tag": "0048_durable_view_folds",
+      "breakpoints": true
     }
   ]
 }

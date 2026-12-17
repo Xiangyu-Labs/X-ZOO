@@ -1,66 +1,68 @@
+import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../kernel/context';
 import * as repo from './groupbuy.repo';
 
-/**
- * 拼团活动浏览量, folded from a Redis hash by the worker.
- *
- * Bumping `groupbuy_activities.views` synchronously inside `detail()` — and
- * previously on every ordinary product page via `groupbuy.product.ts` —
- * puts every viewer in a queue on the activity row lock. Instead `detail()`
- * records `HINCRBY` in Redis (best-effort: a Redis hiccup never breaks the
- * storefront) and the worker drains and folds pending increments once a
- * minute in a single batched `UPDATE`.
- */
-
+// A move is atomic, not destructive. A late worker can only acknowledge the
+// batch it submitted; subsequent page views accumulate in the original hash.
 export const ACTIVITY_VIEWS_PENDING_KEY = 'groupbuy:views:pending';
-
-const DRAIN_LUA = `
-local entries = redis.call('HGETALL', KEYS[1])
-if #entries > 0 then
-  redis.call('DEL', KEYS[1])
+const IN_FLIGHT = 'groupbuy:views:in-flight';
+const TAKE = `
+if redis.call('exists', KEYS[2])==0 then
+ if redis.call('exists', KEYS[1])==0 then return {} end
+ redis.call('rename',KEYS[1],KEYS[2])
+ redis.call('hset',KEYS[2],'_batch',ARGV[1])
 end
-return entries
+return redis.call('hgetall',KEYS[2])
+`;
+const ACK = `
+if redis.call('hget',KEYS[1],'_batch')==ARGV[1] then
+ return redis.call('del',KEYS[1])
+end
+return 0
 `;
 
 export async function recordActivityView(ctx: Ctx, activityId: number): Promise<void> {
   try {
     await ctx.redis.hincrby(ACTIVITY_VIEWS_PENDING_KEY, String(activityId), 1);
-  } catch (error) {
+  } catch {
     ctx.logger.warn(
-      { err: error, activityId, key: ACTIVITY_VIEWS_PENDING_KEY },
+      { activityId, key: ACTIVITY_VIEWS_PENDING_KEY },
       'groupbuy: record activity view failed',
     );
   }
 }
 
 export async function foldActivityViews(ctx: Ctx): Promise<{ activities: number; views: number }> {
-  const raw = (await ctx.redis.eval(DRAIN_LUA, 1, ACTIVITY_VIEWS_PENDING_KEY)) as string[];
-  if (!Array.isArray(raw) || raw.length === 0) return { activities: 0, views: 0 };
-
+  const raw = (await ctx.redis.eval(
+    TAKE,
+    2,
+    ACTIVITY_VIEWS_PENDING_KEY,
+    IN_FLIGHT,
+    randomUUID(),
+  )) as string[];
+  if (!Array.isArray(raw) || !raw.length) return { activities: 0, views: 0 };
+  let batchId = '';
   const entries: { activityId: number; delta: number }[] = [];
-  for (let index = 0; index + 1 < raw.length; index += 2) {
-    const activityId = Number(raw[index]);
-    const delta = Number(raw[index + 1]);
+  for (let i = 0; i < raw.length; i += 2) {
+    if (raw[i] === '_batch') {
+      batchId = raw[i + 1] ?? '';
+      continue;
+    }
+    const activityId = Number(raw[i]),
+      delta = Number(raw[i + 1]);
     if (
-      Number.isSafeInteger(activityId) &&
-      activityId > 0 &&
-      Number.isSafeInteger(delta) &&
-      delta > 0
+      !Number.isSafeInteger(activityId) ||
+      activityId < 1 ||
+      !Number.isSafeInteger(delta) ||
+      delta < 1
     ) {
-      entries.push({ activityId, delta });
+      ctx.logger.error({ key: IN_FLIGHT }, 'groupbuy: invalid view entry');
+      continue;
     }
+    entries.push({ activityId, delta });
   }
-  if (entries.length === 0) return { activities: 0, views: 0 };
-
-  try {
-    return await ctx.withTx((tx) => repo.foldActivityViews(tx, entries));
-  } catch (error) {
-    // Restore drained counts back to Redis so a transient DB error never loses them.
-    const pipeline = ctx.redis.pipeline();
-    for (const entry of entries) {
-      pipeline.hincrby(ACTIVITY_VIEWS_PENDING_KEY, String(entry.activityId), entry.delta);
-    }
-    await pipeline.exec().catch(() => undefined);
-    throw error;
-  }
+  if (!batchId) throw new Error('groupbuy: view batch identity missing');
+  const result = await ctx.withTx((tx) => repo.foldActivityViews(tx, batchId, entries));
+  await ctx.redis.eval(ACK, 1, IN_FLIGHT, batchId);
+  return result;
 }
