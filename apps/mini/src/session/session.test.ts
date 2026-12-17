@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { profileFixture } from '@/test/account-fixture';
+import { productDetailFixture } from '@/test/catalog-fixture';
+import { cartItemFixture } from '@/test/cart-fixture';
+const emptyCount = { items: 0, quantity: 0, availableCount: 0, unavailableCount: 0 };
 /**
  * A fresh session module per test (its store and single-flight live at module level), with the
  * Taro fake, the fake API and the client of the same module generation.
@@ -12,7 +16,13 @@ async function load() {
   return { ...(await import('./session')), taroFake, serveApi };
 }
 
-const user = { id: '7', nickname: '微信用户', avatarUrl: null, phone: '13900000000' };
+const user = {
+  ...profileFixture,
+  id: '7',
+  nickname: '微信用户',
+  avatarUrl: null,
+  phone: '13900000000',
+};
 /** Another account: the one this phone's openid is bound to in the AUTH-010 cases. */
 const other = { ...user, id: '8', phone: '13900000008' };
 const signedIn = (token: string, as = user) => ({
@@ -35,7 +45,7 @@ describe('session', () => {
   it('signs a known shopper in silently with the wx.login code, as wechat-mini', async () => {
     const { serveApi, startSession, taroFake, useSession } = await load();
     const seen = serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('t1') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('t1') }),
     });
 
     await Promise.all([startSession(), startSession()]);
@@ -65,8 +75,8 @@ describe('session', () => {
   it('parks a new shopper on phone-required, then binds the phone code', async () => {
     const { bindPhone, serveApi, startSession, useSession } = await load();
     const seen = serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
-      'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({ body: signedIn('t2') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({ status: 201, body: signedIn('t2') }),
     });
 
     await startSession();
@@ -83,7 +93,7 @@ describe('session', () => {
   it('keeps the bindToken when WeChat refuses the phone code (AUTH-007)', async () => {
     const { bindPhone, serveApi, startSession, useSession } = await load();
     serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
       'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
         status: 400,
         body: { code: 'AUTH_WECHAT_CODE_INVALID', message: '授权已失效，请重试' },
@@ -101,12 +111,12 @@ describe('session', () => {
   it('allows SMS on the same parked session after a temporary phone provider failure', async () => {
     const { bindPhone, bindPhoneWithSms, serveApi, startSession, useSession } = await load();
     const seen = serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
       'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
         status: 502,
         body: { code: 'AUTH_WECHAT_UNAVAILABLE', message: '微信服务暂不可用' },
       }),
-      'POST /api/v1/auth/sessions/wechat-oa/phone': () => ({ body: signedIn('sms') }),
+      'POST /api/v1/auth/sessions/wechat-oa/phone': () => ({ status: 201, body: signedIn('sms') }),
     });
     await startSession();
     await expect(bindPhone('code')).rejects.toThrow('微信服务暂不可用');
@@ -118,7 +128,7 @@ describe('session', () => {
   it('does not retry a permanent configuration failure', async () => {
     const { bindPhone, serveApi, startSession, useSession } = await load();
     const seen = serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
       'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
         status: 500,
         body: { code: 'INTERNAL', message: '服务异常' },
@@ -135,7 +145,10 @@ describe('session', () => {
     serveApi({
       'POST /api/v1/auth/sessions/wechat-mini': () => {
         logins += 1;
-        return { body: logins === 1 ? phoneRequired : { ...phoneRequired, bindToken: 'bind-2' } };
+        return {
+          status: 201,
+          body: logins === 1 ? phoneRequired : { ...phoneRequired, bindToken: 'bind-2' },
+        };
       },
       'POST /api/v1/auth/sessions/wechat-mini/phone': () => ({
         status: 400,
@@ -161,7 +174,7 @@ describe('session', () => {
         seen.at(-1)?.headers['Authorization'] === 'Bearer fresh'
           ? { body: count }
           : { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } },
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('fresh') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
     });
     const { api } = await import('@/data/api');
 
@@ -184,13 +197,13 @@ describe('session', () => {
     const seen = serveApi({
       'DELETE /api/v1/cart/items/5': () =>
         seen.at(-1)?.headers['Authorization'] === 'Bearer fresh'
-          ? { status: 204, body: null }
+          ? { body: { item: null, cart: emptyCount } }
           : { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } },
       'DELETE /api/v1/cart/items/6': () =>
         seen.at(-1)?.headers['Authorization'] === 'Bearer fresh'
-          ? { status: 204, body: null }
+          ? { body: { item: null, cart: emptyCount } }
           : { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } },
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('fresh') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
     });
     const { api } = await import('@/data/api');
 
@@ -215,7 +228,7 @@ describe('session', () => {
         status: 401,
         body: { code: 'UNAUTHENTICATED', message: '请先登录' },
       }),
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('fresh') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
     });
     const { api } = await import('@/data/api');
 
@@ -246,7 +259,7 @@ describe('session', () => {
         issued += 1;
         // Stops the loop the bug made, so a failing run ends.
         if (issued > 5) return { status: 500, body: { code: 'INTERNAL', message: '服务器错误' } };
-        return { body: signedIn(`fresh-${issued}`) };
+        return { status: 201, body: signedIn(`fresh-${issued}`) };
       },
     });
     const { api } = await import('@/data/api');
@@ -265,6 +278,33 @@ describe('session', () => {
     expect(useSession.getState().session).toEqual({ status: 'signed-out' });
   });
 
+  it('does not establish a fresh token from guest or rejected responses', async () => {
+    const { serveApi, startSession, useSession } = await load();
+    const seen = serveApi({
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
+      'GET /api/v1/catalog/products/1': () => ({ body: productDetailFixture() }),
+      'GET /api/v1/cart/count': () => ({
+        status: 401,
+        body: { code: 'UNAUTHENTICATED', message: '请先登录' },
+      }),
+      'GET /api/v1/profile': () => ({ status: 502, body: 'bad gateway' }),
+      'POST /api/v1/cart/items': () => ({
+        status: 422,
+        body: { code: 'VALIDATION_FAILED', message: '填写有误' },
+      }),
+    });
+    const { api } = await import('@/data/api');
+    await startSession();
+    await api.call('catalog.productDetail', { params: { id: '1' } });
+    await expect(api.call('user.getProfile')).rejects.toMatchObject({ status: 502 });
+    await expect(
+      api.call('cart.addItem', { body: { skuId: '1', quantity: 1 } }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(api.call('cart.count')).rejects.toMatchObject({ status: 401 });
+    expect(seen.filter((r) => r.key.endsWith('/sessions/wechat-mini'))).toHaveLength(1);
+    expect(useSession.getState().session.status).toBe('signed-out');
+  });
+
   it('still renews a session issued this launch once the server has honoured it and it later expired', async () => {
     const { serveApi, startSession, useSession } = await load();
     let expired = false;
@@ -277,7 +317,7 @@ describe('session', () => {
           : { body: count },
       'POST /api/v1/auth/sessions/wechat-mini': () => {
         issued += 1;
-        return { body: signedIn(`fresh-${issued}`) };
+        return { status: 201, body: signedIn(`fresh-${issued}`) };
       },
     });
     const { api } = await import('@/data/api');
@@ -301,7 +341,7 @@ describe('session', () => {
         request.headers.Authorization === 'Bearer fresh'
           ? { body: { items: 0, quantity: 0, availableCount: 0, unavailableCount: 0 } }
           : { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } },
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('fresh') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
     });
     const { api } = await import('@/data/api');
     await startSession();
@@ -329,7 +369,7 @@ describe('session', () => {
         status: 401,
         body: { code: 'UNAUTHENTICATED', message: '请先登录' },
       }),
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
     });
     const { api } = await import('@/data/api');
 
@@ -372,7 +412,7 @@ describe('session', () => {
   it('signs in with a password from a parked sign-in, as wechat-mini, passing its bindToken (AUTH-009)', async () => {
     const { serveApi, signInWithPassword, startSession, taroFake, useSession } = await load();
     const seen = serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: phoneRequired }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: phoneRequired }),
       'POST /api/v1/auth/sessions/password': () => ({ status: 201, body: passwordSession }),
     });
     await startSession();
@@ -494,7 +534,7 @@ describe('session', () => {
 
 describe('AUTH-010 — a request that met a 401 is replayed only as the account that sent it', () => {
   const unauthenticated = { status: 401, body: { code: 'UNAUTHENTICATED', message: '请先登录' } };
-  const added = { status: 201, body: { item: {}, cart: {} } };
+  const added = { status: 201, body: { item: cartItemFixture(), cart: emptyCount } };
   const addToCart = { body: { skuId: '21', quantity: 1 } };
 
   /** A shopper of account 7 whose stored token the server no longer honours. */
@@ -517,7 +557,7 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     const seen = serveApi({
       'POST /api/v1/cart/items': () =>
         seen.at(-1)?.headers['Authorization'] === 'Bearer a-fresh' ? added : unauthenticated,
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('a-fresh') }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('a-fresh') }),
     });
     const { api } = await import('@/data/api');
 
@@ -539,8 +579,11 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     const { serveApi, startSession, taroFake, useSession, useSessionNotice } = await expiredAs7();
     const seen = serveApi({
       'POST /api/v1/cart/items': () => unauthenticated,
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('b-token', other) }),
-      'DELETE /api/v1/auth/sessions/current': () => ({ status: 204, body: null }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({
+        status: 201,
+        body: signedIn('b-token', other),
+      }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
     });
     const { api } = await import('@/data/api');
 
@@ -610,8 +653,11 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
       'GET /api/v1/cart/count': () => unauthenticated,
       'POST /api/v1/cart/items': () => unauthenticated,
       'DELETE /api/v1/cart/items/5': () => unauthenticated,
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('b-token', other) }),
-      'DELETE /api/v1/auth/sessions/current': () => ({ status: 204, body: null }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({
+        status: 201,
+        body: signedIn('b-token', other),
+      }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
     });
     const { api } = await import('@/data/api');
 
@@ -649,8 +695,11 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     const { serveApi, signInWithPassword, startSession, useSessionNotice } = await expiredAs7();
     serveApi({
       'POST /api/v1/cart/items': () => unauthenticated,
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('b-token', other) }),
-      'DELETE /api/v1/auth/sessions/current': () => ({ status: 204, body: null }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({
+        status: 201,
+        body: signedIn('b-token', other),
+      }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
       'POST /api/v1/auth/sessions/password': () => ({ status: 201, body: passwordSession }),
     });
     const { api } = await import('@/data/api');
@@ -668,8 +717,8 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     taroFake.storage.set('shop.session.token', 'legacy');
     const seen = serveApi({
       'POST /api/v1/cart/items': () => unauthenticated,
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('fresh') }),
-      'DELETE /api/v1/auth/sessions/current': () => ({ status: 204, body: null }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 201, body: signedIn('fresh') }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
     });
     const { api } = await import('@/data/api');
 
@@ -704,12 +753,34 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     expect(taroFake.calls.some((call) => call.api === 'login')).toBe(false);
   });
 
+  it('revokes only the discarded result when a login overtakes renewal', async () => {
+    const { renewSession, serveApi, startSession, useSession, taroFake } = await expiredAs7();
+    const seen = serveApi({
+      'POST /api/v1/auth/sessions/wechat-mini': () => {
+        taroFake.storage.set('shop.session.token', 'later');
+        taroFake.storage.set('shop.session.user', '8');
+        useSession.setState({ session: { status: 'signed-in', token: 'later' } });
+        return { status: 201, body: signedIn('discarded') };
+      },
+      'DELETE /api/v1/auth/sessions/current': () => unauthenticated,
+    });
+    await startSession();
+    await expect(renewSession()).resolves.toBeNull();
+    await vi.waitFor(() =>
+      expect(seen.map((r) => r.headers.Authorization)).toEqual([undefined, 'Bearer discarded']),
+    );
+    expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'later' });
+    expect(taroFake.calls.filter((c) => c.api === 'login')).toHaveLength(1);
+  });
   it('undoes another account the same way for 修改密码, which leaves the page itself', async () => {
     const { renewSession, serveApi, startSession, taroFake, useSession, useSessionNotice } =
       await expiredAs7();
     serveApi({
-      'POST /api/v1/auth/sessions/wechat-mini': () => ({ body: signedIn('b-token', other) }),
-      'DELETE /api/v1/auth/sessions/current': () => ({ status: 204, body: null }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({
+        status: 201,
+        body: signedIn('b-token', other),
+      }),
+      'DELETE /api/v1/auth/sessions/current': () => ({ body: { ok: true } }),
     });
 
     await startSession();

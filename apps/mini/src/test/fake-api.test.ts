@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { contractMismatches, serveApi, type FakeHandler } from './fake-api';
 import { taroFake } from './taro-fake/taro';
 
@@ -63,7 +63,7 @@ describe('serveApi (AGENTS 20)', () => {
 
   it('fails a request the contract refuses: query, path params, body', async () => {
     const cart = { 'GET /api/v1/cart': () => ({ body: {} }) };
-    expect((await send(cart, 'GET', '/api/v1/cart?pageSize=200')).mismatches).toContainEqual(
+    expect((await send(cart, 'GET', '/api/v1/cart?pageSize=301')).mismatches).toContainEqual(
       expect.stringMatching(
         /^GET \/api\/v1\/cart: the page sent query cart\.list refuses: pageSize/,
       ),
@@ -164,4 +164,15 @@ describe('serveApi (AGENTS 20)', () => {
     );
     expect(keyword).toBe('中通');
   });
+});
+
+it('checks a missing required empty body, across a fresh module generation', async () => {
+  vi.resetModules();
+  const reloaded = await import('./fake-api');
+  const { taroFake: fresh } = await import('./taro-fake/taro');
+  reloaded.serveApi({ 'POST /api/v1/my-messages/read-all': () => ({ body: { marked: 0 } }) });
+  await fresh.onRequest({ url: '/api/v1/my-messages/read-all', method: 'POST', header: {} });
+  expect(contractMismatches.splice(0)).toEqual([
+    expect.stringContaining('body notification.myMarkAllRead refuses'),
+  ]);
 });

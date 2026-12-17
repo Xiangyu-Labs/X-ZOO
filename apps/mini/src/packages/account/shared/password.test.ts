@@ -2,9 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { checkNewPassword } from './password';
 
 describe('checkNewPassword', () => {
-  it('wants 6 to 64 characters of two kinds, then the same twice', () => {
+  it.each(['a'.repeat(71) + '1', '密'.repeat(23) + 'abc', '🙂'.repeat(17) + 'ab12'])(
+    'respects the 72-byte limit: %s',
+    (password) => {
+      expect(checkNewPassword({ password, confirm: password })).toEqual({});
+      expect(
+        checkNewPassword({ password: password + 'a', confirm: password + 'a' }).password,
+      ).toContain('72 字节');
+    },
+  );
+  it('wants at least 6 characters of two kinds, then the same twice', () => {
     expect(checkNewPassword({ password: 'ab123', confirm: 'ab123' })).toEqual({
-      password: '密码为 6–64 位',
+      password: '密码至少 6 位',
     });
     expect(checkNewPassword({ password: '123456', confirm: '123456' })).toEqual({
       password: '密码需包含字母、数字或符号中的至少两类',

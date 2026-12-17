@@ -47,13 +47,13 @@ export async function uploadImage(
       response = await send(renewed);
     }
   }
-  if (response.status !== 401 && sent) hooks.accepted(sent);
   const payload = parse(response.body);
   if (response.status < 200 || response.status >= 300) {
     if (response.status === 401 && sent && sent === hooks.getToken()) hooks.onUnauthorized();
     throw toApiError(response.status, payload, ROUTE_ID);
   }
   if (
+    response.status !== 201 ||
     !payload ||
     typeof payload !== 'object' ||
     typeof (payload as { url?: unknown }).url !== 'string'
@@ -65,6 +65,7 @@ export async function uploadImage(
       routeId: ROUTE_ID,
     });
   }
+  if (sent) hooks.accepted(sent);
   return payload as UserUploadResult;
 }
 

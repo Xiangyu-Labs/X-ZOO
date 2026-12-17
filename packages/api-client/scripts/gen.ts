@@ -83,12 +83,12 @@ async function main(): Promise<void> {
 
   // -- the runtime table -----------------------------------------------------
   lines.push(
-    `/** Every storefront route a shopper's client calls: id, method, path, auth. Plain data, no zod. */`,
+    `/** Every storefront route a shopper's client calls: id, method, path, auth, status. Plain data, no zod. */`,
   );
   lines.push(`export const storefrontRouteList = [`);
   for (const { route } of entries) {
     lines.push(
-      `  { id: ${q(route.id)}, method: ${q(route.method)}, path: ${q(route.path)}, auth: ${q(route.auth)} },`,
+      `  { id: ${q(route.id)}, method: ${q(route.method)}, path: ${q(route.path)}, auth: ${q(route.auth)}, status: ${route.status ?? 200} },`,
     );
   }
   lines.push(`] as const;`);

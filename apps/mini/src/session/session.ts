@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { isApiError, type ResponseOf } from '@shop/api-client';
 import type { StorefrontRoute } from '@shop/api-client/routes';
-import { api, installAuth } from '@/data/api';
+import { api, installAuth, revokeUnused } from '@/data/api';
 import {
   currentRoute,
   navigate,
@@ -105,8 +105,7 @@ function ownerOf(token: string): string | null {
 }
 
 /**
- * Tokens a sign-in issued this launch that no request has yet been answered with anything but
- * a 401. A 401 for one of them is not an expired session: the server refuses the session it has
+ * Tokens issued this launch that have not yet succeeded on a protected route. A 401 for one of them is not an expired session: the server refuses the session it has
  * just issued, and signing in again gets one it refuses the same way. Renewing it signed in
  * again on every 401, about once a second, while each new session refetched the page (#91).
  */
@@ -250,9 +249,7 @@ function renew(): Promise<Renewal> {
 
 /** End a session this client will not use. Best effort: unused, it expires on its own. */
 function revoke(token: string): void {
-  api
-    .call('auth.logout', undefined, { headers: { Authorization: `Bearer ${token}` } })
-    .catch(() => undefined);
+  void revokeUnused(token).catch(() => undefined);
 }
 
 /**

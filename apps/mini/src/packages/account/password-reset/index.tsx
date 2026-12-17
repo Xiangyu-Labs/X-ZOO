@@ -10,7 +10,7 @@ import { Field } from '@/ui/field';
 import { PageShell } from '@/ui/page-shell';
 import { PHONE_PATTERN, SmsCodeField } from '@/ui/sms-code-field';
 import { SubmitBar, errorMessage } from '../shared/form';
-import { PASSWORD_MAX, checkNewPassword } from '../shared/password';
+import { PASSWORD_INPUT_MAX, checkNewPassword } from '../shared/password';
 import { SMS_CODE_PATTERN, sendSmsCode } from '../shared/sms';
 
 type Errors = Partial<Record<'code' | 'password' | 'confirm', string>>;
@@ -69,9 +69,9 @@ export default function PasswordResetPage() {
           <Field
             label="新密码"
             password
-            placeholder="6–64 位"
+            placeholder="至少 6 位，最多 72 字节"
             value={password}
-            maxLength={PASSWORD_MAX}
+            maxLength={PASSWORD_INPUT_MAX}
             error={errors.password}
             onChange={(value) => {
               clear('password');
@@ -83,7 +83,7 @@ export default function PasswordResetPage() {
             password
             placeholder="再输入一次"
             value={confirm}
-            maxLength={PASSWORD_MAX}
+            maxLength={PASSWORD_INPUT_MAX}
             error={errors.confirm}
             onChange={(value) => {
               clear('confirm');

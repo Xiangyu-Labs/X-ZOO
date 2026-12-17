@@ -121,11 +121,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     const url = buildUrl(baseUrl, route.path, input.params, input.query);
 
     const headers: Record<string, string> = {
-      ...callOptions?.headers,
       Accept: 'application/json',
       'X-Client-Platform': platform,
       'X-Client-Version': clientVersion,
     };
+    // Header names are case-insensitive, including when this route is public or signed out.
+    for (const [name, value] of Object.entries(callOptions?.headers ?? {})) {
+      if (!/^(authorization|accept|x-client-.*|content-type)$/i.test(name.trim()))
+        headers[name] = value;
+    }
     const sentToken = route.auth !== 'public' && getToken ? await getToken() : undefined;
     if (sentToken) headers['Authorization'] = `Bearer ${sentToken}`;
     let body: string | undefined;
@@ -148,6 +152,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         signal,
         timeoutMs,
       });
+      if (signal?.aborted) throw new Error('request:fail abort');
     } catch (cause) {
       if (isApiError(cause)) throw withRoute(cause, id);
       if (signal?.aborted) {
@@ -182,7 +187,23 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       throw error;
     }
 
+    if (
+      response.status !== route.status ||
+      (route.status !== 204 && (payload === undefined || payload === null)) ||
+      !validReceipt(id, payload)
+    ) {
+      throw new ApiError({
+        status: response.status,
+        code: CLIENT_ERROR_CODES.schema,
+        message:
+          id === 'order.create'
+            ? '下单结果未确认，请先查看我的订单'
+            : '操作结果未确认，请刷新后核对',
+        routeId: id,
+      });
+    }
     options.validateResponse?.(route, response.status, payload);
+    if (route.auth === 'user') response.accepted?.();
     return payload;
   }
 
@@ -191,6 +212,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     route: routeMeta,
     platform,
   };
+}
+
+// The mini build has no Zod. Check the fields that drive irreversible navigation / local logout.
+function validReceipt(id: RouteId, value: unknown): boolean {
+  if (id !== 'order.create' && id !== 'auth.logoutEverywhere') return true;
+  if (!value || typeof value !== 'object') return false;
+  if (id === 'auth.logoutEverywhere')
+    return (
+      'revoked' in value &&
+      typeof value.revoked === 'number' &&
+      Number.isSafeInteger(value.revoked) &&
+      value.revoked >= 0
+    );
+  return (
+    'id' in value &&
+    typeof value.id === 'string' &&
+    /^[1-9]\d*$/.test(value.id) &&
+    'status' in value &&
+    typeof value.status === 'string' &&
+    value.status.length > 0
+  );
 }
 
 function readPayload(response: TransportResponse, ok: boolean, routeId: string): unknown {

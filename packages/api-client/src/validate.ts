@@ -38,7 +38,14 @@ export function contractOf(id: RouteId | string): AnyRouteDef {
  */
 export function contractValidator(): ResponseValidator {
   return (meta, status, payload) => {
-    if (status === 204) return;
+    if (status !== meta.status)
+      throw new ApiError({
+        status,
+        code: CLIENT_ERROR_CODES.schema,
+        message: '服务器返回的状态有误，请刷新后核对',
+        routeId: meta.id,
+      });
+    if (meta.status === 204) return;
     const route = contractOf(meta.id);
     const parsed = route.response.safeParse(payload);
     if (!parsed.success) {

@@ -28,7 +28,8 @@ describe('修改密码', () => {
     await renderPage(<PasswordPage />);
     await screen.findByLabelText('原密码');
 
-    type('原密码', 'old-pass');
+    expect(screen.getByLabelText('原密码').getAttribute('maxlength')).toBe('128');
+    type('原密码', 'a'.repeat(71) + '1');
     type('新密码', 'new-pass-1');
     type('确认密码', 'new-pass-1');
     fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
@@ -36,10 +37,32 @@ describe('修改密码', () => {
     await waitFor(() =>
       expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 't2' }),
     );
+    expect(seen.filter((r) => r.key.endsWith('/wechat-mini'))).toHaveLength(1);
+    expect(
+      seen.filter((r) => r.key.endsWith('/profile') && r.headers.Authorization === 'Bearer t1'),
+    ).toHaveLength(1);
     expect(seen.find((r) => r.key === 'PUT /api/v1/auth/password')?.body).toEqual({
-      oldPassword: 'old-pass',
+      oldPassword: 'a'.repeat(71) + '1',
       password: 'new-pass-1',
     });
+  });
+
+  it('keeps login available when a changed password ends the session but renewal fails', async () => {
+    signIn();
+    const seen = serveApi({
+      'GET /api/v1/profile': () => ({ body: profileFixture }),
+      'PUT /api/v1/auth/password': () => ({ body: { ok: true } }),
+      'POST /api/v1/auth/sessions/wechat-mini': () => ({ status: 502, body: 'bad gateway' }),
+    });
+    await renderPage(<PasswordPage />);
+    await screen.findByLabelText('原密码');
+    type('原密码', 'old-pass');
+    type('新密码', 'new-pass-1');
+    type('确认密码', 'new-pass-1');
+    fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
+    expect(await screen.findByText('还没有登录')).toBeTruthy();
+    expect(seen.filter((r) => r.key.endsWith('/wechat-mini'))).toHaveLength(1);
+    expect(seen.filter((r) => r.key.endsWith('/profile'))).toHaveLength(1);
   });
 
   it('without a bound phone, 忘记原密码 is a way back to the old password, not a dead end', async () => {

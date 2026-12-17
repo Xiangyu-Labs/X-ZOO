@@ -17,7 +17,7 @@ interface AuthHooks {
    * session if needed), or `null` to let the 401 stand (session.ts `renewFor`).
    */
   renew: (sent: string) => Promise<string | null>;
-  /** A request sent with `token` got an answer other than 401 (session.ts `renewFor`). */
+  /** A protected route succeeded with `token` (session.ts `renewFor`). */
   accepted: (token: string) => void;
   onUnauthorized: () => void;
 }
@@ -62,3 +62,15 @@ export const api = createApiClient({
   clientVersion: CLIENT_VERSION,
   getToken: () => auth.getToken(),
 });
+
+/** Best effort only: never consult, refresh, replay as or sign out a later session. */
+export async function revokeUnused(token: string): Promise<void> {
+  const isolated = createApiClient({
+    baseUrl: platform.api.baseUrl,
+    transport: serverClockTransport(platform.api.transport),
+    platform: platform.api.clientPlatform,
+    clientVersion: CLIENT_VERSION,
+    getToken: () => token,
+  });
+  await isolated.call('auth.logout');
+}

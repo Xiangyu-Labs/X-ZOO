@@ -65,7 +65,9 @@ function match(
  * `{ ok: true }`, a success for a body it would refuse, an error code the route never gives —
  * lets a test pass on a page that breaks against the real server (78a56cfe2; AGENTS.md 20).
  */
-export const contractMismatches: string[] = [];
+// vi.resetModules isolates each session store, but afterEach must see every fake's failures.
+const testScope = globalThis as typeof globalThis & { shopContractMismatches?: string[] };
+export const contractMismatches = (testScope.shopContractMismatches ??= []);
 
 const describeIssues = (issues: ReadonlyArray<{ path: readonly PropertyKey[]; message: string }>) =>
   issues
@@ -99,7 +101,7 @@ function checkRequest(
     ['body', route.body, body],
   ];
   for (const [part, schema, value] of parts) {
-    if (!schema || (part === 'body' && value === undefined)) continue;
+    if (!schema) continue;
     const parsed = schema.safeParse(value);
     if (!parsed.success) {
       contractMismatches.push(

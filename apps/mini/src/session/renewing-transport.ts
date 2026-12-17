@@ -7,7 +7,7 @@ export interface RenewalHooks {
    * request is replayed only as the account that sent it (session.ts `renewFor`, AUTH-010).
    */
   renew: (sent: string) => Promise<string | null>;
-  /** A request sent with `token` got an answer other than 401: the server honours it. */
+  /** The client accepted a successful protected reply for `token`. */
   accepted?: (token: string) => void;
   /** The final 401 belongs to this bearer, which might be the replay's. */
   rejected?: (token: string) => void;
@@ -38,26 +38,26 @@ function withToken(request: TransportRequest, token: string): TransportRequest {
  *   the session stops there; nothing loops, and nothing runs as the other account.
  * - The replay's answer, 401 included, is final.
  * - A token the server has not yet honoured once is not renewed (session.ts `renewFor`, #91):
- *   every answer other than 401 is reported through `accepted`.
+ *   only successful protected replies are reported through `accepted` by the client.
  */
 export function renewingTransport(inner: Transport, hooks: RenewalHooks): Transport {
   return async (request) => {
     const response = await inner(request);
     const sent = bearer(request);
     if (response.status !== 401) {
-      if (sent) hooks.accepted?.(sent);
-      return response;
+      return sent ? { ...response, accepted: () => hooks.accepted?.(sent) } : response;
     }
-    if (!sent) return response;
+    if (!sent || request.signal?.aborted) return response;
 
     const token = await hooks.renew(sent);
+    if (request.signal?.aborted) return response;
     if (!token || token === sent) {
       hooks.rejected?.(sent);
       return response;
     }
     const replay = await inner(withToken(request, token));
-    if (replay.status !== 401) hooks.accepted?.(token);
-    else hooks.rejected?.(token);
+    if (replay.status !== 401) return { ...replay, accepted: () => hooks.accepted?.(token) };
+    hooks.rejected?.(token);
     return replay;
   };
 }

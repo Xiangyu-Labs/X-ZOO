@@ -23,6 +23,8 @@ export interface TransportRequest {
 }
 
 export interface TransportResponse {
+  /** Called by the client only after it accepts a protected route's reply. */
+  accepted?: () => void;
   status: number;
   /** Lower-cased names. */
   headers: Record<string, string>;
@@ -171,11 +173,27 @@ export function taroTransport(
         return;
       }
       const task = request(option);
-      const onAbort = (): void => task.abort?.();
+      let done = false;
+      const finish = (): boolean => {
+        if (done) return false;
+        done = true;
+        signal?.removeEventListener('abort', onAbort);
+        return true;
+      };
+      const onAbort = (): void => {
+        if (!finish()) return;
+        reject(new Error('request:fail abort'));
+        try {
+          task.abort?.();
+        } catch {
+          /* local cancellation already settled */
+        }
+      };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
       task.then(
         (result) => {
-          signal?.removeEventListener('abort', onAbort);
+          if (!finish()) return;
           resolve({
             status: result.statusCode,
             headers: lowerCaseHeaders(result.header),
@@ -183,7 +201,7 @@ export function taroTransport(
           });
         },
         (reason) => {
-          signal?.removeEventListener('abort', onAbort);
+          if (!finish()) return;
           reject(reason);
         },
       );

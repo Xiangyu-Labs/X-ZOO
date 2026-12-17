@@ -39,7 +39,7 @@ describe('the route table', () => {
       expect(route.path.startsWith('/api/v1/')).toBe(true);
       expect(route.path).not.toMatch(/\/staff\//);
       expect(['public', 'user', 'user-optional']).toContain(route.auth);
-      expect(Object.keys(route).sort()).toEqual(['auth', 'id', 'method', 'path']);
+      expect(Object.keys(route).sort()).toEqual(['auth', 'id', 'method', 'path', 'status']);
     }
   });
 
@@ -49,6 +49,7 @@ describe('the route table', () => {
       method: 'POST',
       path: '/api/v1/cart/items',
       auth: 'user',
+      status: 201,
     });
     expect(() => routeMeta('coupon.adminList' as never)).toThrow(/coupon\.adminList/);
   });
@@ -81,7 +82,7 @@ describe('client.call — the request', () => {
   });
 
   it('sends a body on a DELETE too, as handle() reads one on any method whose route declares it', async () => {
-    const { client, requests } = clientWith(() => ({ status: 204, headers: {}, body: '' }));
+    const { client, requests } = clientWith(() => json(200, { item: null }));
     // No storefront DELETE declares a body today; the cast stands in for one that will.
     const call = client.call as (id: string, input: unknown) => Promise<unknown>;
     await call('cart.removeItem', { params: { id: '9' }, body: { reason: 'x' } });
@@ -141,6 +142,52 @@ describe('client.call — the request', () => {
 });
 
 describe('client.call — the response', () => {
+  it('owns reserved headers case-insensitively even on a public request', async () => {
+    const { client, requests } = clientWith(() => json(200, {}));
+    await client.call('system.appConfigGet', undefined, {
+      headers: {
+        aUthORization: 'ignored',
+        ACCEPT: 'x',
+        'content-type': 'x',
+        'X-cLiENT-PLATFORM': 'x',
+        'X-Trace': 't',
+      },
+    });
+    expect(requests[0]?.headers).toEqual({
+      Accept: 'application/json',
+      'X-Client-Platform': 'wechat-mini',
+      'X-Client-Version': '1.4.0',
+      'X-Trace': 't',
+    });
+  });
+  it.each([
+    [200, ''],
+    [204, ''],
+    [205, ''],
+    [200, 'null'],
+    [200, '{}'],
+    [201, '{"revoked":2}'],
+  ] as const)('requires the logout receipt: %s %s', async (status, body) => {
+    const { client } = clientWith(() => ({ status, headers: {}, body }));
+    await expect(client.call('auth.logoutEverywhere')).rejects.toMatchObject({
+      routeId: 'auth.logoutEverywhere',
+      code: 'RESPONSE_SCHEMA_MISMATCH',
+    });
+  });
+  it.each([
+    [201, ''],
+    [204, ''],
+    [200, '{}'],
+    [201, '{}'],
+  ] as const)('requires the create receipt: %s %s', async (status, body) => {
+    const { client, requests } = clientWith(() => ({ status, headers: {}, body }));
+    await expect(client.call('order.create', { body: {} as never })).rejects.toMatchObject({
+      routeId: 'order.create',
+      code: 'RESPONSE_SCHEMA_MISMATCH',
+    });
+    expect(requests).toHaveLength(1);
+  });
+
   it('resolves to the parsed body', async () => {
     const { client } = clientWith(() => json(200, { count: 3, selectedCount: 1 }));
     await expect(client.call('cart.count')).resolves.toEqual({ count: 3, selectedCount: 1 });
@@ -437,6 +484,30 @@ describe('taroTransport', () => {
     ).resolves.toMatchObject({ status: 200 });
   });
 
+  it.each([true, false])(
+    'settles cancellation without waiting for native abort: %s',
+    async (hasAbort) => {
+      const late = deferred<{ statusCode: number; data: string }>();
+      const abort = vi.fn();
+      const request = () => (hasAbort ? Object.assign(late.promise, { abort }) : late.promise);
+      const controller = new AbortController();
+      const client = createApiClient({
+        baseUrl: '',
+        transport: taroTransport(request),
+        platform: 'wechat-mini',
+        clientVersion: '1',
+      });
+      const result = rejection(client.call('cart.count', undefined, { signal: controller.signal }));
+      controller.abort();
+      controller.abort();
+      await expect(result).resolves.toMatchObject({
+        code: 'REQUEST_ABORTED',
+        routeId: 'cart.count',
+      });
+      late.resolve({ statusCode: 200, data: '{}' });
+      expect(abort).toHaveBeenCalledTimes(hasAbort ? 1 : 0);
+    },
+  );
   it('aborts the task when the signal fires', async () => {
     const abort = vi.fn();
     let fail: (reason: unknown) => void = () => {};

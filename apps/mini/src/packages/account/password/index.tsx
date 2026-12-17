@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { isApiError } from '@shop/api-client';
-import { useRouteMutation, useRouteQuery } from '@shop/api-client/react';
+import { useQueryClient } from '@tanstack/react-query';
+import { routeKey, useRouteMutation, useRouteQuery } from '@shop/api-client/react';
 import { goBack, navigate } from '@/platform';
 import { LoginGate } from '@/session/login-card';
 import { renewSession, useSignedIn } from '@/session/session';
@@ -14,7 +15,7 @@ import { PageShell } from '@/ui/page-shell';
 import { CellSkeleton } from '@/ui/skeleton';
 import { SmsCodeField } from '@/ui/sms-code-field';
 import { SubmitBar, errorMessage } from '../shared/form';
-import { PASSWORD_MAX, checkNewPassword } from '../shared/password';
+import { OLD_PASSWORD_MAX, PASSWORD_INPUT_MAX, checkNewPassword } from '../shared/password';
 import { SMS_CODE_PATTERN, sendSmsCode } from '../shared/sms';
 import './index.scss';
 
@@ -53,7 +54,8 @@ function PasswordForm({ hasPassword, phone }: { hasPassword: boolean; phone: str
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [errors, setErrors] = useState<Errors>({});
-  const change = useRouteMutation('auth.changePassword', { invalidate: ['user.getProfile'] });
+  const queries = useQueryClient();
+  const change = useRouteMutation('auth.changePassword');
 
   if (useSms && !phone) {
     return (
@@ -103,7 +105,12 @@ function PasswordForm({ hasPassword, phone }: { hasPassword: boolean; phone: str
       return;
     }
     // Every session ended with the change, this one too.
-    await renewSession();
+    // Invalidation before renewal would refetch the active profile using the revoked token.
+    if (!(await renewSession())) {
+      toast.text('密码已更新，请重新登录');
+      return; // LoginGate offers SMS / password login here.
+    }
+    void queries.invalidateQueries({ queryKey: routeKey('user.getProfile'), refetchType: 'none' });
     toast.success(hasPassword ? '密码已修改' : '密码已设置');
     void goBack();
   }
@@ -131,7 +138,7 @@ function PasswordForm({ hasPassword, phone }: { hasPassword: boolean; phone: str
             password
             placeholder="请输入原密码"
             value={oldPassword}
-            maxLength={PASSWORD_MAX}
+            maxLength={OLD_PASSWORD_MAX}
             error={errors.old}
             onChange={(value) => {
               clear('old');
@@ -142,9 +149,9 @@ function PasswordForm({ hasPassword, phone }: { hasPassword: boolean; phone: str
         <Field
           label="新密码"
           password
-          placeholder="6–64 位"
+          placeholder="至少 6 位，最多 72 字节"
           value={password}
-          maxLength={PASSWORD_MAX}
+          maxLength={PASSWORD_INPUT_MAX}
           error={errors.password}
           onChange={(value) => {
             clear('password');
@@ -156,7 +163,7 @@ function PasswordForm({ hasPassword, phone }: { hasPassword: boolean; phone: str
           password
           placeholder="再输入一次"
           value={confirm}
-          maxLength={PASSWORD_MAX}
+          maxLength={PASSWORD_INPUT_MAX}
           error={errors.confirm}
           onChange={(value) => {
             clear('confirm');
