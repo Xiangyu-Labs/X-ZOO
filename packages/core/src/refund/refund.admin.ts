@@ -19,6 +19,7 @@ import { UNEXPLAINED } from '../kernel/error-summary';
 import { DomainError } from '../kernel/errors';
 import { toId, toIdOrNull } from '../kernel/ids';
 import { approvedRefundNote, notify } from '../notification';
+import { reconcileRefundFulfilment } from '../order';
 import { refundPermissions } from './permissions';
 import { returnAddress, type ReturnAddress } from './refund.config';
 import * as repo from './refund.repo';
@@ -316,6 +317,7 @@ async function rejectAs(
       operatorAdminId: adminId,
     });
     await refreshOrderRefundStatus(tx, row.orderId);
+    await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
 
     // The reason travels with it: a rejection the buyer cannot explain later is
     // the complaint that reaches the shop owner, and the database makes the
@@ -566,6 +568,7 @@ export async function adminWithdraw(
       operatorAdminId: adminId,
     });
     await refreshOrderRefundStatus(tx, row.orderId);
+    await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
   });
 
   return detail(ctx, id);

@@ -14,8 +14,7 @@ import type { FakeOaServer } from '@shop/testing/wechat';
  * way `payment.int.test.ts` does in the same process as the code under test.
  *
  * This is a second, tiny HTTP server, started alongside the gateway, that
- * exposes exactly the two operations the eight journeys need performed on the
- * live gateway instance:
+ * exposes the test controls used by the journeys:
  *
  *  - `complete-payment`: marks the transaction paid and delivers the signed
  *    async notification to `web`'s real webhook route, the same two steps a
@@ -24,6 +23,8 @@ import type { FakeOaServer } from '@shop/testing/wechat';
  *    but headless Chromium cannot complete a WeChat H5 redirect;
  *  - `complete-refund`: settles a refund's gateway-side state so a spec is
  *    not stuck polling for `reconcileStaleRefunds()`'s sweep interval;
+ *  - `GET /mini-code-requests`: the page and scene sent to fake WeChat when it
+ *    issued a code. Read-only, used by the runner, not proxied to the app.
  *
  * It also answers the mini-program's "模拟小程序"
  * build (`apps/mini/src/platform/h5-mp-emulation.tsx`), reached through the
@@ -93,6 +94,11 @@ export async function startGatewayControl(options: GatewayControlOptions): Promi
       if (req.method === 'POST' && req.url === '/complete-payment') {
         const { outTradeNo } = body as { outTradeNo: string };
         respond(res, 200, await settle(outTradeNo));
+        return;
+      }
+
+      if (wechat && req.method === 'GET' && req.url === '/mini-code-requests') {
+        respond(res, 200, wechat.miniCodes);
         return;
       }
 
@@ -219,6 +225,14 @@ export async function completePayment(controlUrl: string, outTradeNo: string): P
 
 export async function completeRefund(controlUrl: string, outRefundNo: string): Promise<void> {
   await post(controlUrl, '/complete-refund', { outRefundNo });
+}
+
+export type MiniCodeRequest = Readonly<FakeOaServer['miniCodes'][number]>;
+
+export async function miniCodeRequests(controlUrl: string): Promise<MiniCodeRequest[]> {
+  const response = await fetch(`${controlUrl}/mini-code-requests`);
+  if (!response.ok) throw new Error(`reading fake WeChat mini-code requests: ${response.status}`);
+  return (await response.json()) as MiniCodeRequest[];
 }
 
 async function post(controlUrl: string, path: string, body: unknown): Promise<unknown> {

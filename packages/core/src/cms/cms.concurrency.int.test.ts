@@ -97,3 +97,53 @@ describe('deleting one category from two screens at once', () => {
     expect((await categories.list(harness.ctx, {})).items).toEqual([]);
   });
 });
+
+describe('a soft-deleted category cannot acquire new content', () => {
+  const form = {
+    title: '新闻资讯',
+    parentId: null,
+    intro: null,
+    imageUrl: null,
+    status: 'visible' as const,
+    sortOrder: 0,
+  };
+  it.each(['child', 'article', 'move'])(
+    'serialises deletion against a concurrent %s',
+    async (kind) => {
+      const parent = await categories.create(harness.ctx, form);
+      const source = await categories.create(other, { ...form, title: '移动来源' });
+      const result = await runConcurrently(2, async (index) => {
+        if (index === 0) return categories.remove(harness.ctx, { id: parent.id });
+        if (kind === 'move')
+          return categories.update(
+            other,
+            { id: source.id },
+            { ...form, title: '迁入', parentId: parent.id },
+          );
+        if (kind === 'child')
+          return categories.create(other, { ...form, title: '子分类', parentId: parent.id });
+        return articles.create(other, {
+          title: '新文章',
+          slug: 'new-article',
+          categoryId: parent.id,
+          author: null,
+          coverImageUrl: null,
+          summary: null,
+          shareTitle: null,
+          shareSummary: null,
+          sourceUrl: null,
+          productId: null,
+          contentHtml: '<p>文章</p>',
+          status: 'draft',
+          isHot: false,
+          isBanner: false,
+          sortOrder: 0,
+        });
+      });
+      expect(result.winners).toBe(1);
+      expect(['CMS_CATEGORY_NOT_FOUND', 'CMS_CATEGORY_NOT_EMPTY']).toContain(
+        codeOf(result.rejected[0]),
+      );
+    },
+  );
+});

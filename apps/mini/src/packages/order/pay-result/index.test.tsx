@@ -11,15 +11,16 @@ import { routeQueryKey } from '@shop/api-client/react';
 import { taroFake } from '@/test/taro-fake/taro';
 import PayResultPage, { POLL_LIMIT_MS } from './index';
 
-type Status = 'submitted' | 'paid' | 'failed';
+type Status = 'submitted' | 'paid' | 'failed' | 'closed';
 
-function serve(status: Status, kind: 'normal' | 'groupbuy' = 'normal') {
+function serve(status: Status, kind: 'normal' | 'groupbuy' = 'normal', exceptionRefund?: string) {
   return serveApi({
     'GET /api/v1/payments/P9': () => ({
       body: {
         outTradeNo: 'P9',
         orderId: '9',
         status,
+        exceptionRefund,
         paid: status === 'paid',
         paidAt: status === 'paid' ? '2026-09-23T10:05:00+08:00' : null,
       },
@@ -116,6 +117,19 @@ describe('支付结果', () => {
         args: { url: '/packages/promo/groupbuy-team/index?id=5' },
       }),
     );
+  });
+
+  it.each([
+    [undefined, '本次支付已关闭'],
+    ['pending', '异常款项退款处理中'],
+    ['refunded', '异常款项已退款'],
+    ['review', '异常款项待核实'],
+  ] as const)('does not offer to pay again for a closed receipt (%s)', async (refund, title) => {
+    serve('closed', 'normal', refund);
+    await renderPage(<PayResultPage />);
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.queryByText(/不会被扣除|重新支付/)).toBeNull();
+    expect(screen.getByText('刷新')).toBeTruthy();
   });
 
   it('offers 重新支付 after a failed attempt', async () => {

@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
 import pg from 'pg';
+import { claimPostgres, claimRedis } from './run-lease';
 
 /**
  * Vitest `globalSetup` for the integration project.
@@ -35,6 +36,8 @@ export const TEMPLATE_DATABASE = 'shop_template';
 
 let pgContainer: StartedTestContainer | undefined;
 let redisContainer: StartedTestContainer | undefined;
+let releasePg: (() => Promise<void>) | undefined;
+let releaseRedis: (() => void) | undefined;
 
 /** Where `packages/db` keeps its committed migrations, once they exist. */
 function migrationsDir(): string {
@@ -168,8 +171,16 @@ export async function setup(): Promise<void> {
   process.env.SHOP_TEST_PG_URL = pgUrl;
   process.env.SHOP_TEST_REDIS_URL = redisUrl;
 
-  await buildTemplate(pgUrl);
-  process.env.SHOP_TEST_TEMPLATE = TEMPLATE_DATABASE;
+  if (releasePg || releaseRedis) throw new Error('The test harness is already running.');
+  try {
+    releasePg = await claimPostgres(pgUrl);
+    releaseRedis = await claimRedis(redisUrl);
+    await buildTemplate(pgUrl);
+    process.env.SHOP_TEST_TEMPLATE = TEMPLATE_DATABASE;
+  } catch (error) {
+    await teardown();
+    throw error;
+  }
 
   console.log(
     `[harness] postgres + redis ready in ${Date.now() - started}ms ` +
@@ -178,5 +189,18 @@ export async function setup(): Promise<void> {
 }
 
 export async function teardown(): Promise<void> {
-  await Promise.allSettled([pgContainer?.stop(), redisContainer?.stop()]);
+  releaseRedis?.();
+  releaseRedis = undefined;
+  const pg = releasePg;
+  releasePg = undefined;
+  delete process.env.SHOP_TEST_TEMPLATE;
+  try {
+    await pg?.();
+  } finally {
+    await Promise.allSettled([pgContainer?.stop(), redisContainer?.stop()]);
+    if (pgContainer) delete process.env.SHOP_TEST_PG_URL;
+    if (redisContainer) delete process.env.SHOP_TEST_REDIS_URL;
+    pgContainer = undefined;
+    redisContainer = undefined;
+  }
 }

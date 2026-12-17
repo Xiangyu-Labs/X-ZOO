@@ -276,6 +276,20 @@ describe('client.call — 401', () => {
     expect(onUnauthorized).toHaveBeenCalledWith(error);
   });
 
+  it('rejects an old request without expiring a newer bearer', async () => {
+    let token = 'old';
+    const onUnauthorized = vi.fn();
+    const { client } = clientWith(
+      () => {
+        token = 'new';
+        return unauthenticated();
+      },
+      { getToken: () => token, onUnauthorized },
+    );
+    await expect(client.call('cart.count')).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it('calls it once for a burst of parallel 401s', async () => {
     const onUnauthorized = vi.fn();
     const held = deferred<TransportResponse>();

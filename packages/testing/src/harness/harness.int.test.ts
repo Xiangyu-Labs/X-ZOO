@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createTestCtx, forkTestCtx, type TestCtx } from './ctx';
-import { createTestDatabase } from './db';
+import { createTestDatabase, createTestRedis, redisUrl } from './db';
+import { claimPostgres, claimRedis } from './run-lease';
 import { runConcurrently } from './concurrency';
 
 /**
@@ -20,6 +21,30 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await harness?.close();
+});
+
+describe('warm service ownership', () => {
+  it('rejects a second run before it can rebuild a template or clear the first run’s keys', async () => {
+    await harness.redis.set('harness:active', 'owned');
+    // Even different DBs on the same servers are not separate services.
+    await expect(claimPostgres(harness.db.url)).rejects.toThrow('PostgreSQL is in use');
+    const url = new URL(redisUrl());
+    url.pathname = '/12';
+    await expect(claimRedis(url.href)).rejects.toThrow('Redis is in use');
+    expect(await harness.redis.get('harness:active')).toBe('owned');
+    const clone = await createTestDatabase();
+    await clone.drop();
+  });
+  it('never maps worker 17 back onto slot 1', () => {
+    const previous = process.env.VITEST_POOL_ID;
+    try {
+      process.env.VITEST_POOL_ID = '17';
+      expect(() => createTestRedis()).toThrow('lower --maxWorkers');
+    } finally {
+      if (previous === undefined) delete process.env.VITEST_POOL_ID;
+      else process.env.VITEST_POOL_ID = previous;
+    }
+  });
 });
 
 describe('the cloned database', () => {

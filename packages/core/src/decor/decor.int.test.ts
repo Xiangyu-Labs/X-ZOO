@@ -6,6 +6,7 @@ import { USER_CENTER_DEFAULT_VERSION } from '@shop/contracts/decor/defaults';
 import { createBlockRegistry, defineBlock } from '@shop/contracts/decor/registry';
 import { articleSource, couponSource, need } from '@shop/contracts/decor/sources';
 import {
+  productSkus,
   productCategories,
   productCategoriesMap,
   productFavorites,
@@ -14,6 +15,8 @@ import {
   productLabelsMap,
   products,
 } from '@shop/db/schema/catalog';
+import { flashSaleActivities, flashSaleActivitySkus } from '@shop/db/schema/flash-sale';
+import { productPromotions } from '@shop/db/schema/catalog-promotion';
 import { articles } from '@shop/db/schema/cms';
 import { couponTemplates } from '@shop/db/schema/coupon';
 import { decorDocuments, decorRevisions } from '@shop/db/schema/decor';
@@ -813,6 +816,38 @@ describe('resolved data — DECOR-013', () => {
 });
 
 describe('page cache — DECOR-014', () => {
+  it('#119 — refreshes only product pricing across both 秒杀 boundaries within a cached home revision', async () => {
+    const id = await product({ price: '69.99' });
+    const productId = Number(id);
+    const [sku] = await ctx.db
+      .insert(productSkus)
+      .values({ productId, skuCode: 'FLASH-119', price: '69.99', stock: 20 })
+      .returning();
+    const startAt = new Date(Date.parse(NOW) + 1000);
+    const endAt = new Date(Date.parse(NOW) + 2000);
+    const [sale] = await ctx.db
+      .insert(flashSaleActivities)
+      .values({ productId, title: '热卖', startAt, endAt })
+      .returning();
+    await ctx.db.insert(productPromotions).values({ productId, flashSaleActivityId: sale!.id });
+    await ctx.db
+      .insert(flashSaleActivitySkus)
+      .values({ skuId: sku!.id, activityId: sale!.id, price: '58.80' });
+    await live('home', [grid('g', { mode: 'manual', ids: [id] })], 'home');
+    const first = await decor.resolveHome(anonymous(), NO_CLIENT);
+    expect(first.blocks[0]!.data.products).toMatchObject([{ price: '69.99' }]);
+    harness.clock.set(startAt.toISOString());
+    const selling = await decor.resolveHome(anonymous(), NO_CLIENT);
+    expect(selling.resolvedAt).toBe(first.resolvedAt);
+    expect(selling.blocks[0]!.data.products).toMatchObject([
+      { price: '58.80', marketPrice: '69.99' },
+    ]);
+    harness.clock.set(endAt.toISOString());
+    const ended = await decor.resolveHome(anonymous(), NO_CLIENT);
+    expect(ended.blocks[0]!.data.products).toMatchObject([{ price: '69.99' }]);
+    expect((ended.blocks[0]!.data.products as Summary[])[0]).not.toHaveProperty('marketPrice');
+  });
+
   it('DECOR-014: the public page is cached per revision, and a publish serves the new revision at once', async () => {
     const a = await product({ name: '原名' });
     const id = await live('home', [grid('g', { mode: 'manual', ids: [a] })], 'home');

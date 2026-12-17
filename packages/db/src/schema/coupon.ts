@@ -14,7 +14,7 @@ import {
 
 import { createdAt, deletedAt, fk, instant, money, pk, updatedAt } from './_shared';
 import { productCategories, products } from './catalog';
-import { orders } from './order';
+import { orderItems, orders } from './order';
 import { users } from './user';
 
 /**
@@ -211,6 +211,7 @@ export const userCouponsSourceKind = pgEnum('user_coupons_source_kind', [
   'gift_order',
   'gift_new_user',
   'admin_grant',
+  'purchase',
 ]);
 
 /**
@@ -240,7 +241,10 @@ export const userCoupons = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     claimSlot: integer().notNull(),
     sourceKind: userCouponsSourceKind().notNull(),
-    /** Set for `gift_order`: the paid order that earned this coupon. */
+    /** Purchased coupons are per order line and unit, not per-order gifts. */
+    sourceOrderItemId: fk().references((): AnyPgColumn => orderItems.id, { onDelete: 'restrict' }),
+    sourceUnit: integer(),
+    /** The paid order that earned this gift or bought this coupon. */
     sourceOrderId: fk().references((): AnyPgColumn => orders.id, { onDelete: 'set null' }),
     /** Snapshot: the template may be renamed or re-priced after issue. */
     title: varchar({ length: 64 }).notNull(),
@@ -255,6 +259,13 @@ export const userCoupons = pgTable(
   },
   (t) => [
     uniqueIndex('user_coupons_slot_uq').on(t.templateId, t.userId, t.claimSlot),
+    uniqueIndex('user_coupons_purchase_unit_uq')
+      .on(t.sourceOrderItemId, t.sourceUnit, t.templateId)
+      .where(sql`source_order_item_id is not null`),
+    check(
+      'user_coupons_purchase_unit',
+      sql`(${t.sourceOrderItemId} is null and ${t.sourceUnit} is null and ${t.sourceKind}::text <> 'purchase') or (${t.sourceOrderItemId} is not null and ${t.sourceOrderId} is not null and ${t.sourceUnit} is not null and ${t.sourceUnit} > 0 and ${t.sourceKind}::text = 'purchase')`,
+    ),
     uniqueIndex('user_coupons_order_gift_uq')
       .on(t.sourceOrderId, t.templateId)
       .where(sql`source_kind = 'gift_order'`),

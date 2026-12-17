@@ -9,7 +9,7 @@ import {
   silentLogger,
   systemActor,
   systemClock,
-  type ConfigCache,
+  redisConfigCache,
   type Ctx,
 } from '@shop/core/kernel';
 import Redis from 'ioredis';
@@ -49,15 +49,6 @@ export interface Stack extends StackInfo {
   close(): Promise<void>;
 }
 
-function asConfigCache(redis: Redis): ConfigCache {
-  return {
-    get: (key) => redis.get(key),
-    set: (key, value, _mode, ttl) => redis.set(key, value, 'PX', ttl),
-    del: (...keys) => redis.del(...keys),
-    publish: (channel, message) => redis.publish(channel, message),
-  };
-}
-
 /** Builds a Ctx against explicit connection strings. Shared with the seed. */
 export function ctxFor(options: { databaseUrl: string; redisUrl: string; uploadsDir: string }): {
   ctx: Ctx;
@@ -73,7 +64,7 @@ export function ctxFor(options: { databaseUrl: string; redisUrl: string; uploads
     db: handle.db,
     redis,
     clock,
-    config: createConfigService({ db: handle.db, cache: asConfigCache(redis), clock }),
+    config: createConfigService({ db: handle.db, cache: redisConfigCache(redis), clock }),
     logger: silentLogger(),
     queue: memoryQueue(),
     storage: createLocalStorage({

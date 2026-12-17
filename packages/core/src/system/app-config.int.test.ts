@@ -71,7 +71,7 @@ describe('SYS-014 — the app config leaks nothing', () => {
     expect(anonymous().actor.kind).toBe('anonymous');
     const payload = await appConfigGet(anonymous());
     expect(appPublicConfig.safeParse(payload).success).toBe(true);
-    expect(payload.version).toBe('0');
+    expect(payload.version).toMatch(/^0[.][0-9a-f]{24}$/);
   });
 
   it('cannot leak any secret in any registered group', async () => {
@@ -250,7 +250,7 @@ describe('SYS-016 — one payload, always current', () => {
     await save(group, values);
     const after = await appConfigGet(anonymous());
     expect(after.version).not.toBe(before.version);
-    expect(after.version).toBe(String(harness.clock.nowMs()));
+    expect(after.version.split('.')[0]).toBe(String(harness.clock.nowMs()));
     if (group !== 'site') expect(after.name).toBe('后门写入');
   });
 
@@ -338,7 +338,7 @@ describe('SYS-017 — the server clock rides outside the version', () => {
     expect(second.version).toBe(first.version);
 
     // The cached copy never holds a clock of its own.
-    const cached = JSON.parse((await harness.redis.get('app:config:v3')) ?? '{}') as object;
+    const cached = JSON.parse((await harness.redis.get('app:config:v5')) ?? '{}') as object;
     expect(cached).not.toHaveProperty('serverTime');
   });
 });

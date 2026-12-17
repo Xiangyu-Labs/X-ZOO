@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Queue } from 'bullmq';
 import Redis from 'ioredis';
 import { z } from 'zod';
 import { defineJob, indexJobs } from './define-job';
 import { allJobs } from './jobs.gen';
+import { enqueueCommand } from './enqueue';
 import { syncRepeatables } from './main';
 
 /**
@@ -38,6 +39,31 @@ beforeEach(async () => {
 
 const fakeJob = (name: string, every: number) =>
   defineJob({ name, schema: z.object({}).default({}), repeat: { every }, handler: async () => {} });
+
+it('the operator CLI puts image jobs on the custom queue with their declared attempts', async () => {
+  const url = new URL(process.env.SHOP_TEST_REDIS_URL!);
+  url.pathname = '/15';
+  vi.stubEnv('DATABASE_URL', process.env.SHOP_TEST_PG_URL);
+  vi.stubEnv('REDIS_URL', url.href);
+  vi.stubEnv('QUEUE_NAME', QUEUE);
+  try {
+    const output = { log: vi.fn(), error: vi.fn() };
+    for (const args of [
+      ['storage.backfillImageVariants'],
+      ['storage.generateImageVariants', '{"attachmentId":"1"}'],
+    ]) {
+      expect(await enqueueCommand(args, allJobs, output)).toBe(0);
+    }
+    const jobs = await queue.getWaiting();
+    expect(jobs).toHaveLength(2);
+    for (const job of jobs) {
+      expect(job.opts.attempts).toBe(3);
+      expect(job.opts.attempts).toBe(indexJobs(allJobs).get(job.name)?.attempts);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe('syncRepeatables', () => {
   it('creates a scheduler for every repeatable job and none for the rest', async () => {

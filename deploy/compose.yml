@@ -180,6 +180,7 @@ services:
       TZ: Asia/Shanghai
       DATABASE_URL: ${DATABASE_URL:?}
       REDIS_URL: ${REDIS_URL:?}
+      QUEUE_NAME: ${QUEUE_NAME:-shop}
       APP_ORIGIN: ${APP_ORIGIN:?}
       EXTRA_ALLOWED_ORIGINS: ${EXTRA_ALLOWED_ORIGINS:-}
       APP_VERSION: ${APP_VERSION:-dev}

@@ -6,6 +6,7 @@ import { orderItems, orders } from '@shop/db/schema/order';
 import { users } from '@shop/db/schema/user';
 import { createTestCtx, forkTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
 import type { Actor, Ctx } from '../kernel/context';
+import { shipOrder } from '../order';
 import { Money } from '../kernel/money';
 import { conditionalUpdate, withTx } from '../kernel/tx';
 import {
@@ -469,6 +470,41 @@ describe('STOCK-004 — the last unit of a campaign, two checkouts at once', () 
     expect(report.winners).toBe(1);
     expect(report.losers).toBe(7);
     expect((await readCounters(fixture)).activityStock).toBe(0);
+  });
+
+  it('disallows fulfilment for the paid loser of the last sale while its refund is pending', async () => {
+    const fixture = await makeActivity({ stock: 5 });
+    await harness.ctx.db
+      .update(presaleActivities)
+      .set({ totalQuota: 1 })
+      .where(eq(presaleActivities.id, fixture.activityId));
+    const buyers = await Promise.all([makeUser(), makeUser()]);
+    const ids = await Promise.all(
+      buyers.map((userId) => checkout({ ctx: racer(userId), userId, fixture })),
+    );
+    const report = await runConcurrently(2, (i) => pay(racer(buyers[i]!), ids[i]!));
+    expect(report.rejected).toHaveLength(0);
+    const rows = await presaleOrderRows();
+    expect(rows.map((row) => row.stage).sort()).toEqual(['cancelled', 'final_paid']);
+    for (const row of rows) {
+      const orderId = row.orderId;
+      if (row.stage === 'cancelled') {
+        await expect(
+          shipOrder(harness.ctx, {
+            orderId,
+            body: {
+              deliveryMode: 'merchant_delivery',
+              lines: [],
+              courierName: '王五',
+              courierPhone: '13900000000',
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'ORDER_NOT_SHIPPABLE' });
+      } else {
+        expect(await presaleKindHandler.readyToShip!(harness.ctx.db, orderId)).toBe(true);
+      }
+    }
+    expect(await presaleKindHandler.readyToShip!(harness.ctx.db, 0)).toBe(false);
   });
 
   it('enforces the campaign quota under the same collision', async () => {

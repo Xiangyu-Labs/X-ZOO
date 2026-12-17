@@ -276,7 +276,8 @@ export const groupbuyKindHandler: OrderKindHandler = {
    */
   async readyToShip(db, orderId) {
     const [row] = await repo.listTeamsByOrders(db, [orderId]);
-    return row === undefined || row.group.status === 'succeeded';
+    // The winning team also has rows for late payers awaiting their refunds.
+    return row?.memberStatus === 'joined' && row.group.status === 'succeeded';
   },
 
   /** 拼团中 / 拼团成功 / 拼团失败 on 我的订单: the team of each order's seat. */

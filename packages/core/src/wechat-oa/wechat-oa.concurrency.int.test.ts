@@ -111,19 +111,84 @@ const menuTree = (label: string) => [
 // ---------------------------------------------------------------------------
 
 describe('publishing two menus at once', () => {
+  it('rejects edit and deletion while WeChat holds the frozen draft', async () => {
+    const draft = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
+    let markAccepted!: () => void;
+    let resume!: () => void;
+    const accepted = new Promise<void>((resolve) => {
+      markAccepted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    oa.behaviour.afterMenuAccepted = async () => {
+      markAccepted();
+      await release;
+    };
+    const publishing = menu.publish(ctx(), draft);
+    try {
+      await accepted;
+      const race = await runConcurrently(2, (i) =>
+        i === 0
+          ? menu.remove(ctx(), draft)
+          : menu
+              .update(ctx(), draft, { name: '夏季', buttons: menuTree('夏季') })
+              .then(() => undefined),
+      );
+      expect(race.rejected).toHaveLength(2);
+      for (const error of race.rejected)
+        expect(error).toMatchObject({ code: 'WECHAT_OA_MENU_BUSY' });
+    } finally {
+      resume();
+    }
+    expect((await publishing).isActive).toBe(true);
+    expect((await menu.current(ctx()))?.buttons).toEqual(oa.publishedMenu);
+    await expect(menu.remove(ctx(), draft)).rejects.toThrow(/不能删除/);
+  });
+
+  it('reconciles a lost success reply without sending another menu', async () => {
+    const draft = await menu.create(ctx(), { name: '春季', buttons: menuTree('春季') });
+    oa.behaviour.dropMenuResponse = true;
+    await expect(menu.publish(ctx(), draft)).rejects.toMatchObject({
+      code: 'WECHAT_OA_MENU_UNCONFIRMED',
+    });
+    await expect(menu.remove(ctx(), draft)).rejects.toMatchObject({ code: 'WECHAT_OA_MENU_BUSY' });
+    expect(await menu.current(ctx())).toBeNull();
+    const result = await menu.publish(ctx(), draft);
+    expect(result.isActive).toBe(true);
+    expect(result.buttons).toEqual(oa.publishedMenu);
+    expect(oa.callsTo('/cgi-bin/menu/get')).toHaveLength(1);
+    expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(1);
+  });
+
+  it('rolls back deactivation if the reserved target cannot be activated', async () => {
+    const old = await menu.create(ctx(), { name: '旧菜单', buttons: menuTree('旧菜单') });
+    await menu.publish(ctx(), old);
+    const draft = await menu.create(ctx(), { name: '新菜单', buttons: menuTree('新菜单') });
+    oa.behaviour.afterMenuAccepted = async () => {
+      // Simulate a previous release bypassing the new reservation guard.
+      await harness.ctx.db
+        .update(wechatOaMenus)
+        .set({ publishTicket: 'replaced' })
+        .where(eq(wechatOaMenus.id, Number(draft.id)));
+    };
+    await expect(menu.publish(ctx(), draft)).rejects.toMatchObject({
+      code: 'WECHAT_OA_MENU_UNCONFIRMED',
+    });
+    expect((await menu.current(ctx()))?.id).toBe(old.id);
+    harness.clock.advance(121_000);
+    expect((await menu.publish(ctx(), draft)).isActive).toBe(true);
+    expect((await menu.current(ctx()))?.buttons).toEqual(oa.publishedMenu);
+  });
+
   it('leaves exactly one live menu', async () => {
     const drafts = await Promise.all([
       menu.create(ctx(), { name: '春季', buttons: menuTree('春季') }),
       menu.create(ctx(), { name: '夏季', buttons: menuTree('夏季') }),
     ]);
 
-    // `activateMenu` clears every `is_active` and then sets one, in a
-    // transaction — but with nothing active yet the first statement matches no
-    // rows and therefore locks nothing, so both transactions reach the second
-    // statement and `wechat_oa_menus_active_uq` rejects the later one. Losing
-    // there would be wrong: WeChat has already accepted that menu and it *is*
-    // what the followers see. `publish` retries once, which is why both of
-    // these succeed and only one row is live.
+    // Calls to the single remote menu are serialized, then each local
+    // activation is guarded by the exact published ticket.
     const report = await runConcurrently(2, (index) =>
       menu.publish(ctx(), { id: drafts[index]!.id }),
     );
@@ -135,7 +200,8 @@ describe('publishing two menus at once', () => {
       .where(eq(wechatOaMenus.isActive, true));
     expect(live).toHaveLength(1);
     expect(drafts.map((draft) => draft.id)).toContain(String(live[0]!.id));
-    // Both were genuinely sent: the retry is about the row, not about WeChat.
+    expect(live[0]?.buttons).toEqual(oa.publishedMenu);
+    // Both were genuinely sent in the same order as their local activations.
     expect(oa.callsTo('/cgi-bin/menu/create')).toHaveLength(2);
   });
 

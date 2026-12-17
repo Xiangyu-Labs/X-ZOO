@@ -162,6 +162,34 @@ describe('商品详情', () => {
     useCheckoutDraft.setState({ draft: null });
   });
 
+  it('#122 — shows 回到顶部 at the details, keeps it below and jumps directly to the top', async () => {
+    serve();
+    await renderPage(<ProductPage />);
+    await screen.findByText('礼盒图文详情');
+    const enter = (top: number, ratio: number) =>
+      act(() => {
+        taroFake.intersect('#product-description', top, ratio);
+      });
+    expect(screen.queryByText('回到顶部')).toBeNull();
+    enter(605, 0.2);
+    const button = screen.getByText('回到顶部');
+    act(() => {
+      taroFake.missingGeometry('#product-description');
+    });
+    expect(screen.getByText('回到顶部')).toBe(button);
+    enter(-1500, 0);
+    expect(screen.getByText('回到顶部')).toBe(button);
+    fireEvent.click(button);
+    expect(taroFake.calls).toContainEqual({
+      api: 'pageScrollTo',
+      args: { scrollTop: 0, duration: 0 },
+    });
+    expect(screen.queryByText('回到顶部')).toBeNull();
+    enter(120, 0.4);
+    enter(980, 0);
+    expect(screen.queryByText('回到顶部')).toBeNull();
+  });
+
   it('shows the product to a guest: price, reviews, description, services and recommendations', async () => {
     serve();
     await renderPage(<ProductPage />);

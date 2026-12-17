@@ -39,6 +39,7 @@ import { requireAdminId, type Ctx } from '../kernel/context';
 import { catalogConfig } from './catalog.config';
 import { catalogPermissions } from './permissions';
 import * as repo from './catalog.repo';
+import { cardPrices } from './catalog.flashsale.repo';
 import {
   MAX_CATEGORY_DEPTH,
   canAddToCart,
@@ -956,6 +957,11 @@ function checkLimit(
   return quantity > remaining ? 'limit-reached' : 'ok';
 }
 
+/** Current public price and strike, including the checkout window for 秒杀. */
+export function productCardPrices(ctx: Ctx, ids: readonly number[]) {
+  return cardPrices(ctx.db, [...new Set(ids)], ctx.clock.now());
+}
+
 /** The shared product card, for other domains rendering a product in their own list. */
 export async function productCardsFor(
   ctx: Ctx,
@@ -986,8 +992,14 @@ export async function withCartRule<T extends ProductCard>(
     ctx,
     cards.filter((card) => card.canAddToCart).map((card) => Number(card.id)),
   );
+  const prices = await productCardPrices(
+    ctx,
+    cards.map((card) => Number(card.id)),
+  );
   return cards.map((card) =>
-    blocked.has(Number(card.id)) ? { ...card, canAddToCart: false } : card,
+    blocked.has(Number(card.id))
+      ? { ...card, canAddToCart: false }
+      : { ...card, ...prices.get(Number(card.id)) },
   );
 }
 
@@ -1181,28 +1193,34 @@ async function reconcileSkus(
   const existing = await repo.listSkus(tx, productId);
   const byCombo = new Map(existing.map((sku) => [comboKey(sku.specValues), sku]));
 
-  // A row whose combination is new but which carries the code of one of this
-  // product's own SKUs is that SKU re-labelled: 多规格 switched back to 单规格
-  // keeps the first row's code, and so does a spec value renamed in place.
-  // Inserting it would collide with the very row it came from (which is only
-  // deleted below) and refuse the save with "规格编码已被使用".
-  const comboClaimed = new Set(
-    body.skus.flatMap((input) => {
-      const sku = byCombo.get(comboKey(input.specValues));
-      return sku ? [sku.id] : [];
-    }),
-  );
-  const byCode = new Map(
-    existing.filter((sku) => !comboClaimed.has(sku.id)).map((sku) => [sku.skuCode, sku]),
-  );
+  // A saved row's code is immutable. Reserve those matches first: after a rename
+  // (even a swap of two labels) the new display text can belong to a different SKU.
+  // Older clients without codes still match by combination.
+  const byCode = new Map(existing.map((sku) => [sku.skuCode, sku]));
+  const plans = body.skus.map((input) => {
+    const combo = byCombo.get(comboKey(input.specValues));
+    const coded = input.skuCode && byCode.get(input.skuCode);
+    const match = coded || (combo && !seenSkuCodes.has(combo.skuCode) ? combo : undefined);
+    return { input, match, specText: specTextOf(input.specValues, axisOrder) };
+  });
+  // Both unique indexes are immediate: deleting the default first would break
+  // historical references, promoting its replacement first would violate the
+  // index. Vacate only the keys moving between rows, inside this transaction.
+  const nextDefault = plans.find(({ input }) => input.isDefault)?.match;
+  const owners = new Map(plans.map((plan) => [plan.specText, plan.match?.id]));
+  for (const sku of existing) {
+    const demote = sku.isDefault && sku.id !== nextDefault?.id;
+    const moving = owners.has(sku.specText) && owners.get(sku.specText) !== sku.id;
+    if (demote || moving) {
+      await repo.updateSku(tx, sku.id, {
+        ...(demote ? { isDefault: false } : {}),
+        ...(moving ? { specText: `pending:${randomBytes(16).toString('hex')}` } : {}),
+      });
+    }
+  }
   const keptIds = new Set<number>();
 
-  for (const [index, input] of body.skus.entries()) {
-    const key = comboKey(input.specValues);
-    const specText = specTextOf(input.specValues, axisOrder);
-    const match =
-      byCombo.get(key) ?? (input.skuCode === undefined ? undefined : byCode.get(input.skuCode));
-
+  for (const [index, { input, match, specText }] of plans.entries()) {
     const shared = {
       specText,
       specValues: input.specValues,

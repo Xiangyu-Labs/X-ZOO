@@ -20,8 +20,8 @@ export const POLL_LIMIT_MS = 60_000;
 /**
  * 支付结果 (`payResult { orderId, outTradeNo }`). What `wx.requestPayment` said is not the
  * answer; `payment.status` is, once WeChat's notification reached the server (C06). Polls every
- * second for up to a minute. Paid: 查看订单 and 继续购物 (a group buy: 邀请好友参团). A failed or
- * closed attempt: 重新支付. Still unknown after a minute: 刷新. 为你推荐 below.
+ * second for up to a minute. Paid: 查看订单 and 继续购物 (a group buy: 邀请好友参团). A refused attempt can retry;
+ * a closed attempt may still have received money. Still unknown after a minute: 刷新. 为你推荐 below.
  */
 export default function PayResultPage() {
   const { orderId = '', outTradeNo = '' } = useRouteParams('payResult');
@@ -102,6 +102,39 @@ function PaymentStatus({ orderId, outTradeNo }: { orderId: string; outTradeNo: s
     </Button>
   );
 
+  const refund = status.data?.exceptionRefund;
+  if (refund || (!paid && status.data?.status === 'closed')) {
+    const title =
+      refund === 'refunded'
+        ? '异常款项已退款'
+        : refund === 'pending'
+          ? '异常款项退款处理中'
+          : refund === 'review'
+            ? '异常款项待核实'
+            : '本次支付已关闭';
+    return (
+      <Result
+        id="pay-result"
+        status="waiting"
+        title={title}
+        description={
+          refund === 'refunded'
+            ? '请在微信支付账单中查看退款进度，订单状态以订单详情为准。'
+            : refund === 'pending'
+              ? '已收到一笔未计入订单的款项，正在处理退款。请勿重复支付。'
+              : refund === 'review'
+                ? '已收到一笔未计入订单的款项，请核对微信支付账单并联系客服，勿重复支付。'
+                : '请核对微信支付账单。如已扣款，请勿重复支付，请稍后刷新或联系客服。'
+        }
+        actions={
+          <>
+            {orderButton}
+            <Button onClick={() => status.refetch()}>刷新</Button>
+          </>
+        }
+      />
+    );
+  }
   if (paid) {
     const groupbuy = order.data?.kind === 'groupbuy';
     return (
@@ -141,13 +174,13 @@ function PaymentStatus({ orderId, outTradeNo }: { orderId: string; outTradeNo: s
       />
     );
   }
-  if (status.data?.status === 'failed' || status.data?.status === 'closed') {
+  if (status.data?.status === 'failed') {
     return (
       <Result
         id="pay-result"
         status="fail"
         title="支付未完成"
-        description="这笔支付没有成功，款项不会被扣除"
+        description="支付请求未成功。如微信账单显示已扣款，请勿重复支付。"
         actions={
           <>
             {orderButton}

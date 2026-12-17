@@ -18,6 +18,7 @@ import {
   listEffectsByStatus,
   pruneEffects,
   recordEffect,
+  recordEffectOutcome,
   registerEffectHandler,
   registeredEffectTypes,
   resetEffectHandlers,
@@ -93,6 +94,49 @@ describe('recordEffect', () => {
 });
 
 describe('the dispatcher', () => {
+  it.each(['success', 'retry', 'park'])(
+    'ignores late %s and outcome reports after the lease is reclaimed',
+    async (late) => {
+      await record();
+      let release!: () => void;
+      let started!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      registerEffectHandler('order', 'order.paid', async (ctx, effect) => {
+        if (effect.attempts === 1) {
+          started();
+          await waiting;
+          await recordEffectOutcome(ctx, effect, { winner: false });
+          if (late !== 'success') throw new Error('late failure');
+        } else {
+          await recordEffectOutcome(ctx, effect, { winner: true });
+          if (late === 'success') throw new Error('retry this one');
+        }
+      });
+      const slow = dispatchEffectsOnce(harness.ctx, {
+        leaseMs: 1000,
+        batchSize: 1,
+        maxAttempts: late === 'park' ? 1 : 8,
+      });
+      await running;
+      harness.clock.advance(1001);
+      const next = await dispatchEffectsOnce(harness.ctx, { batchSize: 1 });
+      expect(next.claimed).toBe(1);
+      release();
+      expect(await slow).toEqual({ claimed: 1, done: 0, retried: 0, parked: 0 });
+      const [after] = await harness.ctx.db.select().from(effectsTable);
+      expect(after).toMatchObject({
+        status: late === 'success' ? 'pending' : 'done',
+        attempts: 2,
+        outcome: { winner: true },
+      });
+    },
+  );
+
   it('runs the registered handler and marks the row done', async () => {
     const seen: unknown[] = [];
     registerEffectHandler('order', 'order.paid', async (_ctx, effect) => {

@@ -1,3 +1,4 @@
+import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import { productVirtualCards } from '@shop/db/schema/catalog';
 import {
@@ -28,7 +29,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
-import { hasOpenRefund } from './order.repo';
+import { hasOpenRefund, settledRefundUnits } from './order.repo';
 import type { OrderStatus } from './ports';
 import { containsPattern } from '../kernel/like';
 import { isUniqueViolation } from '../kernel/pg-errors';
@@ -179,6 +180,8 @@ export interface LineProgress {
   quantity: number;
   shippedQuantity: number;
   refundedQuantity: number;
+  settledRefundQuantity: number;
+  purchasedCouponIds?: number[];
   productKind: string;
   skuId: number;
   productId: number;
@@ -200,6 +203,7 @@ export async function lockLineProgress(tx: Tx, orderId: number): Promise<LinePro
       quantity: orderItems.quantity,
       shippedQuantity: orderItems.shippedQuantity,
       refundedQuantity: orderItems.refundedQuantity,
+      settledRefundQuantity: settledRefundUnits(),
       snapshot: orderItems.snapshot,
       skuId: orderItems.skuId,
       productId: orderItems.productId,
@@ -214,7 +218,11 @@ export async function lockLineProgress(tx: Tx, orderId: number): Promise<LinePro
     quantity: row.quantity,
     shippedQuantity: row.shippedQuantity,
     refundedQuantity: row.refundedQuantity,
+    settledRefundQuantity: row.settledRefundQuantity,
     productKind: row.snapshot.productKind,
+    ...(row.snapshot.purchasedCouponIds
+      ? { purchasedCouponIds: row.snapshot.purchasedCouponIds }
+      : {}),
     skuId: row.skuId,
     productId: row.productId,
     itemKey: row.itemKey,
@@ -229,6 +237,7 @@ export async function readLineProgress(db: DbOrTx, orderId: number): Promise<Lin
       quantity: orderItems.quantity,
       shippedQuantity: orderItems.shippedQuantity,
       refundedQuantity: orderItems.refundedQuantity,
+      settledRefundQuantity: settledRefundUnits(),
       snapshot: orderItems.snapshot,
       skuId: orderItems.skuId,
       productId: orderItems.productId,
@@ -242,7 +251,11 @@ export async function readLineProgress(db: DbOrTx, orderId: number): Promise<Lin
     quantity: row.quantity,
     shippedQuantity: row.shippedQuantity,
     refundedQuantity: row.refundedQuantity,
+    settledRefundQuantity: row.settledRefundQuantity,
     productKind: row.snapshot.productKind,
+    ...(row.snapshot.purchasedCouponIds
+      ? { purchasedCouponIds: row.snapshot.purchasedCouponIds }
+      : {}),
     skuId: row.skuId,
     productId: row.productId,
     itemKey: row.itemKey,
@@ -479,9 +492,9 @@ function adminWhere(filter: AdminOrderFilter): SQL | undefined {
     filter.platform ? eq(orders.platform, filter.platform) : undefined,
     filter.userId === undefined ? undefined : eq(orders.userId, filter.userId),
     filter.createdFrom ? gte(orders.createdAt, filter.createdFrom) : undefined,
-    filter.createdTo ? lte(orders.createdAt, filter.createdTo) : undefined,
+    filter.createdTo ? throughFilterEnd(orders.createdAt, filter.createdTo) : undefined,
     filter.paidFrom ? gte(orders.paidAt, filter.paidFrom) : undefined,
-    filter.paidTo ? lte(orders.paidAt, filter.paidTo) : undefined,
+    filter.paidTo ? throughFilterEnd(orders.paidAt, filter.paidTo) : undefined,
     keyword
       ? or(
           sql`${orders.orderNo} like ${containsPattern(keyword)}`,
@@ -893,7 +906,9 @@ export async function listInvoices(
     args.filter.headerType ? eq(orderInvoices.headerType, args.filter.headerType) : undefined,
     args.filter.invoiceType ? eq(orderInvoices.invoiceType, args.filter.invoiceType) : undefined,
     args.filter.createdFrom ? gte(orderInvoices.createdAt, args.filter.createdFrom) : undefined,
-    args.filter.createdTo ? lte(orderInvoices.createdAt, args.filter.createdTo) : undefined,
+    args.filter.createdTo
+      ? throughFilterEnd(orderInvoices.createdAt, args.filter.createdTo)
+      : undefined,
     keyword
       ? or(
           sql`${orderInvoices.name} ilike ${containsPattern(keyword)}`,

@@ -9,6 +9,7 @@ import type { DbOrTx, Tx } from '@shop/db';
 import { requireAdminId, requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, generateOrderNo, toId, toIdOrNull } from '../kernel/ids';
+import { revokePurchasedUnits } from '../coupon';
 import { recordEffect } from '../effects';
 import { orderFulfilConfig } from './order.fulfil.config';
 import * as fulfilRepo from './order.fulfil.repo';
@@ -215,7 +216,9 @@ export async function readyToShip(
   order: { id: number; kind: string },
 ): Promise<boolean> {
   const handler = getOrderKindHandler(order.kind);
-  return handler?.readyToShip ? handler.readyToShip(db, order.id) : true;
+  if (handler?.readyToShip) return handler.readyToShip(db, order.id);
+  // Missing registration is not permission to fulfil a quota-dependent sale.
+  return order.kind !== 'groupbuy' && order.kind !== 'presale';
 }
 
 export interface ShipInput {
@@ -245,8 +248,12 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
       if (order.status !== 'paid') {
         throw new DomainError('ORDER_NOT_SHIPPABLE', { details: { status: order.status } });
       }
-      // RISK-D-011: a 拼团 order waits for its team.
-      if (!(await readyToShip(tx, order))) throw new DomainError('ORDER_GROUPBUY_NOT_READY');
+      // RISK-D-011: only the winners of an activity may receive their goods.
+      if (!(await readyToShip(tx, order))) {
+        throw new DomainError(
+          order.kind === 'groupbuy' ? 'ORDER_GROUPBUY_NOT_READY' : 'ORDER_NOT_SHIPPABLE',
+        );
+      }
 
       const lines = await fulfilRepo.lockLineProgress(tx, order.id);
       const plan = rules.planShipment(
@@ -396,6 +403,80 @@ export async function shipOrder(ctx: Ctx, input: ShipInput): Promise<Shipment> {
   }
   ctx.logger.info({ orderId: input.orderId, shipmentId: outcome.shipmentId }, 'order shipped');
   return readShipment(ctx, outcome.shipmentId);
+}
+
+/**
+ * Refund transitions already hold the order and its lines. A partial refund
+ * can finish a split dispatch without any more goods leaving the warehouse.
+ * Never manufacture an empty shipment (or complete an order on a mere hold).
+ */
+export async function reconcileRefundFulfilment(
+  tx: Tx,
+  ctx: Ctx,
+  orderId: number,
+  refundId: number,
+): Promise<void> {
+  const order = await repo.lockOrder(tx, orderId);
+  if (!order) return;
+  const lines = await fulfilRepo.lockLineProgress(tx, orderId);
+  // Only settled refunds take purchased coupons away. An approved hold
+  // neither changes a wallet nor releases a purchased unit to ship.
+  for (const line of lines) {
+    if (line.productKind === 'virtual_coupon' && line.settledRefundQuantity > 0) {
+      await revokePurchasedUnits(
+        tx,
+        line.orderItemId,
+        line.quantity - line.settledRefundQuantity,
+        ctx.clock.now(),
+      );
+    }
+  }
+  if (order.status !== 'paid') return;
+  if (
+    lines.some(
+      (line) => !rules.isManuallyShippable(line.productKind) && rules.outstandingOf(line) > 0,
+    )
+  ) {
+    // The original paid effect may already have finished while a unit was
+    // held. Each terminal refund decision has its own idempotent wake-up.
+    await recordEffect(tx, ctx, {
+      scope: 'order',
+      scopeId: `${orderId}:refund:${refundId}`,
+      eventType: 'order.auto-deliver',
+      payload: { orderId },
+    });
+  }
+  if (!lines.some((line) => line.shippedQuantity > 0)) return;
+  const to = rules.rollUpFulfillment(lines);
+  if (to !== order.fulfillmentStatus)
+    await fulfilRepo.setFulfillmentStatus(tx, {
+      orderId,
+      from: ['unfulfilled', 'partially_fulfilled', 'fulfilled'],
+      to,
+    });
+  if (to !== 'fulfilled') return;
+  const now = ctx.clock.now();
+  const { autoReceiveDays } = await ctx.config.getIn(tx, orderFulfilConfig);
+  const autoReceiveAt = new Date(now.getTime() + autoReceiveDays * 86_400_000);
+  const moved = await orderStateMachine.transition(tx, orderId, ['paid'], 'shipped', {
+    at: now,
+    autoReceiveAt,
+  });
+  if (!moved.won) throw new DomainError('ORDER_NOT_SHIPPABLE');
+  await repo.insertStatusLog(tx, {
+    orderId,
+    changeType: 'shipped',
+    fromStatus: 'paid',
+    toStatus: 'shipped',
+    operatorKind: 'system',
+    message: '剩余商品已退款，订单发货完成',
+  });
+  await recordEffect(tx, ctx, {
+    scope: 'order',
+    scopeId: toId(orderId),
+    eventType: 'order.schedule-receipt',
+    payload: { orderId, at: autoReceiveAt.getTime() },
+  });
 }
 
 /** Shared with the virtual-delivery handler, which also finishes orders. */

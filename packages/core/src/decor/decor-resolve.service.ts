@@ -23,10 +23,12 @@ import type {
   OrderEntryCounts,
   PersonalNeed,
   PersonalSlot,
+  ProductSummary,
   UserSummary,
 } from '@shop/contracts/decor/sources';
 import { DECOR_LIMITS } from '@shop/contracts/decor/constants';
 
+import { productCardPrices } from '../catalog';
 import { anonymousActor, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { readCachedPage, writeCachedPage } from './decor.cache';
@@ -346,6 +348,45 @@ async function finish(
   };
 }
 
+// #119: cache the editorial selection but not a price past the start or end
+// of its sale. One batch covers all product slots in a cached revision.
+async function refreshPrices(ctx: Ctx, page: PublicPage): Promise<void> {
+  const slots = page.blocks.flatMap((block) =>
+    Object.entries(block.kinds).flatMap(([key, kind]) => {
+      const rows = block.data[key];
+      return kind === 'products' && rows?.length
+        ? [{ block, key, rows: rows as ProductSummary[] }]
+        : [];
+    }),
+  );
+  if (!slots.length) return;
+  try {
+    const prices = await productCardPrices(
+      ctx,
+      slots.flatMap(({ rows }) => rows.map((row) => Number(row.id))),
+    );
+    for (const { block, key, rows } of slots) {
+      block.data[key] = rows.flatMap(({ marketPrice: _strike, ...row }) => {
+        const current = prices.get(Number(row.id));
+        if (!current) return [];
+        const { price, originalPrice } = current;
+        return [
+          {
+            ...row,
+            price,
+            ...(originalPrice !== null && Number(originalPrice) > Number(price)
+              ? { marketPrice: originalPrice }
+              : {}),
+          },
+        ];
+      });
+    }
+  } catch (error) {
+    ctx.logger.warn({ err: error }, 'decor: product prices could not be resolved');
+    for (const { block, key } of slots) block.data[key] = null;
+  }
+}
+
 /** A published revision, through the cache. */
 async function servePublished(
   ctx: Ctx,
@@ -373,6 +414,8 @@ async function servePublished(
       options,
     );
     if (cacheable) await writeCachedPage(ctx, revisionId, page);
+  } else {
+    await refreshPrices(ctx, page);
   }
   return finish(ctx, page, input, options);
 }

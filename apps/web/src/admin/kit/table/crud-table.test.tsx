@@ -277,6 +277,57 @@ describe('<CrudTable>', () => {
     await waitFor(() => expect(urls.at(-1)).toContain('page=2'));
   });
 
+  it.each([true, false])(
+    'does not let a selection follow a folder switch or its placeholder (cards: %s)',
+    async (cards) => {
+      const user = userEvent.setup();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      stubRoutes([
+        on(listRoute, async (call) => {
+          const paused = call.url.includes('status=paused');
+          if (paused) await held;
+          return {
+            items: paused ? rows.slice(1) : rows.slice(0, 1),
+            total: paused ? 2 : 1,
+            page: 1,
+            pageSize: 20,
+          };
+        }),
+      ]);
+      function Folder({ status }: { status: string }) {
+        const urlState = useMemoryUrlState();
+        return (
+          <CrudTable
+            route={listRoute}
+            columns={columns}
+            urlState={urlState}
+            fixedQuery={{ status }}
+            batchActions={({ selectedRowKeys }) => (
+              <span data-testid="selected">{selectedRowKeys.join(',')}</span>
+            )}
+            renderCard={cards ? (row) => <span>{row.name}</span> : undefined}
+          />
+        );
+      }
+      const { rerender } = renderAdmin(<Folder status="active" />);
+      await screen.findByText('组件 1');
+      await user.click(screen.getAllByRole('checkbox')[0]!);
+      expect(screen.getByTestId('selected')).toHaveTextContent('1');
+      rerender(<Folder status="paused" />);
+      expect(screen.queryByTestId('selected')).toBeNull();
+      expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+      release();
+      await screen.findByText('组件 2');
+      expect(screen.queryByTestId('selected')).toBeNull();
+      rerender(<Folder status="active" />);
+      await screen.findByText('组件 1');
+      expect(screen.queryByTestId('selected')).toBeNull();
+    },
+  );
+
   it('shows the server error message in the empty state', async () => {
     stubRoutes([
       on(listRoute, () => respondWithError(500, { code: 'INTERNAL', message: '服务器开小差了' })),

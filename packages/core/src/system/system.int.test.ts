@@ -236,6 +236,18 @@ describe('admins', () => {
     expect(await sessions.countFor(victim)).toBe(0);
   });
 
+  it('frees even a full-length login and ignores its tombstone for role counts and deletion', async () => {
+    const ctx = as(superId);
+    const role = await roleCreate(ctx, { name: '临时角色', enabled: true, permissions: [] });
+    const account = 'a'.repeat(64);
+    const { admin } = await adminCreate(ctx, { ...form, account, roleIds: [role.id] });
+    expect((await roleDetail(ctx, { id: role.id })).adminCount).toBe(1);
+    await adminDelete(ctx, { id: admin.id });
+    expect((await roleDetail(ctx, { id: role.id })).adminCount).toBe(0);
+    await roleDelete(ctx, { id: role.id });
+    await expect(adminCreate(ctx, { ...form, account })).resolves.toBeDefined();
+  });
+
   it('frees the account name when an admin is deleted', async () => {
     const ctx = as(superId);
     const created = await adminCreate(ctx, form);
@@ -762,7 +774,7 @@ describe('站点公开配置', () => {
     expect(anonymous().actor.kind).toBe('anonymous');
     const payload = await appConfigGet(anonymous());
     expect(payload.name).toBe('X-ZOO商城');
-    expect(payload.version).toBe('0');
+    expect(payload.version).toMatch(/^0[.][0-9a-f]{24}$/);
   });
 
   it('serves what the operator typed, across its config groups', async () => {

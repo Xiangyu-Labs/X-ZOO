@@ -138,7 +138,7 @@ if [ "$missing" -gt 0 ] && [ "$first_deploy" -eq 0 ]; then
   die "$missing application service(s) are not running, so there is no rollback target.
   Pass --first-deploy if this host has never deployed the new stack."
 fi
-if [ "$missing" -eq 0 ] && [ "$first_deploy" -eq 1 ]; then
+if [ "$missing" -lt 3 ] && [ "$first_deploy" -eq 1 ]; then
   die '--first-deploy was given but the stack is already running; refusing to guess'
 fi
 
@@ -210,6 +210,21 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
+# A failed first-deploy preflight must not displace a real rollback manifest.
+if [ "$first_deploy" -eq 1 ]; then
+  compose up -d --wait --wait-timeout 180 postgres redis >/dev/null ||
+    die 'postgres/redis did not come up'
+  # Missing application containers do not imply a fresh volume. Refuse even
+  # a partially migrated shop before pinning images, migrating or seeding.
+  fresh="$(psql_q "select not exists (
+    select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+  ) and to_regnamespace('drizzle') is null")" ||
+    die 'could not verify that the first-deploy database is empty'
+  [ "$fresh" = t ] || die 'first deploy requires an empty database; recover the previous stack and back it up first'
+  say 'first deploy: verified an empty database'
+fi
+
 backup_dir="$(backup_dir)"
 mkdir -p "$backup_dir"
 chmod 700 "$backup_dir"
@@ -237,6 +252,7 @@ previous_revision=''
   printf 'stamp=%s\n' "$stamp"
   printf 'settings_backup=%s\n' "$settings_backup"
   printf 'previous_revision=%s\n' "$previous_revision"
+  printf 'previous_app_version=%s\n' "$(setting APP_VERSION)"
   printf 'app_version=%s\n' "$app_version"
   for service in $APP_SERVICES; do
     printf 'previous_%s=%s\n' "$service" "${previous_ref[$service]}"
@@ -271,7 +287,7 @@ roll_back() {
     exit 1
   fi
   warn 'Returning to the previously running images.'
-  cp -p "$settings_backup" "$settings"
+  cp -p "$settings_backup" "$settings" || return 1
   if ! compose up -d --wait --wait-timeout 240 >/dev/null 2>&1; then
     warn 'the previous images did not come up either'
     failed=1
@@ -299,7 +315,12 @@ roll_back() {
       warn 'images read as before.'
     fi
   fi
-  printf 'outcome=rolled-back\nreason=%s\nmigrated=%s\n' "$reason" "$migrated" >>"$manifest"
+  # Candidate-only tables are not requirements of the previous images.
+  # Check the serving baseline even on the pre-migration backup-failure path.
+  READINESS_TABLES="$READINESS_BASE_TABLES" readiness_gate || failed=1
+  local outcome=rolled-back
+  [ "$failed" -eq 0 ] || outcome=rollback-failed
+  printf 'outcome=%s\nreason=%s\nmigrated=%s\n' "$outcome" "$reason" "$migrated" >>"$manifest"
   return "$failed"
 }
 
@@ -335,17 +356,9 @@ if [ "$path" = 'stopped' ]; then
   # shellcheck disable=SC2086  # deliberate word splitting: a list of services.
   compose stop $APP_SERVICES >/dev/null
 
-  if [ "$first_deploy" -eq 1 ]; then
-    say 'first deploy: no database to back up yet'
-    compose up -d --wait --wait-timeout 180 postgres redis >/dev/null ||
-      die 'postgres/redis did not come up'
-  else
+  if [ "$first_deploy" -eq 0 ]; then
     take_backup || {
-      warn 'the backup could not be taken or verified; nothing was migrated'
-      cp -p "$settings_backup" "$settings"
-      compose up -d --wait --wait-timeout 240 >/dev/null 2>&1 || true
-      printf 'outcome=aborted\nreason=the backup could not be taken or verified\n' >>"$manifest"
-      exit 1
+      fail 'the backup could not be taken or verified; nothing was migrated'
     }
   fi
 

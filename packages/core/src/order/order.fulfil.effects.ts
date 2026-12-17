@@ -3,12 +3,12 @@ import type { Ctx } from '../kernel/context';
 import { SummarizedError } from '../kernel/error-summary';
 import { generateOrderNo } from '../kernel/ids';
 import { Money } from '../kernel/money';
-import { grantOrderGifts } from '../coupon';
+import { grantOrderEntitlements } from '../coupon';
 import { orderFulfilConfig } from './order.fulfil.config';
 import * as fulfilRepo from './order.fulfil.repo';
 import * as rules from './order.fulfil.rules';
 import { resolveFulfilmentNotifier, type FulfilmentNoticeShipment } from './order.fulfil.ports';
-import { readyToShip, scheduleAutoReceive } from './order.fulfil.service';
+import { readyToShip, scheduleAutoReceive, autoReceiveKey } from './order.fulfil.service';
 import * as repo from './order.repo';
 import { onOrderPaid, onShipmentDispatched } from './ports';
 import { orderStateMachine } from './order.state-machine';
@@ -28,8 +28,8 @@ import { orderStateMachine } from './order.state-machine';
  *     out of stock — while the order sits in 待发货 where an operator can see
  *     it.
  *  2. **Every handler is idempotent.** Delivery is at-least-once, so the
- *     handler takes the order lock and refuses to run twice by looking for its
- *     own timeline entry.
+ *     handler takes the order lock, ships only outstanding units and verifies
+ *     each paid coupon against its own line/unit receipt.
  */
 
 const VIRTUAL_DELIVERY = 'order.auto-deliver';
@@ -46,6 +46,17 @@ const PAID_ORDER_STATUSES = new Set(['paid', 'shipped', 'received', 'completed']
  * once on import, and again by anything that resets.
  */
 export function installFulfilmentHooks(): void {
+  registerEffectHandler('order', 'order.schedule-receipt', async (ctx, effect) => {
+    const { orderId, at } = effect.payload as { orderId: number; at: number };
+    await ctx.queue.enqueue(
+      'order.autoReceive',
+      { orderId: String(orderId) },
+      {
+        delay: Math.max(0, at - ctx.clock.now().getTime()),
+        dedupeKey: autoReceiveKey(orderId),
+      },
+    );
+  });
   onOrderPaid.register('order:auto-deliver', async (tx, ctx, event) => {
     await recordEffect(tx, ctx, {
       scope: 'order',
@@ -122,34 +133,40 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
 
     const lines = await fulfilRepo.lockLineProgress(tx, orderId);
 
-    // Gift coupons: the products bought plus every active 满额赠券 template.
-    // Idempotent through `user_coupons_order_gift_uq`, so a replay (or a run
-    // after fast manual shipping) grants nothing twice and never swallows gifts.
-    const { granted } = await grantOrderGifts(tx, ctx, {
-      userId: order.userId,
-      orderId,
-      productIds: [...new Set(lines.map((line) => line.productId))],
-      paidAmount: order.paidAmount === null ? Money.ZERO : Money.parse(order.paidAmount),
-    });
-
-    if (order.status !== 'paid') {
-      return { ...empty, couponsGranted: granted };
-    }
-
-    // The idempotence gate for virtual fulfilment. Only system auto-delivery
-    // counts here: manual `virtual_manual` shipments also log `virtual_delivered`
-    // (`operatorKind = 'admin'`) and must not block a mixed order's cards.
-    const already = await repo.countStatusLogs(tx, {
-      orderId,
-      changeType: 'virtual_delivered',
-      operatorKind: 'system',
-    });
-    if (already > 0) return { ...empty, couponsGranted: granted };
-
-    const auto = lines.filter(
-      (line) =>
-        (line.productKind === 'virtual_card' || line.productKind === 'virtual_coupon') &&
-        rules.outstandingOf(line) > 0,
+    // Per-line progress is the gate, not one order-wide status log: an
+    // approved refund hold may release another unit on a later attempt.
+    const auto =
+      order.status === 'paid'
+        ? lines.filter(
+            (line) => !rules.isManuallyShippable(line.productKind) && rules.outstandingOf(line) > 0,
+          )
+        : [];
+    const purchases = auto
+      .filter((line) => line.productKind === 'virtual_coupon')
+      .map((line) => ({
+        orderItemId: line.orderItemId,
+        // A pre-upgrade line with no snapshot cannot prove which coupon was
+        // sold. Park it for review rather than issuing today's product links.
+        templateIds: line.purchasedCouponIds ?? [],
+        firstUnit: line.shippedQuantity + 1,
+        count: rules.outstandingOf(line),
+      }));
+    const { granted } = await grantOrderEntitlements(
+      tx,
+      ctx,
+      {
+        userId: order.userId,
+        orderId,
+        productIds: [
+          ...new Set(
+            lines
+              .filter((line) => line.productKind !== 'virtual_coupon')
+              .map((line) => line.productId),
+          ),
+        ],
+        paidAmount: order.paidAmount === null ? Money.ZERO : Money.parse(order.paidAmount),
+      },
+      purchases,
     );
 
     if (auto.length === 0) {

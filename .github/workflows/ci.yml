@@ -78,8 +78,9 @@ on:
 
 # A newer push to a pull request makes the older run moot; a push to master
 # does not, since each master commit publishes the images a release ships.
+# An overlapping nightly or manual run is not a replacement for a push.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:

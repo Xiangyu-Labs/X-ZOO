@@ -2,7 +2,7 @@ import type { DbOrTx, Tx } from '@shop/db';
 import { flashSaleActivities, flashSaleActivitySkus } from '@shop/db/schema/flash-sale';
 import { productPromotions } from '@shop/db/schema/catalog-promotion';
 import { productSkus, products } from '@shop/db/schema/catalog';
-import { and, asc, count, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { conditionalUpdate, type ConditionalUpdateResult } from '../kernel/tx';
 
 export type FlashSaleRow = typeof flashSaleActivities.$inferSelect;
@@ -160,16 +160,87 @@ export async function livePrices(
         eq(productPromotions.flashSaleActivityId, flashSaleActivities.id),
       ),
     )
-    .where(
-      and(
-        inArray(flashSaleActivitySkus.skuId, [...skuIds]),
-        eq(flashSaleActivities.status, 'active'),
-        lte(flashSaleActivities.startAt, now),
-        gt(flashSaleActivities.endAt, now),
-      ),
-    );
+    .where(and(inArray(flashSaleActivitySkus.skuId, [...skuIds]), liveWindow(now)));
   for (const row of rows) out.set(row.skuId, { price: row.price, activityId: row.activityId });
   return out;
+}
+
+function liveWindow(now: Date) {
+  return and(
+    eq(flashSaleActivities.status, 'active'),
+    lte(flashSaleActivities.startAt, now),
+    gt(flashSaleActivities.endAt, now),
+  );
+}
+
+/**
+ * List prices for the whole page in one read. Pick a price and its strike from
+ * the same buyable SKU, never a cheaper hidden/sold-out variant. The outer
+ * product also supplies the fallback when a cached page outlives a sale.
+ */
+export async function cardPrices(
+  db: DbOrTx,
+  ids: readonly number[],
+  now: Date,
+): Promise<Map<number, { price: string; originalPrice: string | null }>> {
+  if (!ids.length) return new Map();
+  const deals = db
+    .selectDistinctOn([productSkus.productId], {
+      productId: productSkus.productId,
+      deal: sql<string>`${flashSaleActivitySkus.price}`.as('deal'),
+      own: sql<string>`${productSkus.price}`.as('own'),
+    })
+    .from(productSkus)
+    .innerJoin(products, eq(products.id, productSkus.productId))
+    .innerJoin(productPromotions, eq(productPromotions.productId, productSkus.productId))
+    .innerJoin(
+      flashSaleActivities,
+      and(
+        eq(flashSaleActivities.id, productPromotions.flashSaleActivityId),
+        eq(flashSaleActivities.productId, productSkus.productId),
+      ),
+    )
+    .innerJoin(
+      flashSaleActivitySkus,
+      and(
+        eq(flashSaleActivitySkus.activityId, flashSaleActivities.id),
+        eq(flashSaleActivitySkus.skuId, productSkus.id),
+      ),
+    )
+    .where(
+      and(
+        inArray(productSkus.productId, [...ids]),
+        liveWindow(now),
+        eq(productSkus.isVisible, true),
+        gte(productSkus.stock, products.minPurchaseQuantity),
+        lt(flashSaleActivitySkus.price, productSkus.price),
+      ),
+    )
+    .orderBy(asc(productSkus.productId), asc(flashSaleActivitySkus.price), asc(productSkus.id))
+    .as('deals');
+  const rows = await db
+    .select({
+      id: products.id,
+      price: products.price,
+      originalPrice: products.originalPrice,
+      deal: deals.deal,
+      own: deals.own,
+    })
+    .from(products)
+    .leftJoin(deals, eq(products.id, deals.productId))
+    .where(
+      and(
+        inArray(products.id, [...ids]),
+        eq(products.status, 'on_shelf'),
+        isNull(products.deletedAt),
+      ),
+    );
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      { price: row.deal ?? row.price, originalPrice: row.own ?? row.originalPrice },
+    ]),
+  );
 }
 
 export interface ShownActivityRow {

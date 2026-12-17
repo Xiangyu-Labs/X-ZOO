@@ -51,7 +51,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await harness.db.truncateAll();
-  // The per-channel claims live in Redis and the ids restart with the tables.
+  // Clear legacy claim keys as well as database receipts between runs.
   await harness.redis.flushdb();
   harness.clock.set(NOW);
   harness.queue.reset();

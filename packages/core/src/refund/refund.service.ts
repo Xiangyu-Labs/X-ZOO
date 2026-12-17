@@ -17,7 +17,12 @@ import { DomainError } from '../kernel/errors';
 import { generateOrderNo, toId, toIdOrNull } from '../kernel/ids';
 import { Money } from '../kernel/money';
 import { notify } from '../notification';
-import { aftersaleOpen, requireOrderRef, resolveStockPort } from '../order';
+import {
+  aftersaleOpen,
+  requireOrderRef,
+  resolveStockPort,
+  reconcileRefundFulfilment,
+} from '../order';
 import { onOrderRefunded } from '../order/ports';
 import { isStoredImageUrl } from '../storage';
 import {
@@ -583,6 +588,7 @@ export async function cancel(ctx: Ctx, input: { id: string }): Promise<RefundDet
       message: '买家撤销申请',
       operatorUserId: userId,
     });
+    await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
     await refreshOrderRefundStatus(tx, row.orderId);
   });
 
@@ -950,6 +956,8 @@ export async function settleRefundSucceeded(
     // …and takes back the gift coupons it earned and nobody has spent yet
     // (REFUND-020). A spent one stays spent: its own order stands.
     await revokeOrderGifts(tx, ctx, { orderId: row.orderId });
+  } else {
+    await reconcileRefundFulfilment(tx, ctx, row.orderId, refundId);
   }
 
   ctx.logger.info({ refundId: toId(refundId), source: facts.source }, 'refund settled');

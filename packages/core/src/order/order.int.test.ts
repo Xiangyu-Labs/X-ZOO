@@ -5,6 +5,7 @@ import { cartItems } from '@shop/db/schema/cart';
 import { productSkus, productVirtualCards, products } from '@shop/db/schema/catalog';
 import { orderItems, orderStatusLogs, orders } from '@shop/db/schema/order';
 import { couponTemplates, userCoupons } from '@shop/db/schema/coupon';
+import { refunds, refundItems } from '@shop/db/schema/refund';
 import { effects as effectsTable } from '@shop/db/schema/system';
 import { userAddresses, users } from '@shop/db/schema/user';
 import {
@@ -15,6 +16,7 @@ import {
   type TestCtx,
 } from '@shop/testing';
 import { registerCatalogDomain, reviewSubmit, runAutoReview, stockAndSalesOf } from '../catalog';
+import { dispatchEffectsOnce, findEffect } from '../effects';
 import { registerNotificationDomain } from '../notification';
 import { registerShippingFreightPort } from '../shipping';
 import type { Actor, Ctx } from '../kernel/context';
@@ -25,6 +27,7 @@ import { orderFulfilConfig } from './order.fulfil.config';
 import { autoDeliver } from './order.fulfil.effects';
 import { orderFacts } from './order.facts.repo';
 import {
+  registerAftersalePolicy,
   registerOrderFacts,
   registerOrderStateMachine,
   registerPaymentPort,
@@ -537,11 +540,50 @@ describe('checkout preview', () => {
       );
     expect(await facts()).toBe(2);
 
-    // Both units sent back: the allowance is free again, everywhere.
+    // A reversible hold is not money back. Only the gateway-confirmed
+    // refund, not the counter itself, releases the allowance.
+    const orderId = Number(placed.id);
+    const [line] = await harness.ctx.db
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, orderId));
+    const [refund] = await harness.ctx.db
+      .insert(refunds)
+      .values({
+        orderId,
+        userId,
+        refundNo: 'LIMIT-REFUND-1',
+        outRefundNo: 'LIMIT-REFUND-1',
+        kind: 'refund_only',
+        quantity: 2,
+        reason: '不想要了',
+        amount: line!.totalAmount,
+        status: 'approved',
+      })
+      .returning();
+    await harness.ctx.db.insert(refundItems).values({
+      orderItemId: line!.id,
+      refundId: refund!.id,
+      quantity: 2,
+      amount: line!.totalAmount,
+    });
     await harness.ctx.db
       .update(orderItems)
       .set({ refundedQuantity: 2 })
       .where(eq(orderItems.orderId, Number(placed.id)));
+    expect(await facts()).toBe(2);
+    await harness.ctx.db
+      .update(refunds)
+      .set({
+        status: 'succeeded',
+        refundedAmount: line!.totalAmount,
+        succeededAt: harness.clock.now(),
+      })
+      .where(eq(refunds.id, refund!.id));
+    await harness.ctx.db
+      .update(refundItems)
+      .set({ isOpen: false })
+      .where(eq(refundItems.refundId, refund!.id));
     expect(await facts()).toBe(0);
     await addToCart(userId, item, 2);
     await expect(
@@ -555,6 +597,81 @@ describe('checkout preview', () => {
 // ---------------------------------------------------------------------------
 
 describe('order creation', () => {
+  it('answers a committed checkout even if the offline queue never replies and Redis-backed settings are unavailable', async () => {
+    const userId = await makeUser();
+    await addToCart(userId, await makeProduct({ price: '60.00' }), 1);
+    await makeAddress(userId);
+    registerAftersalePolicy({
+      async windowDays() {
+        throw new Error('Redis unavailable');
+      },
+    });
+    const ctx = as(userId);
+    const down: Ctx = {
+      ...ctx,
+      queue: {
+        ...ctx.queue,
+        enqueue(name, payload, options) {
+          if (name === 'order.autoCancel') return new Promise<void>(() => {});
+          return ctx.queue.enqueue(name, payload, options);
+        },
+      },
+    };
+    const detail = await order.create(down, {
+      source: 'cart',
+      cartItemIds: [],
+      kind: 'normal',
+      idempotencyKey: idempotencyKey(),
+    });
+    expect(detail.status).toBe('pending_payment');
+    const only = { scope: 'order', scopeId: detail.id, eventType: 'order.autoCancel' };
+    expect(await findEffect(ctx.db, only)).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(harness.queue.jobs.map((job) => job.jobName)).toEqual(['order.remindUnpaid']);
+    harness.clock.advance(60_000);
+    expect((await dispatchEffectsOnce(ctx, { only })).done).toBe(1);
+    expect(harness.queue.jobs).toHaveLength(2);
+  });
+  it.each(['order.autoCancel', 'order.remindUnpaid'])(
+    'returns the committed order and recovers a lost %s enqueue at the original deadline',
+    async (job) => {
+      const userId = await makeUser();
+      const item = await makeProduct({ price: '60.00' });
+      await addToCart(userId, item, 1);
+      await makeAddress(userId);
+      const body = {
+        source: 'cart' as const,
+        cartItemIds: [],
+        kind: 'normal' as const,
+        idempotencyKey: idempotencyKey(),
+      };
+      const ctx = as(userId);
+      const down: Ctx = {
+        ...ctx,
+        queue: {
+          ...ctx.queue,
+          async enqueue(name, payload, options) {
+            if (name === job) throw new Error('queue unavailable');
+            return ctx.queue.enqueue(name, payload, options);
+          },
+        },
+      };
+      const first = await order.create(down, body);
+      const again = await order.create(ctx, body);
+      expect(first.id).toBe(again.id);
+      expect(await harness.ctx.db.select().from(orders)).toHaveLength(1);
+      const key = { scope: 'order', scopeId: first.id, eventType: job };
+      expect(await findEffect(ctx.db, key)).toMatchObject({ status: 'pending', attempts: 1 });
+      expect(harness.queue.jobs).toHaveLength(1);
+      harness.clock.advance(60_000);
+      expect((await dispatchEffectsOnce(ctx, { only: key })).done).toBe(1);
+      expect(harness.queue.jobs).toHaveLength(2);
+      expect(harness.queue.jobs.find((entry) => entry.jobName === job)?.options.delay).toBe(
+        (job === 'order.autoCancel' ? 29 : 19) * 60_000,
+      );
+      expect((await dispatchEffectsOnce(ctx, { only: key })).claimed).toBe(0);
+    },
+  );
+
   it('creates the order, takes the stock, empties the cart and schedules the cancel', async () => {
     const userId = await makeUser();
     const item = await makeProduct({ price: '60.00', stock: 10, freight: '8.00' });
@@ -697,7 +814,7 @@ describe('order creation', () => {
 
   it('lets a virtual product through without an address', async () => {
     const userId = await makeUser();
-    const item = await makeProduct({ kind: 'virtual_coupon' });
+    const item = await makeProduct({ kind: 'virtual_manual' });
     const cartItemId = await addToCart(userId, item, 1);
 
     const detail = await order.create(as(userId), {

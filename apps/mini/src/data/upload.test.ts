@@ -51,6 +51,20 @@ describe('uploadImage', () => {
     expect(headers).toEqual(['Bearer old', 'Bearer fresh']);
   });
 
+  it('does not sign a newer session out for a late upload failure', async () => {
+    let token = 'old';
+    const onUnauthorized = vi.fn();
+    installAuth({ ...noAuth, getToken: () => token, onUnauthorized });
+    taroFake.upload = () => {
+      token = 'new';
+      return { statusCode: 401, data: '{"code":"UNAUTHENTICATED","message":"登录已过期"}' };
+    };
+    await expect(uploadImage('wxfile://tmp/a.jpg', 'review')).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it("rejects with the server's code and message", async () => {
     taroFake.upload = {
       statusCode: 413,

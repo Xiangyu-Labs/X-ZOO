@@ -29,6 +29,7 @@ export {
   defineConfigGroup,
   getConfigGroup,
   memoryConfigCache,
+  redisConfigCache,
   pruneUnknownKeys,
   resetConfigRegistry,
   type ConfigCache,

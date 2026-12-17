@@ -139,7 +139,9 @@ export const paymentStatusResult = z.object({
   outTradeNo: z.string(),
   orderId: id,
   status: paymentAttemptStatus,
-  /** `true` once the *order* is paid, which is the only thing the cashier screen cares about. */
+  /** A verified receipt outside the order ledger. Absence is not proof no money moved. */
+  exceptionRefund: z.enum(['pending', 'refunded', 'review']).optional(),
+  /** The order may have been paid by another attempt. */
   paid: z.boolean(),
   paidAt: instant.nullable(),
 });

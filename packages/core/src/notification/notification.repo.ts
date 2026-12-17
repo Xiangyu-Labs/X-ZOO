@@ -2,6 +2,7 @@ import type { DbOrTx, Tx } from '@shop/db';
 import { adminRoles, admins, rolePermissions, roles } from '@shop/db/schema/auth';
 import {
   notificationMessages,
+  notificationDeliveries,
   notificationTemplates,
   type NotificationChannels,
   type NotificationTemplate,
@@ -36,6 +37,65 @@ export type { NotificationChannels };
  *   that is missing; two admins opening the screen at the same moment must not
  *   produce a unique violation.
  */
+
+// ---------------------------------------------------------------------------
+// durable notification receipts
+// ---------------------------------------------------------------------------
+type Receipt = typeof notificationDeliveries.$inferInsert;
+export async function reserveDeliveries(db: DbOrTx, receipts: Receipt[]): Promise<Set<string>> {
+  if (!receipts.length) return new Set();
+  const keys = await db
+    .insert(notificationDeliveries)
+    .values(receipts)
+    .onConflictDoNothing()
+    .returning({ key: notificationDeliveries.key });
+  return new Set(keys.map((row) => row.key));
+}
+export async function sentKeys(db: DbOrTx, keys: string[]): Promise<Set<string>> {
+  if (!keys.length) return new Set();
+  const t = notificationDeliveries;
+  const rows = await db
+    .select({ key: t.key })
+    .from(t)
+    .where(and(inArray(t.key, keys), eq(t.state, 'sent')));
+  return new Set(rows.map((row) => row.key));
+}
+
+export async function priorDelivery(
+  db: DbOrTx,
+  key: string,
+  now: Date,
+): Promise<'sent' | 'sending' | 'uncertain'> {
+  const t = notificationDeliveries;
+  const [row] = await db.select().from(t).where(eq(t.key, key));
+  // A released claim raced this read. A later retry can reserve it again.
+  if (!row) return 'sending';
+  if (row.state !== 'sending' || now.getTime() - row.updatedAt.getTime() < 120_000)
+    return row.state;
+  // A missing provider answer is not permission to send twice. A belated
+  // answer from this exact ticket may still finish it.
+  await db
+    .update(t)
+    .set({ state: 'uncertain', updatedAt: now })
+    .where(and(eq(t.key, key), eq(t.ticket, row.ticket), eq(t.state, 'sending')));
+  return 'uncertain';
+}
+
+export async function finishDelivery(
+  db: DbOrTx,
+  key: string,
+  ticket: string,
+  state: 'sent' | 'uncertain' | null,
+  now: Date,
+): Promise<boolean> {
+  const t = notificationDeliveries;
+  const own = and(eq(t.key, key), eq(t.ticket, ticket), inArray(t.state, ['sending', 'uncertain']));
+  const rows =
+    state === null
+      ? await db.delete(t).where(own).returning({ key: t.key })
+      : await db.update(t).set({ state, updatedAt: now }).where(own).returning({ key: t.key });
+  return rows.length === 1;
+}
 
 // ---------------------------------------------------------------------------
 // templates

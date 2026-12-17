@@ -47,7 +47,13 @@ export const userCouponStatus = z.enum(['unused', 'used', 'expired', 'revoked'])
 export type UserCouponStatus = z.infer<typeof userCouponStatus>;
 
 /** Where a wallet coupon came from. */
-export const userCouponSourceKind = z.enum(['claim', 'gift_order', 'gift_new_user', 'admin_grant']);
+export const userCouponSourceKind = z.enum([
+  'claim',
+  'gift_order',
+  'gift_new_user',
+  'admin_grant',
+  'purchase',
+]);
 export type UserCouponSourceKind = z.infer<typeof userCouponSourceKind>;
 
 // ---------------------------------------------------------------------------
@@ -288,7 +294,7 @@ export type UserCoupon = z.infer<typeof userCoupon>;
 export const adminUserCoupon = userCoupon.extend({
   userId: id,
   userNickname: z.string().nullable(),
-  /** Set for `gift_order`: the paid order that earned this coupon. */
+  /** The order that earned this gift or purchased this coupon. */
   sourceOrderId: id.nullable(),
 });
 export type AdminUserCoupon = z.infer<typeof adminUserCoupon>;

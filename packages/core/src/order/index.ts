@@ -2,6 +2,7 @@
 // sale has to be committed first (see `order.stock.hooks.ts`).
 import { installStockCommitHook } from './order.stock.hooks';
 import { installFulfilmentHooks } from './order.fulfil.effects';
+import { installCheckoutEffects } from './order.checkout.service';
 import { orderFacts } from './order.facts.repo';
 import { orderStateMachine } from './order.state-machine';
 import { registerOrderFacts, registerOrderStateMachine } from './ports';
@@ -52,6 +53,7 @@ export function registerOrderDomain(): void {
   registerOrderFacts(orderFacts);
   installStockCommitHook();
   installFulfilmentHooks();
+  installCheckoutEffects();
   // 工作台's 待付款 / 待发货 / 待售后 cards.
   registerDashboardContributor(orderDashboardContributor);
 }
@@ -117,6 +119,7 @@ export {
   myShipmentTracking,
   receiveOrder,
   shipOrder,
+  reconcileRefundFulfilment,
   shipmentsOfOrder,
   sweepAutoReceive,
   sweepCompletions,

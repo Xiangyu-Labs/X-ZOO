@@ -72,8 +72,8 @@ export async function detail(ctx: Ctx, params: { id: string }): Promise<AdminArt
 }
 
 export async function create(ctx: Ctx, body: ArticleForm): Promise<AdminArticleDetail> {
-  await assertCategory(ctx, body.categoryId);
   const id = await ctx.withTx(async (tx) => {
+    await assertCategory(tx, body.categoryId);
     const row = await insertOrFail(tx, ctx, body);
     await repo.upsertContent(tx, row.id, sanitizeHtml(body.contentHtml));
     return row.id;
@@ -89,9 +89,9 @@ export async function update(
   const id = fromId(params.id);
   const existing = await repo.findArticle(ctx.db, id);
   if (existing === null) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
-  await assertCategory(ctx, body.categoryId);
 
   await ctx.withTx(async (tx) => {
+    await assertCategory(tx, body.categoryId);
     try {
       const row = await repo.updateArticle(tx, id, {
         ...values(body),
@@ -232,10 +232,10 @@ function publishedAt(status: ArticleStatus, current: Date | null, ctx: Ctx): Dat
   return current ?? ctx.clock.now();
 }
 
-async function assertCategory(ctx: Ctx, categoryId: string | null): Promise<void> {
+async function assertCategory(tx: Tx, categoryId: string | null): Promise<void> {
   if (categoryId === null) return;
-  const category = await repo.findCategory(ctx.db, fromId(categoryId));
-  if (category === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
+  const [category] = await repo.lockCategories(tx, [fromId(categoryId)]);
+  if (!category) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
 }
 
 async function product(ctx: Ctx, row: repo.ArticleRow): Promise<ArticleProduct | null> {

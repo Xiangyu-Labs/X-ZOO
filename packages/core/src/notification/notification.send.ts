@@ -242,6 +242,8 @@ export function outcomeOfThrown(channel: NotificationChannel, error: unknown): C
 
 /** The in-app channel's `failed` reason; the database's own error goes to the log. */
 export const IN_APP_WRITE_FAILED = 'in-app write failed';
+export const DELIVERY_UNCERTAIN = 'delivery unconfirmed';
+export const DELIVERY_IN_PROGRESS = 'delivery in progress';
 
 /**
  * Every `skipped` reason this file and the fan-out produce, as an operator
@@ -262,6 +264,8 @@ const SKIP_REASONS: Record<string, string> = {
   'no rendered fields': '字段映射渲染后全是空的，没有可发送的内容',
   'no sms provider registered': '没有配置短信服务商（系统设置 → 短信）',
   'user has no phone': '该会员没有绑定手机号',
+  [DELIVERY_UNCERTAIN]: '发送结果待确认，请先核对服务商记录，系统不会自动重复发送',
+  [DELIVERY_IN_PROGRESS]: '正在等待服务商确认，稍后再查看',
   [IN_APP_WRITE_FAILED]: '站内信没能写入（数据库暂时不可用）',
 };
 

@@ -8,7 +8,7 @@ import {
   notificationAdminUnreadCount,
 } from '@shop/contracts/notification/notification.admin.contract';
 
-import { on, stubRoutes, type StubCall } from '@/test/api';
+import { on, respondWithError, stubRoutes, type StubCall } from '@/test/api';
 
 import { configureApi, resetApiConfig } from '../api';
 import { useNotificationStream } from './use-notification-stream';
@@ -53,6 +53,7 @@ const original = globalThis.EventSource;
 let calls: StubCall[];
 let inbox: { id: string; title: string; content: string; createdAt: string; code: string }[];
 let unread: number;
+let rejectReads: boolean;
 
 beforeEach(() => {
   FakeEventSource.instances = [];
@@ -68,6 +69,7 @@ beforeEach(() => {
     },
   ];
   unread = 3;
+  rejectReads = false;
   configureApi({ validateResponses: true });
   calls = stubRoutes([
     on(notificationAdminUnreadCount, () => ({ unread })),
@@ -81,8 +83,16 @@ beforeEach(() => {
       page: 1,
       pageSize: 50,
     })),
-    on(notificationAdminMarkRead, { marked: 1 }),
-    on(notificationAdminMarkAllRead, { marked: 1 }),
+    on(notificationAdminMarkRead, () =>
+      rejectReads
+        ? respondWithError(500, { code: 'INTERNAL', message: '暂不可用' })
+        : { marked: 1 },
+    ),
+    on(notificationAdminMarkAllRead, () =>
+      rejectReads
+        ? respondWithError(500, { code: 'INTERNAL', message: '暂不可用' })
+        : { marked: 1 },
+    ),
   ]);
 });
 
@@ -150,6 +160,51 @@ describe('useNotificationStream', () => {
     });
     expect(result.current.notifications.map((item) => item.id)).toEqual(['12', '11']);
   });
+
+  it('keeps the 51st unread beyond the display window and corrects it on reconnect', async () => {
+    inbox = Array.from({ length: 50 }, (_, i) => ({ ...inbox[0]!, id: String(i + 1) }));
+    unread = 50;
+    const { result } = renderHook(() => useNotificationStream('/stream'));
+    await waitFor(() => expect(result.current.unreadCount).toBe(50));
+    act(() =>
+      FakeEventSource.instances[0]!.emit(
+        'notification',
+        JSON.stringify({
+          id: '51',
+          type: 'admin_order_paid',
+          title: '新订单',
+          body: '已付款',
+          createdAt: '2026-09-23T12:00:00.000Z',
+        }),
+      ),
+    );
+    expect(result.current.notifications).toHaveLength(50);
+    expect(result.current.unreadCount).toBe(51);
+    act(() => {
+      for (const item of result.current.notifications) result.current.markRead(item.id);
+    });
+    expect(result.current.unreadCount).toBe(1);
+    inbox = [];
+    unread = 0;
+    act(() => result.current.reconnect());
+    await waitFor(() => expect(result.current.unreadCount).toBe(0));
+  });
+
+  it.each(['one', 'all'])(
+    'restores the server total after a failed %s mark-read',
+    async (action) => {
+      const { result } = renderHook(() => useNotificationStream('/stream'));
+      await waitFor(() => expect(result.current.unreadCount).toBe(3));
+      rejectReads = true;
+      unread = 5;
+      act(() => (action === 'one' ? result.current.markRead('11') : result.current.markAllRead()));
+      expect(result.current.unreadCount).toBe(action === 'one' ? 2 : 0);
+      await waitFor(() => expect(result.current.unreadCount).toBe(5));
+      act(() => result.current.markRead('11'));
+      expect(result.current.unreadCount).toBe(4);
+      await waitFor(() => expect(result.current.unreadCount).toBe(5));
+    },
+  );
 
   it('marks one read, and all read, on the server', async () => {
     const { result } = renderHook(() => useNotificationStream('/admin-api/notifications/stream'));

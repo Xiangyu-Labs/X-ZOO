@@ -61,10 +61,12 @@ export function checkoutBody(
 
 export const useCheckoutDraft = create<{
   draft: CheckoutDraft | null;
+  revision: number;
   setDraft: (draft: CheckoutDraft | null) => void;
 }>()((set) => ({
   draft: null,
-  setDraft: (draft) => set({ draft }),
+  revision: 0,
+  setDraft: (draft) => set((state) => ({ draft, revision: state.revision + 1 })),
 }));
 
 /** Client-generated, unique per submit attempt (`checkoutCreateBody.idempotencyKey`). */

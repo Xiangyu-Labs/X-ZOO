@@ -32,7 +32,7 @@ import { errorMessage } from '@/lib/error-message';
 
 export type Session =
   | { status: 'idle' }
-  | { status: 'signing-in' }
+  | { status: 'signing-in'; renewingFor?: string | null }
   | { status: 'signed-in'; token: string }
   | { status: 'phone-required'; bindToken: string }
   | { status: 'failed'; message: string }
@@ -70,6 +70,19 @@ function current(): Session {
 export function currentToken(): string | null {
   const session = current();
   return session.status === 'signed-in' ? session.token : null;
+}
+
+/**
+ * An in-memory form may outlive a silent renewal only for the same known
+ * account. A legacy session with no recorded owner is never replayed.
+ */
+export function sessionScope(session: Session): string {
+  if (session.status === 'signed-in') {
+    const owner = ownerOf(session.token);
+    return owner ? `user:${owner}` : 'legacy';
+  }
+  if (session.status === 'signing-in' && session.renewingFor) return `user:${session.renewingFor}`;
+  return 'guest';
 }
 
 /** Whether the shopper is signed in (a hook). */
@@ -206,16 +219,22 @@ function renew(): Promise<Renewal> {
     const before = currentToken();
     const owner = before ? ownerOf(before) : null;
     forgetStored();
-    set({ status: 'signing-in' });
+    const pending: Session = { status: 'signing-in', renewingFor: owner };
+    set(pending);
     let result: WechatLoginResult;
     try {
       const code = await platform.login();
       result = await api.call('auth.miniLogin', { body: { code } });
     } catch (error) {
-      set({ status: 'failed', message: messageOf(error) });
+      if (current() === pending) set({ status: 'failed', message: messageOf(error) });
       return { token: null, accountChanged: false };
     }
     const session = result.status === 'signed-in' ? result.session : null;
+    // A sign-out or explicit login completed while WeChat was answering.
+    if (current() !== pending) {
+      if (session && session.token !== currentToken()) revoke(session.token);
+      return { token: null, accountChanged: false };
+    }
     if (session && (owner === null || session.user.id !== owner)) {
       revoke(session.token);
       set({ status: 'signed-out' });
@@ -467,17 +486,29 @@ export async function requireLogin(redirect?: StorefrontRoute): Promise<boolean>
 
 /**
  * Sign out (auth.md「退出」): revoke the token on the server, forget it here. `everywhere`
- * revokes every device's session. A server failure still signs out locally.
+ * revokes every device's session. Keep the local login for retry if revocation is not confirmed.
  */
 export async function logout({ everywhere = false }: { everywhere?: boolean } = {}): Promise<void> {
-  if (current().status === 'signed-in') {
+  const before = currentToken();
+  if (everywhere) {
+    if (!before) throw new Error('请先登录后重试');
+    // Unlike a local logout this cannot succeed offline.
+    await api.call('auth.logoutEverywhere');
+  } else if (before) {
     try {
-      if (everywhere) await api.call('auth.logoutEverywhere');
-      else await api.call('auth.logout');
+      await api.call('auth.logout');
     } catch {
-      // The token may already be dead; signing out locally is what the shopper asked for.
+      // Still sign out on this device.
     }
   }
+  const active = currentToken();
+  if (
+    active &&
+    before &&
+    active !== before &&
+    (!ownerOf(before) || ownerOf(active) !== ownerOf(before))
+  )
+    return;
   forgetStored();
   clearSessionNotice();
   signInHint = null;

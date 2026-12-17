@@ -70,7 +70,8 @@ export function lineRefundAmount(line: RefundableLineInput, quantity: number): M
 
   const shares = unitShares(line);
   let sum = Money.ZERO;
-  for (let i = 0; i < quantity; i += 1) sum = sum.add(shares[i] ?? Money.ZERO);
+  for (let i = 0; i < quantity; i += 1)
+    sum = sum.add(shares[line.refundedQuantity + i] ?? Money.ZERO);
   // Never promise more than is actually left on the line.
   return sum.lte(left) ? sum : left;
 }

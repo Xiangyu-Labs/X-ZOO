@@ -29,12 +29,9 @@ import { clientIp } from './request-meta';
  * the permission check and the audit row are exactly the console's.
  */
 
-/**
- * A path or query value. It ends up as URL text either way, so the schema
- * says `string` — one plain type, which every client's schema dialect takes —
- * and a model that sends `12` or `true` is coerced rather than refused.
- */
-const URL_VALUE = z.coerce.string();
+// Only URL scalars here. Coercion of arbitrary values to strings would
+// collapse arrays into comma lists before the serializer can repeat the key.
+const URL_VALUE = z.union([z.string(), z.number(), z.boolean()]);
 
 const domainList = Object.entries(DOMAIN_LABELS)
   .map(([key, label]) => `${key}=${label}`)
@@ -127,7 +124,7 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
           .optional()
           .describe('路径参数，例如 { "id": "12" }'),
         query: z
-          .record(z.string(), z.union([URL_VALUE, z.array(URL_VALUE)]))
+          .record(z.string(), z.union([z.array(URL_VALUE), URL_VALUE]))
           .optional()
           .describe('查询参数，GET 列表的筛选、分页'),
         body: z

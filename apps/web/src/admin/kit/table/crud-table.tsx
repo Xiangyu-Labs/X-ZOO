@@ -50,6 +50,8 @@ export interface CardRenderContext {
 export interface ToolbarContext {
   /** The filter bar's values as query keys, without paging, sorting or `fixedQuery`. */
   filters: Record<string, unknown>;
+  /** The actual request including fixed filters and sorting, excluding pagination. */
+  effectiveQuery: Record<string, unknown>;
   /** Rows the filters match; `undefined` while the list for these filters is loading. */
   total: number | undefined;
 }
@@ -213,7 +215,7 @@ function CrudTableInner<R extends AnyRouteDef, T>({
   // what the table lists (a status tab passes `fixedQuery`), page 3 of 待发货
   // is not page 3 of 已完成: go back to 1 — in this render, so the old page is
   // never requested for the new list, and in the URL just after.
-  const fixedSignature = JSON.stringify(stableInput(fixedQuery ?? {}));
+  const fixedSignature = JSON.stringify(stableInput({ route: route.id, params, fixedQuery }));
   const [listedUnder, setListedUnder] = useState(fixedSignature);
   const [resetting, setResetting] = useState(false);
   if (listedUnder !== fixedSignature) {
@@ -247,8 +249,8 @@ function CrudTableInner<R extends AnyRouteDef, T>({
     return built;
   }, [filters, filterValues]);
 
-  const query = useMemo(() => {
-    const built: Record<string, unknown> = { page, pageSize, ...fixedQuery, ...filterQuery };
+  const effectiveQuery = useMemo(() => {
+    const built: Record<string, unknown> = { ...fixedQuery, ...filterQuery };
     if (sortRaw) {
       const [field, order] = sortRaw.split(':');
       if (field && (order === 'asc' || order === 'desc')) {
@@ -257,7 +259,11 @@ function CrudTableInner<R extends AnyRouteDef, T>({
       }
     }
     return built;
-  }, [page, pageSize, fixedQuery, filterQuery, sortRaw, sortKeys]);
+  }, [fixedQuery, filterQuery, sortRaw, sortKeys]);
+  const query = useMemo(
+    () => ({ page, pageSize, ...effectiveQuery }),
+    [page, pageSize, effectiveQuery],
+  );
 
   const result = useRouteQuery(
     route,
@@ -268,8 +274,8 @@ function CrudTableInner<R extends AnyRouteDef, T>({
   const data = result.data as { items: T[]; total: number } | undefined;
 
   useEffect(() => {
-    if (result.data) onData?.(result.data);
-  }, [result.data, onData]);
+    if (result.data && !result.isPlaceholderData) onData?.(result.data);
+  }, [result.data, result.isPlaceholderData, onData]);
 
   // Deleting the last rows of the last page leaves an empty page past the end:
   // step back to the last page that has rows instead of showing 暂无数据 over
@@ -281,25 +287,25 @@ function CrudTableInner<R extends AnyRouteDef, T>({
     if (pastTheEnd) write({ [key('page')]: String(lastPage) });
   }, [pastTheEnd, lastPage, write, key]);
 
-  // Selection belongs to one page of results. Rather than clearing it in an
-  // effect when the page or the filters move, it is stamped with the query it
-  // was made against and simply stops applying — no extra render.
-  const querySignature = `${page}|${pageSize}|${sortRaw ?? ''}|${JSON.stringify(filterValues)}`;
-  const [selection, setSelection] = useState<{
-    signature: string;
-    keys: React.Key[];
-    rows: T[];
-  }>({ signature: querySignature, keys: [], rows: [] });
-
-  const current = selection.signature === querySignature ? selection : null;
-  const selectedRowKeys = current?.keys ?? [];
-  const selectedRows = current?.rows ?? [];
+  // A selection belongs to one complete request, including a parent-supplied
+  // attachment folder or path parameter. Forget it on a switch, even A → B → A.
+  const querySignature = JSON.stringify(stableInput({ route: route.id, params, query }));
+  const [selection, setSelection] = useState<{ signature: string; keys: React.Key[] }>({
+    signature: querySignature,
+    keys: [],
+  });
+  if (selection.signature !== querySignature) setSelection({ signature: querySignature, keys: [] });
   const clearSelection = useCallback(
-    () => setSelection({ signature: querySignature, keys: [], rows: [] }),
+    () => setSelection({ signature: querySignature, keys: [] }),
     [querySignature],
   );
 
-  const selectable = batchActions !== undefined;
+  const selectable =
+    batchActions !== undefined &&
+    data !== undefined &&
+    !result.isFetching &&
+    !result.isPlaceholderData &&
+    !result.isError;
   const keyOf = useCallback(
     (row: T): React.Key =>
       typeof rowKey === 'function' ? rowKey(row) : (row[rowKey] as React.Key),
@@ -307,25 +313,31 @@ function CrudTableInner<R extends AnyRouteDef, T>({
   );
   const pageRows = data?.items ?? [];
   const pageKeys = pageRows.map(keyOf);
+  // Refetches can remove items or change their contents under the same key.
+  const selectedRows =
+    selectable && selection.signature === querySignature
+      ? pageRows.filter((row) => selection.keys.includes(keyOf(row)))
+      : [];
+  const selectedRowKeys = selectedRows.map(keyOf);
   const allSelected =
     selectable && pageKeys.length > 0 && pageKeys.every((key) => selectedRowKeys.includes(key));
   const someSelected = selectable && pageKeys.some((key) => selectedRowKeys.includes(key));
 
   const toggleRow = (row: T): void => {
+    if (!selectable) return;
     const key = keyOf(row);
     const exists = selectedRowKeys.includes(key);
     setSelection({
       signature: querySignature,
       keys: exists ? selectedRowKeys.filter((entry) => entry !== key) : [...selectedRowKeys, key],
-      rows: exists ? selectedRows.filter((entry) => keyOf(entry) !== key) : [...selectedRows, row],
     });
   };
 
   const toggleAll = (): void => {
+    if (!selectable) return;
     setSelection({
       signature: querySignature,
       keys: allSelected ? [] : pageKeys,
-      rows: allSelected ? [] : pageRows,
     });
   };
 
@@ -375,6 +387,7 @@ function CrudTableInner<R extends AnyRouteDef, T>({
         {typeof toolbar === 'function'
           ? toolbar({
               filters: filterQuery,
+              effectiveQuery,
               // A placeholder is the previous filters' page: its total is not these filters'.
               total: data && !result.isPlaceholderData ? data.total : undefined,
             })
@@ -487,12 +500,12 @@ function CrudTableInner<R extends AnyRouteDef, T>({
             ),
           }}
           scroll={{ x: Math.max(scrollX ?? 0, columnsWidth(columns, selectable)) }}
-          {...(batchActions
+          {...(selectable
             ? {
                 rowSelection: {
                   selectedRowKeys,
-                  onChange: (keys: React.Key[], rows: T[]) =>
-                    setSelection({ signature: querySignature, keys, rows }),
+                  onChange: (keys: React.Key[]) =>
+                    setSelection({ signature: querySignature, keys }),
                 },
               }
             : {})}

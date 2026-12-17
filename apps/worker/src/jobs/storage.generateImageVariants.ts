@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { id } from '@shop/contracts/conventions';
-import { GENERATE_IMAGE_VARIANTS_JOB, generateImageVariants } from '@shop/core/storage';
+import {
+  GENERATE_IMAGE_VARIANTS_JOB,
+  generateImageVariants,
+  IMAGE_VARIANT_ATTEMPTS,
+} from '@shop/core/storage';
 import { defineJob } from '../define-job';
 
 /**
@@ -24,7 +28,7 @@ export default defineJob({
     force: z.boolean().default(false),
   }),
   concurrency: 1,
-  attempts: 3,
+  attempts: IMAGE_VARIANT_ATTEMPTS,
   handler: async (ctx, payload) => {
     const report = await generateImageVariants(ctx, payload);
     if (report.written.length > 0) ctx.logger.debug(report, 'wrote image variants');

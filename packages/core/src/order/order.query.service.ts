@@ -163,7 +163,11 @@ export async function detailOf(
   const invoices = await listOpenInvoiceStatuses(ctx.db, [row.id]);
   const hasOpenInvoice = invoices.some((i) => i.status === 'requested' || i.status === 'issued');
   const openRefund = await repo.orderHasOpenRefund(ctx.db, row.id);
-  const windowDays = await aftersaleWindowDays(ctx);
+  // Only received/completed orders depend on that setting. In particular
+  // a just-committed checkout must not need a second Redis round-trip to
+  // produce its success response when the scheduling queue is unavailable.
+  const windowDays =
+    row.status === 'received' || row.status === 'completed' ? await aftersaleWindowDays(ctx) : 0;
   return {
     ...toDetail(
       row,

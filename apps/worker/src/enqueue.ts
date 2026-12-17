@@ -79,7 +79,8 @@ export async function enqueueCommand(
   connection.on('error', (err) => out.error(err instanceof Error ? err.message : String(err)));
   const queue = createBullQueue({ connection, queueName: env.QUEUE_NAME });
   try {
-    await queue.enqueue(plan.jobName, plan.payload);
+    const attempts = indexJobs(jobs).get(plan.jobName)?.attempts;
+    await queue.enqueue(plan.jobName, plan.payload, attempts === undefined ? {} : { attempts });
     out.log(`已入队: ${plan.jobName} ${JSON.stringify(plan.payload)}`);
     return 0;
   } finally {

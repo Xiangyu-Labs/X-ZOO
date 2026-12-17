@@ -1,4 +1,4 @@
-import type { DbOrTx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import { articleCategories, articleContents, articles } from '@shop/db/schema/cms';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { containsPattern } from '../kernel/like';
@@ -70,6 +70,18 @@ export async function findCategory(db: DbOrTx, id: number): Promise<CategoryRow 
     .where(and(eq(articleCategories.id, id), liveCategory))
     .limit(1);
   return rows[0] ?? null;
+}
+
+// A foreign key cannot protect a logical deletion. All writers lock live
+// category rows in the same order, then validate and write in this transaction.
+export async function lockCategories(tx: Tx, ids: readonly number[]): Promise<CategoryRow[]> {
+  if (!ids.length) return [];
+  return tx
+    .select()
+    .from(articleCategories)
+    .where(and(inArray(articleCategories.id, [...ids]), liveCategory))
+    .orderBy(asc(articleCategories.id))
+    .for('update');
 }
 
 export async function categoryArticleCount(db: DbOrTx, id: number): Promise<number> {

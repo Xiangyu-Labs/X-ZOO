@@ -7,13 +7,13 @@
 #
 # Replacing containers never changes database contents. `--restore` is the one
 # thing in this directory that does, it is never implied, and it prints what it
-# is about to overwrite and requires `--yes` to proceed unattended. Image
+# is about to replace and requires `--yes` to proceed unattended. Image
 # rollback and data recovery are separate operations and this script reports
 # them separately.
 #
 # `--last-upgrade` also puts `REVISION` back to the release that upgrade
 # replaced, so `shop status` keeps naming what is actually running. With
-# explicit images there is no release to name, and `REVISION` is left alone.
+# explicit images there is no verified release to name, so clear that marker.
 #
 # Exit codes: 0 rolled back · 1 the target did not come up (the previously
 #             running images were restored) · 2 misuse · 3 needs a human.
@@ -25,6 +25,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/../common.sh"
 # shellcheck source=../readiness.sh
 . "$here/../readiness.sh"
+# shellcheck source=../recovery.sh
+. "$here/../recovery.sh"
 
 use_manifest=0
 web_target=''
@@ -72,6 +74,8 @@ done
 require_settings
 
 backup_dir="$(backup_dir)"
+mkdir -p "$backup_dir"
+chmod 700 "$backup_dir"
 
 declare -A want_ref want_id
 manifest=''
@@ -138,13 +142,42 @@ settings_backup="$backup_dir/deployment.env.rollback-$(date -u +%Y%m%dT%H%M%SZ)-
 cp -p "$settings" "$settings_backup"
 chmod 600 "$settings_backup"
 
-set_setting NEXT_WEB_IMAGE "${want_ref[web]}"
-set_setting NEXT_WORKER_IMAGE "${want_ref[worker]}"
-set_setting NEXT_EDGE_IMAGE "${want_ref[edge]}"
+revision=''
+app_version=''
+if [ -n "$manifest" ]; then
+  revision="$(sed -n 's/^previous_revision=//p' "$manifest" | tail -n1)"
+  app_version="$(sed -n 's/^previous_app_version=//p' "$manifest" | tail -n1)"
+fi
+[[ "$app_version" =~ ^[A-Za-z0-9._+-]+$ ]] || app_version=unknown
+
+token="$(date -u +%Y%m%d%H%M%S)_$$"
+candidate="shop_restore_$token"
+saved="shop_original_$token"
+switched=0
+if [ -n "$restore_file" ]; then
+  test -s "$restore_file" || die "the dump is missing or empty: $restore_file"
+  gzip -t -- "$restore_file" || die "the dump is not a complete gzip stream: $restore_file"
+  warn "About to replace the live database with $restore_file."
+  warn "Writes since that dump will only exist in the retained database $saved."
+  if [ "$assume_yes" -ne 1 ]; then
+    printf 'Type the word restore to continue: '
+    read -r answer
+    [ "$answer" = 'restore' ] || die 'not confirmed; the database was not touched'
+  fi
+  stage_restore "$restore_file" "$candidate" || die 'the dump failed validation; the live database and images are unchanged'
+fi
 
 undo() {
   warn 'the rollback target did not come up; returning to what was running'
-  cp -p "$settings_backup" "$settings"
+  if [ "$switched" -eq 1 ]; then
+    warn "returning to $saved; keeping the rejected database as shop_failed_$token"
+    # shellcheck disable=SC2086
+    if ! compose stop $APP_SERVICES >/dev/null || ! swap_database "$saved" "shop_failed_$token"; then
+      warn "could not switch back to $saved. Keep writers stopped; human recovery required."
+      exit 3
+    fi
+  fi
+  cp -p "$settings_backup" "$settings" || exit 3
   compose up -d --wait --wait-timeout 240 >/dev/null 2>&1 || {
     warn 'that did not come up either. The stack needs a human.'
     exit 3
@@ -159,8 +192,26 @@ undo() {
       exit 3
     }
   done
+  readiness_gate || exit 3
   exit 1
 }
+
+if [ -n "$restore_file" ]; then
+  say 'stopping the application services'
+  # shellcheck disable=SC2086
+  compose stop $APP_SERVICES >/dev/null || undo
+  safety="$backup_dir/pre-restore-$token.sql.gz"
+  say "taking a safety dump first: $safety"
+  bash "$here/backup.sh" --out "$safety" --no-verify >/dev/null || undo
+  say "switching databases; the original will be retained as $saved"
+  swap_database "$candidate" "$saved" || undo
+  switched=1
+fi
+
+set_setting NEXT_WEB_IMAGE "${want_ref[web]}" || undo
+set_setting NEXT_WORKER_IMAGE "${want_ref[worker]}" || undo
+set_setting NEXT_EDGE_IMAGE "${want_ref[edge]}" || undo
+set_setting APP_VERSION "$app_version" || undo
 
 say 'starting the rollback target'
 compose up -d --wait --wait-timeout 300 >/dev/null || undo
@@ -169,54 +220,21 @@ for service in $APP_SERVICES; do
 done
 readiness_gate || undo
 
-say ''
+if [ -n "$revision" ]; then
+  printf '%s\n' "$revision" >"$deploy_root/REVISION.rollback" || undo
+  mv -f "$deploy_root/REVISION.rollback" "$deploy_root/REVISION" || undo
+  say "  REVISION -> $revision"
+else
+  rm -f "$deploy_root/REVISION" || undo
+  say '  REVISION unknown: no verified release for these images'
+fi
 say 'rolled back:'
 for service in $APP_SERVICES; do
   say "  $service -> ${want_ref[$service]}"
 done
-if [ -n "$manifest" ] && grep -q '^previous_revision=' "$manifest"; then
-  revision="$(sed -n 's/^previous_revision=//p' "$manifest" | tail -n1)"
-  if [ -n "$revision" ]; then
-    printf '%s\n' "$revision" >"$deploy_root/REVISION"
-    say "  REVISION -> $revision"
-  elif [ -e "$deploy_root/REVISION" ]; then
-    rm -f "$deploy_root/REVISION"
-    say '  REVISION removed: the upgrade it undid was the first recorded release'
-  fi
-fi
-
-# --- data recovery, only when asked ------------------------------------------
-if [ -n "$restore_file" ]; then
-  test -s "$restore_file" || die "the dump is missing or empty: $restore_file"
-  gzip -t "$restore_file" || die "the dump is not a complete gzip stream: $restore_file"
-  say ''
-  warn "About to restore $restore_file over the live database."
-  warn 'Every row written since that dump will be gone. This cannot be undone.'
-  if [ "$assume_yes" -ne 1 ]; then
-    printf 'Type the word restore to continue: '
-    read -r answer
-    [ "$answer" = 'restore' ] || die 'not confirmed; the database was not touched'
-  fi
-  # Writers first: a restore racing the application is a restore that ends in a
-  # state neither the dump nor the live database ever had.
-  say 'stopping the application services'
-  # shellcheck disable=SC2086  # deliberate word splitting: a list of services.
-  compose stop $APP_SERVICES >/dev/null
-  safety="$backup_dir/pre-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$.sql.gz"
-  say "taking a safety dump first: $safety"
-  bash "$here/backup.sh" --out "$safety" --no-verify >/dev/null ||
-    die 'could not take a safety dump; the database was not touched'
-  say 'restoring'
-  # The dump carries `--clean --if-exists`, so it drops what it is replacing.
-  # shellcheck disable=SC2016  # expanded inside the container, on purpose.
-  if ! gzip -dc "$restore_file" | compose exec -T postgres sh -c \
-    'exec psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null; then
-    warn "the restore FAILED. The safety dump of the state before it is $safety"
-    exit 3
-  fi
-  compose up -d --wait --wait-timeout 300 >/dev/null || undo
-  readiness_gate || undo
-  say "database restored from $restore_file (safety dump: $safety)"
+say "  APP_VERSION -> $app_version"
+if [ "$switched" -eq 1 ]; then
+  say "database restored from $restore_file (previous: $saved; safety dump: $safety)"
 else
   say 'Database contents were not changed by this script.'
 fi

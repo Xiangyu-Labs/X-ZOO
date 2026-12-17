@@ -55,6 +55,17 @@ describe('input', () => {
     void client.call('catalog.productList', { query: { nope: 1 } });
   });
 
+  it('requires even an empty JSON body unless the contract defaults it', () => {
+    expectTypeOf<RequiresInput<'notification.myMarkAllRead'>>().toEqualTypeOf<true>();
+    // @ts-expect-error an absent request body does not parse as {}
+    void client.call('notification.myMarkAllRead');
+    // @ts-expect-error an id does not replace the required JSON body
+    void client.call('notification.myMarkRead', { params: { id: '1' } });
+    void client.call('notification.myMarkAllRead', { body: {} });
+    void client.call('notification.myMarkRead', { params: { id: '1' }, body: {} });
+    void client.call('user.addressSetDefault', { params: { id: '1' } });
+  });
+
   it('refuses a part the route does not declare', () => {
     // @ts-expect-error cart.count takes no body
     void client.call('cart.count', { body: { a: 1 } });

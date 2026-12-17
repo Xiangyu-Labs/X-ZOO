@@ -64,7 +64,9 @@ export function toInstant(value: Dayjs | Date | null | undefined): string | unde
  * wall clock is taken as it stands and placed in Shanghai.
  *
  * `snap` moves it to the first or last second of its day: an end date a person
- * picks means the end of that day (至 9 月 30 日 includes the 30th).
+ * picks means the end of that day (至 9 月 30 日 includes the 30th). The
+ * date-only list filters interpret this wire value as an exclusive upper
+ * bound at the following midnight (`throughFilterEnd`), including fractions.
  */
 export function pickerToInstant(
   value: Dayjs | null | undefined,

@@ -1,6 +1,15 @@
 @use '../../ui/tokens' as *;
 
 .product {
+  &__back-to-top {
+    position: fixed;
+    right: $space-5;
+    bottom: calc(#{$bar-height + $space-5} + env(safe-area-inset-bottom));
+    z-index: $z-sticky;
+    border-radius: $radius-pill;
+    box-shadow: $shadow-float;
+  }
+
   &__gallery {
     position: relative;
     background: var(--color-surface);

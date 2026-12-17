@@ -616,6 +616,55 @@ describe('products', () => {
         })),
       });
 
+    it('#125 — moves the default to a retained row when the first value is deleted', async () => {
+      const product = await makeProduct(
+        asAdmin(),
+        sizes([
+          { value: 'M', stock: 10 },
+          { value: 'L', stock: 4 },
+        ]),
+      );
+      const large = product.skus[1]!;
+      const edited = await service.adminProductUpdate(
+        asAdmin(),
+        { id: product.id },
+        {
+          ...sizes([{ value: 'L', stock: 4, expectedStock: 4 }]),
+          categoryIds: product.categoryIds,
+        },
+      );
+      expect(edited.skus).toMatchObject([
+        { id: large.id, skuCode: large.skuCode, isDefault: true, stock: 4 },
+      ]);
+    });
+
+    it('#126 — relabels saved values in place even when their old names are exchanged', async () => {
+      const product = await makeProduct(
+        asAdmin(),
+        sizes([
+          { value: 'M', stock: 10 },
+          { value: 'L', stock: 4 },
+        ]),
+      );
+      const next = sizes([
+        { value: 'L', stock: 10, expectedStock: 10 },
+        { value: 'M', stock: 4, expectedStock: 4 },
+      ]);
+      const edited = await service.adminProductUpdate(
+        asAdmin(),
+        { id: product.id },
+        {
+          ...next,
+          categoryIds: product.categoryIds,
+          skus: next.skus.map((sku, i) => ({ ...sku, skuCode: product.skus[i]!.skuCode })),
+        },
+      );
+      expect(edited.skus).toMatchObject([
+        { id: product.skus[0]!.id, specText: 'L', stock: 10 },
+        { id: product.skus[1]!.id, specText: 'M', stock: 4 },
+      ]);
+    });
+
     async function soldThree() {
       const product = await makeProduct(asAdmin(), sizes([{ value: 'M', stock: 10 }]));
       const skuId = Number(product.skus[0]!.id);
@@ -681,7 +730,7 @@ describe('products', () => {
           specValues: { 尺码: value },
           price: '99.00',
           stock: 5,
-          isDefault: index === 0,
+          isDefault: index === 1,
           isVisible: true,
           sortOrder: index,
         })),
@@ -716,6 +765,8 @@ describe('products', () => {
         }),
       ),
     ).rejects.toMatchObject({ code: 'CATALOG_SKU_IN_USE' });
+    // The demotion and all other writes roll back when a historical order needs XL.
+    expect(await repo.findSku(harness.ctx.db, Number(xl.id))).toMatchObject({ isDefault: true });
   });
 
   it('refuses a duplicate SPU', async () => {

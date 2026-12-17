@@ -57,7 +57,7 @@ export interface TestDatabase {
  */
 export async function createTestDatabase(): Promise<TestDatabase> {
   const adminUrl = pgAdminUrl();
-  const template = process.env.SHOP_TEST_TEMPLATE ?? 'shop_template';
+  const template = requireEnv('SHOP_TEST_TEMPLATE');
   const name = `shop_t_${randomBytes(6).toString('hex')}`;
 
   const admin = new pg.Client({ connectionString: adminUrl });
@@ -109,9 +109,15 @@ export async function createTestDatabase(): Promise<TestDatabase> {
  * let two workers share a counter.
  */
 export function createTestRedis(): Redis {
-  const workerId = Number(process.env.VITEST_POOL_ID ?? process.env.VITEST_WORKER_ID ?? 1);
-  const index = Number.isFinite(workerId) ? Math.abs(workerId) % 16 : 0;
-  return new Redis(redisUrl(), { db: index, maxRetriesPerRequest: null, lazyConnect: false });
+  requireEnv('SHOP_TEST_TEMPLATE');
+  const index = Number(process.env.VITEST_POOL_ID ?? process.env.VITEST_WORKER_ID ?? 1);
+  // Do not silently wrap two live workers onto the same destructive FLUSHDB.
+  if (!Number.isInteger(index) || index < 1 || index > 15)
+    throw new Error('The test harness requires Redis worker slots 1–15; lower --maxWorkers.');
+  const url = new URL(redisUrl());
+  url.pathname = '/' + index;
+  url.searchParams.delete('db');
+  return new Redis(url.href, { db: index, maxRetriesPerRequest: null, lazyConnect: false });
 }
 
 export async function flushTestRedis(redis: Redis): Promise<void> {

@@ -6,6 +6,11 @@ import { useState } from 'react';
 import { normaliseMoney } from '../money';
 import { defined } from '../props';
 
+// Punctuation on its own is an unfinished amount, never a free item.
+function amount(text: string): string | undefined {
+  return /\d/.test(text) ? normaliseMoney(text) : undefined;
+}
+
 export interface MoneyInputProps {
   /** Decimal money string, e.g. `"12.00"`. `undefined` = empty. */
   value?: string | undefined;
@@ -54,7 +59,7 @@ export function MoneyInput({
   // the committed value we show the raw text (so `"12."` survives a keystroke);
   // when the value changes from outside (form reset, record loaded) the raw text
   // is simply no longer what we render. No effect, no cascading render.
-  const text = normaliseMoney(raw) === value ? raw : (value ?? '');
+  const text = amount(raw) === (value || undefined) ? raw : (value ?? '');
 
   const pattern = allowNegative ? /^-?\d*(\.\d{0,2})?$/ : /^\d*(\.\d{0,2})?$/;
 
@@ -70,12 +75,11 @@ export function MoneyInput({
         const next = event.target.value.trim();
         if (next !== '' && !pattern.test(next)) return;
         setRaw(next);
-        // Emit only well-formed intermediate values; `"12."` stays local.
-        if (next === '') onChange?.(undefined);
-        else if (/^-?\d+(\.\d{1,2})?$/.test(next)) onChange?.(normaliseMoney(next));
+        // Backspacing from 12.30 through 12. must commit 12.00, not redisplay 12.30.
+        onChange?.(amount(next));
       }}
       onBlur={() => {
-        const normalised = normaliseMoney(text);
+        const normalised = amount(text);
         setRaw(normalised ?? '');
         onChange?.(normalised);
         onBlur?.();

@@ -2,8 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { cartItems } from '@shop/db/schema/cart';
 import { productSkus, productVirtualCards, products } from '@shop/db/schema/catalog';
-import { couponTemplates, userCoupons } from '@shop/db/schema/coupon';
-import { refunds } from '@shop/db/schema/refund';
+import { couponTemplates, productGiftCoupons, userCoupons } from '@shop/db/schema/coupon';
+import { refunds, refundItems } from '@shop/db/schema/refund';
 import {
   orderItems,
   orderStatusLogs,
@@ -14,7 +14,7 @@ import {
 import { expressCompanies } from '@shop/db/schema/reference';
 import { admins } from '@shop/db/schema/auth';
 import { userAddresses, users } from '@shop/db/schema/user';
-import { createTestCtx, type TestCtx } from '@shop/testing';
+import { createTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
 import { registerCatalogDomain } from '../catalog';
 import { registerShippingFreightPort } from '../shipping';
 import type { Actor, Ctx } from '../kernel/context';
@@ -139,6 +139,24 @@ async function makeProduct(
     })
     .returning({ id: productSkus.id });
   return { productId: product!.id, skuId: sku!.id };
+}
+
+async function linkPurchase(productId: number, supply = 4): Promise<number> {
+  const [template] = await harness.ctx.db
+    .insert(couponTemplates)
+    .values({
+      name: '购券',
+      status: 'active',
+      discountAmount: '5.00',
+      validityMode: 'days_after_claim',
+      validDays: 7,
+      isUnlimitedSupply: false,
+      totalCount: supply,
+      remainingCount: supply,
+    })
+    .returning({ id: couponTemplates.id });
+  await harness.ctx.db.insert(productGiftCoupons).values({ productId, templateId: template!.id });
+  return template!.id;
 }
 
 async function makeCards(line: { productId: number; skuId: number }, count: number): Promise<void> {
@@ -887,7 +905,16 @@ describe('the paid hook and virtual delivery', () => {
       .select()
       .from(effects)
       .where(and(eq(effects.scope, 'order'), eq(effects.scopeId, String(placed.orderId))));
-    expect(pending.map((row) => row.eventType)).toEqual(['order.auto-deliver']);
+    // The two checkout schedules predate payment and have already run.
+    expect(
+      pending
+        .filter((row) => row.status === 'done')
+        .map((row) => row.eventType)
+        .sort(),
+    ).toEqual(['order.autoCancel', 'order.remindUnpaid']);
+    expect(pending.filter((row) => row.status === 'pending').map((row) => row.eventType)).toEqual([
+      'order.auto-deliver',
+    ]);
   });
 
   it('hands over the card key, ships the order and says so on the timeline', async () => {
@@ -965,15 +992,136 @@ describe('the paid hook and virtual delivery', () => {
     expect(row.fulfillmentStatus).toBe('unfulfilled');
   });
 
-  it('delivers a coupon line without claiming anything', async () => {
+  it('refuses an unlinked coupon product before collecting payment', async () => {
     const coupon = await makeProduct('virtual_coupon');
-    const placed = await paidOrder([coupon]);
+    await expectDomainError(paidOrder([coupon]), 'ORDER_ITEM_UNAVAILABLE');
+    expect(await harness.ctx.db.select().from(orders)).toHaveLength(0);
+  });
 
-    const outcome = await autoDeliver(harness.ctx, placed.orderId);
-    expect(outcome.delivered).toBe(true);
+  it('delivers exactly the frozen purchase for each unit, independently of gifts and concurrent replays', async () => {
+    const coupon = await makeProduct('virtual_coupon');
+    const templateId = await linkPurchase(coupon.productId, 2);
+    const placed = await paidOrder([{ ...coupon, quantity: 2 }]);
+    await harness.ctx.db.delete(productGiftCoupons);
+    await linkPurchase(coupon.productId);
+    const race = await runConcurrently(2, () => autoDeliver(harness.ctx, placed.orderId));
+    expect(race.rejected).toEqual([]);
+    expect(race.fulfilled.filter((r) => r.delivered)).toHaveLength(1);
     expect((await orderRow(placed.orderId)).status).toBe('shipped');
-    const [parcel] = await harness.ctx.db.select().from(shipments);
-    expect(parcel!.virtualContent).toContain('优惠券');
+    const receipts = await harness.ctx.db
+      .select()
+      .from(userCoupons)
+      .orderBy(userCoupons.sourceUnit);
+    expect(receipts).toMatchObject(
+      [1, 2].map((sourceUnit) => ({
+        templateId,
+        userId: placed.userId,
+        sourceKind: 'purchase',
+        sourceOrderItemId: placed.itemIds[0],
+        sourceUnit,
+      })),
+    );
+    const parcels = await harness.ctx.db.select().from(shipments);
+    expect(parcels).toHaveLength(1);
+    expect(parcels[0]?.virtualContent).toContain('优惠券');
+    const [refund] = await harness.ctx.db
+      .insert(refunds)
+      .values({
+        orderId: placed.orderId,
+        userId: placed.userId,
+        refundNo: 'ONE-COUPON',
+        outRefundNo: 'ONE-COUPON',
+        kind: 'refund_only',
+        quantity: 1,
+        reason: '退一张',
+        amount: '30.00',
+        status: 'succeeded',
+        refundedAmount: '30.00',
+        succeededAt: harness.clock.now(),
+      })
+      .returning();
+    await harness.ctx.db.insert(refundItems).values({
+      orderItemId: placed.itemIds[0]!,
+      refundId: refund!.id,
+      quantity: 1,
+      amount: '30.00',
+      isOpen: false,
+    });
+    for (let i = 0; i < 2; i++)
+      await harness.ctx.withTx((tx) =>
+        order.reconcileRefundFulfilment(tx, harness.ctx, placed.orderId, refund!.id),
+      );
+    const balances = await harness.ctx.db
+      .select()
+      .from(userCoupons)
+      .orderBy(userCoupons.sourceUnit);
+    expect(balances.map((r) => r.status)).toEqual(['unused', 'revoked']);
+    expect(
+      (
+        await harness.ctx.db
+          .select()
+          .from(couponTemplates)
+          .where(eq(couponTemplates.id, templateId))
+      )[0]?.remainingCount,
+    ).toBe(1);
+  });
+
+  it.each(['disabled', 'sold-out', 'limited'])(
+    'does not ship a %s purchase just because another gift succeeded',
+    async (reason) => {
+      const coupon = await makeProduct('virtual_coupon');
+      const gift = await makeProduct();
+      await linkPurchase(gift.productId);
+      const id = await linkPurchase(coupon.productId);
+      const placed = await paidOrder([{ ...coupon, quantity: 2 }, gift]);
+      await harness.ctx.db
+        .update(couponTemplates)
+        .set(
+          reason === 'disabled'
+            ? { status: 'disabled' }
+            : reason === 'sold-out'
+              ? { remainingCount: 1 }
+              : { perUserLimit: 1 },
+        )
+        .where(eq(couponTemplates.id, id));
+      await expect(autoDeliver(harness.ctx, placed.orderId)).rejects.toThrow(/优惠券商品暂未发放/);
+      expect((await orderRow(placed.orderId)).status).toBe('paid');
+      expect(await harness.ctx.db.select().from(shipments)).toHaveLength(0);
+      expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(0);
+      await harness.ctx.db
+        .update(couponTemplates)
+        .set({ status: 'active', remainingCount: 4, perUserLimit: null })
+        .where(eq(couponTemplates.id, id));
+      expect((await autoDeliver(harness.ctx, placed.orderId)).delivered).toBe(true);
+      const issued = await harness.ctx.db.select().from(userCoupons);
+      expect(issued.filter((r) => r.sourceKind === 'purchase')).toHaveLength(2);
+      expect(issued.filter((r) => r.sourceKind === 'gift_order')).toHaveLength(1);
+    },
+  );
+
+  it('resumes a held purchase after withdrawal without duplicating earlier units', async () => {
+    const coupon = await makeProduct('virtual_coupon');
+    await linkPurchase(coupon.productId);
+    const placed = await paidOrder([{ ...coupon, quantity: 2 }]);
+    const id = placed.itemIds[0]!;
+    await harness.ctx.db
+      .update(orderItems)
+      .set({ refundedQuantity: 1 })
+      .where(eq(orderItems.id, id));
+    await drainEffects(harness.ctx);
+    expect((await itemRow(id)).shippedQuantity).toBe(1);
+    expect((await orderRow(placed.orderId)).status).toBe('paid');
+    await harness.ctx.db
+      .update(orderItems)
+      .set({ refundedQuantity: 0 })
+      .where(eq(orderItems.id, id));
+    await harness.ctx.withTx((tx) =>
+      order.reconcileRefundFulfilment(tx, harness.ctx, placed.orderId, 909),
+    );
+    await drainEffects(harness.ctx);
+    expect((await itemRow(id)).shippedQuantity).toBe(2);
+    expect((await orderRow(placed.orderId)).status).toBe('shipped');
+    expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(2);
   });
 
   it('leaves the physical half of a mixed order for a human', async () => {

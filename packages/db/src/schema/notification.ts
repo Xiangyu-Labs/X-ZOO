@@ -22,6 +22,7 @@ import {
   pk,
   updatedAt,
 } from './_shared';
+import { effects } from './system';
 import { admins } from './auth';
 import { users } from './user';
 
@@ -142,6 +143,29 @@ export const notificationMessages = pgTable(
 );
 
 export type NotificationMessage = typeof notificationMessages.$inferSelect;
+
+/**
+ * Per-recipient delivery proofs live as long as the effect. For in-app copies
+ * the proof commits with the message; external sends reserve before calling
+ * the provider and record its answer afterwards.
+ */
+export const notificationDeliveries = pgTable(
+  'notification_deliveries',
+  {
+    key: varchar({ length: 128 }).primaryKey(),
+    effectId: fk()
+      .notNull()
+      .references(() => effects.id, { onDelete: 'cascade' }),
+    ticket: varchar({ length: 36 }).notNull(),
+    state: varchar({ length: 12 }).$type<'sending' | 'sent' | 'uncertain'>().notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('notification_deliveries_effect_idx').on(t.effectId),
+    check('notification_deliveries_state', sql`${t.state} in ('sending','sent','uncertain')`),
+  ],
+);
 export type NewNotificationMessage = typeof notificationMessages.$inferInsert;
 
 export const smsLogsStatus = pgEnum('sms_logs_status', ['sent', 'failed', 'unknown']);

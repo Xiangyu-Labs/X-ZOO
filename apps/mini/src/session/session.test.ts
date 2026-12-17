@@ -669,6 +669,7 @@ describe('AUTH-010 — a request that met a 401 is replayed only as the account 
     await expect(sent).rejects.toMatchObject({ status: 401 });
 
     expect(seen.map((request) => request.headers['Authorization'])).toEqual(['Bearer a-expired']);
+    expect(useSession.getState().session).toEqual({ status: 'signed-in', token: 'c-token' });
     expect(taroFake.calls.some((call) => call.api === 'login')).toBe(false);
   });
 

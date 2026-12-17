@@ -27,6 +27,11 @@ export const wechatOaErrors = defineErrors({
   /** WeChat answered with a non-zero `errcode`. The message names it in Chinese; `details` carries `{ errcode }`. */
   WECHAT_OA_API_FAILED: { status: 502, message: '微信接口调用失败，请稍后重试' },
 
+  WECHAT_OA_MENU_BUSY: { status: 409, message: '菜单正在发布或等待核对，请稍后再试' },
+  WECHAT_OA_MENU_UNCONFIRMED: {
+    status: 409,
+    message: '微信发布结果待核对，请重新点击发布，系统会先核对微信上的菜单',
+  },
   WECHAT_OA_MENU_NOT_FOUND: { status: 404, message: '菜单不存在' },
   /** A button tree that WeChat would reject: too many buttons, too deep, or a missing target. */
   WECHAT_OA_MENU_INVALID: { status: 422, message: '菜单结构不符合微信的要求' },

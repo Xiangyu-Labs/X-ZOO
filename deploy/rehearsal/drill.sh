@@ -503,6 +503,7 @@ sed \
   -e "s|^DATABASE_URL=.*|DATABASE_URL=postgres://shop:$pg_password@postgres:5432/shop|" \
   -e "s|^REDIS_URL=.*|REDIS_URL=redis://:$redis_password@redis:6379|" \
   -e "s|^APP_ORIGIN=.*|APP_ORIGIN=http://127.0.0.1:$edge_port|" \
+  -e "s|^QUEUE_NAME=.*|QUEUE_NAME=shop-drill|" \
   -e "s|^APP_VERSION=.*|APP_VERSION=drill|" \
   -e "s|^NEXT_EDGE_BIND=.*|NEXT_EDGE_BIND=127.0.0.1:$edge_port|" \
   -e "s|^NEXT_HOST=.*|NEXT_HOST=|" \
@@ -931,12 +932,25 @@ case_requires_all_three() {
 }
 
 case_first_deploy() {
+  local role
   ensure_deployed || return 1
+  # A stopped installed stack is not a new volume.
+  compose stop web worker edge >/dev/null || return 1
+  local rc=0
+  run_expect 1 "$workdir/refuse-nonempty.log" upgrade --first-deploy --app-version drill-v1 \
+    --web "$web_v1" --worker "$worker_v1" --edge "$edge_v1" || rc=1
+  compose up -d --wait --wait-timeout 240 >/dev/null || return 1
+  [ "$rc" -eq 0 ] || return 1
+  check 'refuses existing shop data even with no running app' grep -q 'requires an empty database' "$workdir/refuse-nonempty.log"
   check 'the readiness gate passed' grep -q 'readiness gate: passed' "$workdir/first-deploy.log"
   check 'the migrations ran' grep -q 'migration(s) applied' "$workdir/first-deploy.log"
   check 'web is on v1' on_release web "$web_v1"
   check 'worker is on v1' on_release worker "$worker_v1"
   check 'edge is on v1' on_release edge "$edge_v1"
+  for role in web worker; do
+    check "$role uses the same non-default queue" \
+      compose exec -T "$role" node -e 'process.exitCode = process.env.QUEUE_NAME === "shop-drill" ? 0 : 1'
+  done
   check 'the edge answers /healthz on the published port' \
     curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$edge_port/healthz"
   check 'the edge answers /readyz through to the app' \
@@ -1318,6 +1332,21 @@ case_rollback_last_upgrade() {
   check 'worker is back on v1' on_release worker "$worker_v1"
   check 'edge is back on v1' on_release edge "$edge_v1"
   check 'the readiness gate passes on the rolled-back stack' shop status
+  check 'the app reports the previous version' [ "$(setting APP_VERSION)" = 'drill-v1' ]
+  # A complete gzip stream can contain incomplete SQL. A failed import must
+  # not touch the service or the database it is using.
+  printf 'CREATE TABLE rejected_restore (id integer);\nSELECT 1/0;\n' | gzip > "$workdir/bad-restore.sql.gz"
+  run_expect 1 "$workdir/rejected-restore.log" rollback --last-upgrade --restore "$workdir/bad-restore.sql.gz" --yes || return 1
+  check 'a rejected restore left the application running' shop status
+  check 'no partly restored table in the live database' [ "$(psql_q "select to_regclass('public.rejected_restore') is null")" = t ]
+  run_expect 0 "$workdir/recovery-backup.log" backup --out "$workdir/recovery.sql.gz" --no-verify || return 1
+  psql_q 'create table post_backup_only (id integer primary key)' >/dev/null || return 1
+  run_expect 0 "$workdir/recovery.log" rollback --last-upgrade --restore "$workdir/recovery.sql.gz" --yes || return 1
+  check 'a later table did not bleed into the restored schema' [ "$(psql_q "select to_regclass('public.post_backup_only') is null")" = t ]
+  local previous
+  previous="$(sed -n 's/.*previous: \(shop_original_[0-9_]*\);.*/\1/p' "$workdir/recovery.log")"
+  check 'the retained database still has the later table' [ "$(psql_q "select to_regclass('public.post_backup_only') is not null" "$previous")" = t ]
+  check 'the restored stack is ready' shop status
 }
 
 # --- the overlay -------------------------------------------------------------------------
@@ -1654,6 +1683,9 @@ case_ship_fresh_dir() {
   }
   run_expect 0 "$workdir/ship-fresh.log" ship "$ship_sha" || return 1
   check 'shop is there and executable' [ -x "$ship_dir/shop" ]
+  run_expect 0 "$workdir/ship-verify.log" ship verify "$ship_sha" || return 1
+  check 'the same revision runs readiness again' grep -q 'readiness gate: passed' "$workdir/ship-verify.log"
+  run_expect 5 "$workdir/ship-verify-other.log" ship verify 0000000000000000000000000000000000000000 || return 1
   check 'the Compose files and lib/ are there' \
     test -f "$ship_dir/compose.yml" -a -f "$ship_dir/compose.traefik.yml" -a -f "$ship_dir/lib/commands/upgrade.sh"
   check 'the drill, the docs and ship.sh are not' \

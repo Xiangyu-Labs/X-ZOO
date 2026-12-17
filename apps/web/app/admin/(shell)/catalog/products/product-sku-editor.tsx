@@ -1,6 +1,6 @@
 'use client';
 
-import { DeleteOutlined, MergeCellsOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, MergeCellsOutlined, PlusOutlined } from '@ant-design/icons';
 import {
   Alert,
   Button,
@@ -91,7 +91,83 @@ export function blankSku(specValues: Record<string, string> = {}): ProductSkuInp
 // specs
 // ---------------------------------------------------------------------------
 
+export type SpecEdit = { axis: string; from: string; to?: string };
+
+export function editSpecRows<T extends { specValues: Record<string, string> }>(
+  rows: readonly T[],
+  { axis, from, to }: SpecEdit,
+): T[] {
+  return rows.flatMap((row) => {
+    if (row.specValues[axis] !== from) return [row];
+    return to === undefined ? [] : [{ ...row, specValues: { ...row.specValues, [axis]: to } }];
+  });
+}
+
+function ValueCell({
+  axis,
+  value,
+  onEdit,
+  disabled,
+}: {
+  axis: ProductSpecInput;
+  value: string;
+  onEdit: (edit: SpecEdit) => void;
+  disabled: boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null)
+    return (
+      <Button
+        size="small"
+        type="link"
+        disabled={disabled}
+        icon={<EditOutlined />}
+        aria-label={`修改${axis.name}：${value}`}
+        onClick={() => setDraft(value)}
+      >
+        {value}
+      </Button>
+    );
+  return (
+    <Input
+      autoFocus
+      size="small"
+      maxLength={64}
+      value={draft}
+      disabled={disabled}
+      aria-label={`新${axis.name}值`}
+      onChange={(event) => setDraft(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setDraft(null);
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      onBlur={() => {
+        setDraft(null);
+        const next = draft.trim();
+        if (disabled || next === value) return;
+        if (!next) {
+          void message.warning('规格值不能为空');
+          return;
+        }
+        if (axis.values.some((item) => item.value.trim() === next)) {
+          void message.warning('规格值不能重复');
+          return;
+        }
+        onEdit({ axis: axis.name, from: value, to: next });
+      }}
+    />
+  );
+}
+
 export interface SpecEditorProps {
+  onEditValue?: (edit: SpecEdit) => void;
   value?: ProductSpecInput[] | undefined;
   onChange?: ((value: ProductSpecInput[]) => void) | undefined;
   disabled?: boolean | undefined;
@@ -107,7 +183,7 @@ export interface SpecEditorProps {
  * below, and two places to set it is how a red shirt ends up showing a blue
  * thumbnail.
  */
-export function SpecEditor({ value, onChange, disabled = false }: SpecEditorProps) {
+export function SpecEditor({ value, onChange, onEditValue, disabled = false }: SpecEditorProps) {
   const specs = value ?? EMPTY_SPECS;
 
   const patch = (index: number, next: ProductSpecInput): void => {
@@ -140,7 +216,19 @@ export function SpecEditor({ value, onChange, disabled = false }: SpecEditorProp
                 aria-label={`规格值 ${index + 1}`}
                 open={false}
                 suffixIcon={null}
-                onChange={(next: string[]) =>
+                onChange={(next: string[]) => {
+                  // Deleting one tag only removes rows. Do it immediately: saving must
+                  // not race a delayed matrix response or lose a surviving row's fields.
+                  const removed = spec.values.filter((item) => !next.includes(item.value));
+                  if (
+                    onEditValue &&
+                    spec.name &&
+                    removed.length === 1 &&
+                    next.length === spec.values.length - 1
+                  ) {
+                    onEditValue({ axis: spec.name, from: removed[0]!.value });
+                    return;
+                  }
                   patch(index, {
                     ...spec,
                     // Keep each value's picture when the value itself survives.
@@ -148,8 +236,8 @@ export function SpecEditor({ value, onChange, disabled = false }: SpecEditorProp
                       const previous = spec.values.find((existing) => existing.value === item);
                       return previous ?? { value: item };
                     }),
-                  })
-                }
+                  });
+                }}
               />
             </Field>
             <Button
@@ -266,6 +354,7 @@ export function mergeSingleValueSpecs(specs: readonly ProductSpecInput[]): {
 }
 
 export interface SkuMatrixEditorProps {
+  onEditValue?: (edit: SpecEdit) => void;
   value?: ProductSkuInput[] | undefined;
   onChange?: ((value: ProductSkuInput[]) => void) | undefined;
   /** Replaces the spec items, for 合并为一个规格项. Without it the hint has no button. */
@@ -282,6 +371,7 @@ export function SkuMatrixEditor({
   value,
   onChange,
   onSpecsChange,
+  onEditValue,
   specs,
   specMode,
   kind,
@@ -301,8 +391,10 @@ export function SkuMatrixEditor({
 
   // The rows as they are when the server answers, not when the request went out.
   const latestRows = useRef(rows);
+  const latestSpecs = useRef(specs);
   useEffect(() => {
     latestRows.current = rows;
+    latestSpecs.current = specs;
   });
 
   const patch = (index: number, changes: Partial<ProductSkuInput>): void => {
@@ -326,6 +418,7 @@ export function SkuMatrixEditor({
       { body: { specs: target.map((spec) => ({ name: spec.name, values: spec.values })) } },
       {
         onSuccess: (result) => {
+          if (specsKeyOf(target) !== specsKeyOf(latestSpecs.current)) return;
           const existing = new Map(
             latestRows.current.map((row) => [comboKey(row.specValues), row]),
           );
@@ -465,7 +558,18 @@ export function SkuMatrixEditor({
               title: axis,
               key: `axis:${axis}`,
               width: 100,
-              render: (_value: unknown, row: ProductSkuInput) => row.specValues[axis] ?? '—',
+              render: (_value: unknown, row: ProductSkuInput) => {
+                const value = row.specValues[axis];
+                const spec = specs.find((item) => item.name === axis);
+                return onEditValue &&
+                  spec &&
+                  value &&
+                  spec.values.some((item) => item.value === value) ? (
+                  <ValueCell value={value} axis={spec} onEdit={onEditValue} disabled={disabled} />
+                ) : (
+                  (value ?? '—')
+                );
+              },
             })),
             {
               title: '图片',

@@ -36,7 +36,8 @@
 # Tables every release needs before it can serve. Deliberately a small,
 # hand-picked list rather than "count the tables": a count passes on a schema
 # that migrated halfway.
-READINESS_TABLES="${NEXT_READINESS_TABLES:-config_values admins roles orders products}"
+READINESS_BASE_TABLES="config_values admins roles orders products"
+READINESS_TABLES="${NEXT_READINESS_TABLES:-$READINESS_BASE_TABLES}"
 
 readiness_services_healthy() {
   local service container status failed=0
@@ -177,14 +178,14 @@ readiness_http() {
 }
 
 readiness_schema() {
-  local applied table present
-  applied="$(psql_q "select count(*) from drizzle.__drizzle_migrations" 2>/dev/null || true)"
+  local applied table present db="${1:-}"
+  applied="$(psql_q "select count(*) from drizzle.__drizzle_migrations" "$db" 2>/dev/null || true)"
   if [ -z "$applied" ] || [ "$applied" -lt 1 ] 2>/dev/null; then
     warn "readiness: no migration has been applied (drizzle.__drizzle_migrations is empty or absent)"
     return 1
   fi
   for table in $READINESS_TABLES; do
-    present="$(psql_q "select to_regclass('public.$table') is not null" 2>/dev/null || true)"
+    present="$(psql_q "select to_regclass('public.$table') is not null" "$db" 2>/dev/null || true)"
     if [ "$present" != 't' ]; then
       warn "readiness: the table '$table' is missing"
       return 1

@@ -26,11 +26,14 @@ const PHONE = '13800138000';
 function envFor(flag: Env['SHOP_FAKE_SMS']): Env {
   const redisBase = process.env.SHOP_TEST_REDIS_URL;
   if (!redisBase) throw new Error('SHOP_TEST_REDIS_URL is not set — run through the int project');
+  const redis = new URL(redisBase);
+  redis.pathname = '/' + (harness.redis.options.db ?? 0);
+  redis.searchParams.delete('db');
   return {
     NODE_ENV: 'production',
     DATABASE_URL: harness.db.url,
     // The harness's own logical database, so `harness.redis` sees what the route wrote.
-    REDIS_URL: `${redisBase}/${harness.redis.options.db ?? 0}`,
+    REDIS_URL: redis.href,
     UPLOADS_DIR: '/tmp/uploads',
     UPLOADS_PUBLIC_PREFIX: '/uploads',
     APP_ORIGIN: ORIGIN,

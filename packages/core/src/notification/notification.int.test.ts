@@ -1,7 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { admins, adminRoles, rolePermissions, roles } from '@shop/db/schema/auth';
-import { notificationMessages, notificationTemplates } from '@shop/db/schema/notification';
+import {
+  notificationDeliveries,
+  notificationMessages,
+  notificationTemplates,
+} from '@shop/db/schema/notification';
 import { effects as effectsTable } from '@shop/db/schema/system';
 import { users } from '@shop/db/schema/user';
 import { createTestCtx, forkTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
@@ -267,6 +271,22 @@ describe('fan-out', () => {
     expect(await messagesFor('userId', userId)).toHaveLength(1);
   });
 
+  it('writes the missing inbox copy despite a stale Redis marker and retains proof after Redis is empty', async () => {
+    const userId = await makeUser();
+    const key = `notify:sent:order_paid:order:91:inApp:${userId}`;
+    await harness.redis.set(key, '1');
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 91 }, userId });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+    expect(await messagesFor('userId', userId)).toHaveLength(1);
+    await harness.redis.flushdb();
+    await harness.ctx.db
+      .update(effectsTable)
+      .set({ status: 'pending', nextRunAt: harness.clock.now() })
+      .where(eq(effectsTable.scopeId, 'order_paid:order:91'));
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+    expect(await messagesFor('userId', userId)).toHaveLength(1);
+  });
+
   it('delivers the same notification once when two dispatchers race it', async () => {
     const userIds = await Promise.all([1, 2, 3, 4].map(() => makeUser()));
     for (const [index, userId] of userIds.entries()) {
@@ -289,6 +309,62 @@ describe('fan-out', () => {
 });
 
 describe('a channel that fails', () => {
+  it('never treats an interrupted external reservation as a send, even after the lease expires', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 92 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    await enableSms('order_paid');
+    const port = smsPort(() => ({ ok: true }));
+    registerSmsPort(port);
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 93 }, userId });
+    const scopeId = 'order_paid:order:93';
+    const [effect] = await harness.ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.scopeId, scopeId));
+    const key = `notify:sent:${scopeId}:sms:${userId}`;
+    await harness.ctx.db.insert(notificationDeliveries).values({
+      key,
+      ticket: 'interrupted',
+      effectId: effect!.id,
+      state: 'sending',
+      updatedAt: harness.clock.now(),
+    });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 0, retried: 1 });
+    harness.clock.advance(180_000);
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 0, retried: 1 });
+    const [receipt] = await harness.ctx.db
+      .select()
+      .from(notificationDeliveries)
+      .where(eq(notificationDeliveries.key, key));
+    expect(receipt?.state).toBe('uncertain');
+    const [row] = await harness.ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.scopeId, scopeId));
+    expect(row?.outcome).toMatchObject({
+      sent: ['inApp'],
+      failed: [{ channel: 'sms', reason: 'delivery unconfirmed' }],
+    });
+    expect(row?.lastErrorSummary).toContain('请先核对服务商记录');
+    expect(port.calls).toBe(0);
+  });
+
+  it('does not replay a provider call whose response was lost', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 94 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    await enableSms('order_paid');
+    const port = smsPort(() => ({ ok: false, errorCode: 'TRANSPORT' }));
+    registerSmsPort(port);
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 95 }, userId });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 0, retried: 1 });
+    harness.clock.advance(60_000);
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 0, retried: 1 });
+    expect(port.calls).toBe(1);
+    expect(await messagesFor('userId', userId)).toHaveLength(2);
+  });
+
   it('retries the effect, keeps the message it already delivered, and never duplicates it', async () => {
     const userId = await makeUser();
 
@@ -753,7 +829,7 @@ describe('通知发送记录 says what each channel did, not what the event supp
     ]);
   });
 
-  it('calls a row from before per-channel outcomes 未知 unless its claim still stands', async () => {
+  it('uses only durable proofs for rows without a per-channel outcome', async () => {
     const userId = await makeUser();
     await record({ event: 'order_paid', subject: { scope: 'order', id: 47 }, userId });
     await dispatchEffectsOnce(harness.ctx);
@@ -771,8 +847,12 @@ describe('通知发送记录 says what each channel did, not what the event supp
       'unknown',
     ]);
 
-    // Seven days on, the claim has expired: no longer evidence either way.
+    // Losing Redis must not erase a committed inbox receipt.
     await harness.redis.del(`notify:sent:order_paid:order:47:inApp:${userId}`);
+    expect((await logFor('order_paid:order:47', 'done')).channels[0]?.outcome).toBe('sent');
+    // A truly legacy row had no durable proof; its SET NX was not evidence.
+    await harness.ctx.db.delete(notificationDeliveries);
+    await harness.redis.set(`notify:sent:order_paid:order:47:inApp:${userId}`, '1');
     const expired = await logFor('order_paid:order:47', 'done');
     expect(expired.channels.map((entry) => entry.outcome)).toEqual([
       'unknown',

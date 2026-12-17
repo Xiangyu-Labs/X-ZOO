@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type Redis from 'ioredis';
 import type { DbOrTx } from '@shop/db';
 import type { z } from 'zod';
 import { deleteValues, loadGroup, upsertValues } from './config.repo';
@@ -243,9 +245,44 @@ export interface ConfigService {
 /** Just enough of ioredis for this module; keeps the fake honest. */
 export interface ConfigCache {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, mode: 'PX', ttl: number): Promise<unknown>;
+  reserve(key: string, ticket: string, ttlMs: number): Promise<boolean>;
+  finish(key: string, ticket: string, value: string | null, ttlMs: number): Promise<void>;
   del(...keys: string[]): Promise<unknown>;
   publish?(channel: string, message: string): Promise<unknown>;
+}
+
+// A miss reserves the very key that saves invalidate. DEL, expiry and another
+// reader all fence out a late refill; followers may still read the database.
+// A crashed reader never leaves a permanent marker.
+const FILL_PREFIX = '!filling:';
+export function isConfigFill(value: string): boolean {
+  return value.startsWith(FILL_PREFIX);
+}
+export async function reserveConfigFill(cache: ConfigCache, key: string, ttlMs: number) {
+  const ticket = FILL_PREFIX + randomUUID();
+  if (!(await cache.reserve(key, ticket, Math.min(ttlMs, 10_000)))) return null;
+  return (value: string | null) => cache.finish(key, ticket, value, ttlMs);
+}
+
+export function redisConfigCache(redis: Redis): ConfigCache {
+  return {
+    get: (key) => redis.get(key),
+    reserve: async (key, ticket, ttl) => (await redis.set(key, ticket, 'PX', ttl, 'NX')) === 'OK',
+    async finish(key, ticket, value, ttl) {
+      await redis.eval(
+        `if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+         if ARGV[2] == '' then return redis.call('DEL', KEYS[1]) end
+         return redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])`,
+        1,
+        key,
+        ticket,
+        value ?? '',
+        ttl,
+      );
+    },
+    del: (...keys) => redis.del(...keys),
+    publish: (channel, message) => redis.publish(channel, message),
+  };
 }
 
 export interface ConfigServiceOptions {
@@ -270,7 +307,7 @@ export function createConfigService(options: ConfigServiceOptions): ConfigServic
 
   async function readCached(key: string): Promise<Record<string, unknown> | null> {
     const cached = await cache.get(key);
-    if (cached === null) return null;
+    if (cached === null || isConfigFill(cached)) return null;
     try {
       return JSON.parse(cached) as Record<string, unknown>;
     } catch {
@@ -291,8 +328,9 @@ export function createConfigService(options: ConfigServiceOptions): ConfigServic
     const key = cacheKey(group);
     const cached = await readCached(key);
     if (cached !== null) return cached;
+    const finish = await reserveConfigFill(cache, key, ttlMs);
     const raw = await loadRaw(db, group);
-    await cache.set(key, JSON.stringify(raw), 'PX', ttlMs);
+    await finish?.(JSON.stringify(raw));
     return raw;
   }
 
@@ -385,9 +423,15 @@ export function memoryConfigCache(): ConfigCache & { store: Map<string, string> 
     async get(key) {
       return store.get(key) ?? null;
     },
-    async set(key, value) {
-      store.set(key, value);
-      return 'OK';
+    async reserve(key, ticket) {
+      if (store.has(key)) return false;
+      store.set(key, ticket);
+      return true;
+    },
+    async finish(key, ticket, value) {
+      if (store.get(key) !== ticket) return;
+      if (value === null) store.delete(key);
+      else store.set(key, value);
     },
     async del(...keys) {
       let n = 0;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { id } from '@shop/contracts/conventions';
-import { backfillImageVariants } from '@shop/core/storage';
+import { backfillImageVariants, IMAGE_VARIANT_ATTEMPTS } from '@shop/core/storage';
 import { defineJob } from '../define-job';
 
 export const BACKFILL_IMAGE_VARIANTS_JOB = 'storage.backfillImageVariants';
@@ -29,7 +29,7 @@ export default defineJob({
     })
     .prefault({}),
   concurrency: 1,
-  attempts: 3,
+  attempts: IMAGE_VARIANT_ATTEMPTS,
   handler: async (ctx, payload) => {
     const batch = await backfillImageVariants(ctx, payload);
     ctx.logger.info({ ...batch, afterId: payload.afterId ?? null }, 'image variant backfill batch');
@@ -40,10 +40,14 @@ export default defineJob({
     // The last step, so a job that gets here has nothing left to retry: the
     // chain cannot fork. No dedupe key either — a second run started within
     // the hour BullMQ keeps finished ids would otherwise stop at the first one.
-    await ctx.queue.enqueue(BACKFILL_IMAGE_VARIANTS_JOB, {
-      afterId: batch.nextAfterId,
-      limit: payload.limit,
-      force: payload.force,
-    });
+    await ctx.queue.enqueue(
+      BACKFILL_IMAGE_VARIANTS_JOB,
+      {
+        afterId: batch.nextAfterId,
+        limit: payload.limit,
+        force: payload.force,
+      },
+      { attempts: IMAGE_VARIANT_ATTEMPTS },
+    );
   },
 });

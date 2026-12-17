@@ -42,6 +42,7 @@ export {
   categoryTree,
   categoryUpdate,
   GENERATE_IMAGE_VARIANTS_JOB,
+  IMAGE_VARIANT_ATTEMPTS,
   isStoredImageUrl,
   resetStorageDriverCache,
   resolveStorage,

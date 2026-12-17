@@ -1,7 +1,7 @@
 import type { DbOrTx, Tx } from '@shop/db';
 import { cartItems } from '@shop/db/schema/cart';
 import { productReviews } from '@shop/db/schema/catalog';
-import { refunds } from '@shop/db/schema/refund';
+import { refunds, refundItems } from '@shop/db/schema/refund';
 import { orderItems, orderStatusLogs, orders } from '@shop/db/schema/order';
 import { userAddresses } from '@shop/db/schema/user';
 import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
@@ -125,6 +125,18 @@ export async function reviewedItemIds(
 }
 
 /**
+ * The dispatch counter also reserves units for an approved 仅退款. Only
+ * settled lines release a lifetime allowance or permanently finish shipping.
+ */
+export function settledRefundUnits(): SQL<number> {
+  // Explicit aliases: Drizzle strips column qualifiers in a single-table
+  // select, which would otherwise bind the outer id to the refund subquery.
+  return sql<number>`(select coalesce(sum(ri.quantity), 0)::int
+    from ${refundItems} ri join ${refunds} r on r.id = ri.refund_id
+    where ri.order_item_id = order_items.id and r.status = 'succeeded')`;
+}
+
+/**
  * Units of each product this buyer has already committed to, for a `lifetime`
  * purchase limit — the one definition checkout, the cart and the product page
  * all read (`OrderFactsPort.purchasedQuantity` is this, for one product).
@@ -144,7 +156,7 @@ export async function purchasedQuantity(
   const rows = await db
     .select({
       productId: orderItems.productId,
-      quantity: sql<number>`coalesce(sum(${orderItems.quantity} - ${orderItems.refundedQuantity}), 0)::int`,
+      quantity: sql<number>`coalesce(sum(${orderItems.quantity} - ${settledRefundUnits()}), 0)::int`,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))

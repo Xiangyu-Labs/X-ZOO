@@ -573,6 +573,13 @@ export const adminProductForm = z
     giftCouponIds: z.array(id).max(10).default([]),
   })
   .superRefine((value, ctx) => {
+    if (value.kind === 'virtual_coupon' && value.giftCouponIds.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['giftCouponIds'],
+        message: '请填写购买后发放的优惠券 ID',
+      });
+    }
     if (value.freightMode === 'fixed' && value.fixedFreight === undefined) {
       ctx.addIssue({ code: 'custom', path: ['fixedFreight'], message: '请填写固定运费' });
     }

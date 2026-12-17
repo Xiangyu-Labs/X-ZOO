@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
+import { useSession, sessionScope } from '@/session/session';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDidShow } from '@tarojs/taro';
 import { Text, View } from '@tarojs/components';
@@ -65,6 +66,8 @@ import './index.scss';
  */
 export default function CheckoutPage() {
   const draft = useCheckoutDraft((state) => state.draft);
+  const revision = useCheckoutDraft((state) => state.revision);
+  const owner = useSession(({ session }) => sessionScope(session));
   if (!draft) {
     return (
       <PageShell title="确认订单">
@@ -87,10 +90,7 @@ export default function CheckoutPage() {
   }
   return (
     <PageShell title="确认订单" withBar>
-      {/* 登录 comes back here: the draft is still in memory. */}
-      <LoginCard reason="登录后即可结算" redirect={{ route: 'checkout', params: {} }}>
-        <Checkout draft={draft} />
-      </LoginCard>
+      <CheckoutScope key={`${owner}/${revision}`} draft={draft} owner={owner} />
     </PageShell>
   );
 }
@@ -103,15 +103,71 @@ function presaleNote(shipAfterDays: number | null): string {
     : '预售商品：付款后尽快发货';
 }
 
-function Checkout({ draft }: { draft: CheckoutDraft }) {
-  const queryClient = useQueryClient();
-  const setDraft = useCheckoutDraft((state) => state.setDraft);
+// LoginCard unmounts its contents during a silent renewal. Keep the form,
+// submit lock and replay key one level higher, scoped to this shopper and
+// draft. Neither a logout nor a different cart can inherit their values.
+function useCheckoutForm() {
   const [addressId, setAddressId] = useState<string | undefined>(undefined);
   const [choice, setChoice] = useState<CouponChoice>({ mode: 'auto' });
   const [remark, setRemark] = useState('');
   const [answers, setAnswers] = useState<CustomAnswers>({});
-  const [sheet, setSheet] = useState<'address' | 'coupon' | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
+  const [submitting, setSubmitting] = useState(false);
+  const lockRef = useRef(false);
+  return {
+    addressId,
+    setAddressId,
+    choice,
+    setChoice,
+    remark,
+    setRemark,
+    answers,
+    setAnswers,
+    idempotencyKey,
+    lockRef,
+    submitting,
+    setSubmitting,
+  };
+}
+
+function CheckoutScope({ draft, owner }: { draft: CheckoutDraft; owner: string }) {
+  const form = useCheckoutForm();
+  return (
+    <LoginCard reason="登录后即可结算" redirect={{ route: 'checkout', params: {} }}>
+      <Checkout draft={draft} owner={owner} form={form} />
+    </LoginCard>
+  );
+}
+
+function Checkout({
+  draft,
+  owner,
+  form,
+}: {
+  draft: CheckoutDraft;
+  owner: string;
+  form: ReturnType<typeof useCheckoutForm>;
+}) {
+  const queryClient = useQueryClient();
+  const setDraft = useCheckoutDraft((state) => state.setDraft);
+  const [sheet, setSheet] = useState<'address' | 'coupon' | null>(null);
+  const {
+    addressId,
+    setAddressId,
+    choice,
+    setChoice,
+    remark,
+    setRemark,
+    answers,
+    setAnswers,
+    idempotencyKey,
+    lockRef,
+    submitting,
+    setSubmitting,
+  } = form;
+  const stillCurrent = () =>
+    useCheckoutDraft.getState().draft === draft &&
+    sessionScope(useSession.getState().session) === owner;
 
   // 1. Priced without a coupon: the lines the coupon list is asked about.
   const base = useRouteQuery('order.checkoutPreview', {
@@ -132,9 +188,12 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
     { body: checkoutBody(draft, { addressId, userCouponId: couponId }) },
     { enabled: couponId !== null && base.isSuccess },
   );
-  const withCoupon = couponId !== null && priced.isSuccess;
+  const withCoupon = couponId !== null && priced.isSuccess && priced.data.userCouponId === couponId;
   const preview = withCoupon ? priced.data : base.data;
-  const settling = (lines !== null && coupons.isPending) || (couponId !== null && priced.isPending);
+  const couponFailed = couponId !== null && !priced.isPending && !withCoupon;
+  const settling =
+    (lines !== null && coupons.isPending) ||
+    (couponId !== null && (!withCoupon || priced.isFetching));
 
   const cities = useCityTree(sheet === 'address');
 
@@ -273,16 +332,18 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
   const couponRows = coupons.data?.items ?? [];
   const usableCount = couponRows.filter((row) => row.usable).length;
   const prices = checkoutPrices(preview);
-  const couponValue = withCoupon
-    ? `-¥${prices.couponDiscount}`
-    : choice.mode === 'none' && usableCount > 0
-      ? '不使用'
-      : usableCount > 0
-        ? `${usableCount} 张可用`
-        : '无可用';
+  const couponValue = couponFailed
+    ? '试算失败'
+    : withCoupon
+      ? `-¥${prices.couponDiscount}`
+      : choice.mode === 'none' && usableCount > 0
+        ? '不使用'
+        : usableCount > 0
+          ? `${usableCount} 张可用`
+          : '无可用';
 
   const submit = () => {
-    if (settling || create.isPending) return;
+    if (settling || create.isPending || lockRef.current || !stillCurrent()) return;
     if (preview.addressRequired && !receiver) {
       toast.text('请先添加收货地址');
       setSheet('address');
@@ -294,6 +355,8 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
       return;
     }
     // In the tap, before anything is awaited (C08).
+    lockRef.current = true;
+    setSubmitting(true);
     const asked = subscribe(subscribeSceneOf(draft));
     const customForm = customFormBody(fields, answers);
     return create
@@ -312,15 +375,17 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
       .then(
         async (order) => {
           await asked;
+          if (!stillCurrent()) return;
           await navigate(
             order.status === 'pending_payment'
               ? { route: 'cashier', params: { orderId: order.id } }
               : { route: 'order', params: { id: order.id } },
             { replace: true },
           );
-          setDraft(null);
+          if (stillCurrent()) setDraft(null);
         },
         async (error: unknown) => {
+          if (!stillCurrent()) return;
           if (isApiError(error) && error.code === 'ORDER_PRICE_CHANGED') {
             toast.text('商品价格有变动，请确认后重新提交');
             void base.refetch();
@@ -354,7 +419,11 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
           }
           toast.text(errorMessage(error));
         },
-      );
+      )
+      .finally(() => {
+        lockRef.current = false;
+        setSubmitting(false);
+      });
   };
 
   return (
@@ -425,6 +494,17 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
           }
           onClick={couponRows.length > 0 ? () => setSheet('coupon') : undefined}
         />
+        {couponFailed ? (
+          <View className="checkout__coupon-failure">
+            <Text>优惠券试算失败，请重试或确认不使用优惠券</Text>
+            <Button size="sm" onClick={() => priced.refetch()}>
+              重新试算
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setChoice({ mode: 'none' })}>
+              不使用优惠券
+            </Button>
+          </View>
+        ) : null}
         <Cell title="发票" value="支付后可在订单详情申请" />
       </Card>
 
@@ -461,7 +541,7 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
         <Button
           size="md"
           id="checkout-submit"
-          loading={create.isPending}
+          loading={submitting || create.isPending}
           disabled={settling}
           onClick={() => submit()}
         >
@@ -474,7 +554,7 @@ function Checkout({ draft }: { draft: CheckoutDraft }) {
         visible={sheet === 'coupon'}
         onClose={() => setSheet(null)}
         coupons={coupons.data}
-        selectedId={withCoupon ? couponId : null}
+        selectedId={couponId}
         onPick={(id) => {
           setChoice(id === null ? { mode: 'none' } : { mode: 'picked', id });
           setSheet(null);

@@ -8,10 +8,9 @@ import { handle } from '../../../../../src/server';
  * Public: the mini-program reads it on launch, before there is a session, to
  * paint the theme and tab bar and decide which sign-in to offer.
  *
- * A caller holding the current version gets a bodyless 304. The version is the
- * newest save across every config group the payload is built from
- * (`appConfigSourceGroups`), so any save that can change the answer moves it.
- * Weak: the JSON is rebuilt per request.
+ * Holders of the same public payload and source save get a bodyless 304.
+ * Reader recovery changes the tag even without a save. The per-request
+ * server clock remains outside this weak tag.
  */
 export const GET = handle(systemAppConfigGet, async (ctx) => {
   const config = await system.appConfigGet(ctx);

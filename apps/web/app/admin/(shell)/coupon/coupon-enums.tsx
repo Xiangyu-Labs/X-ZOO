@@ -58,6 +58,7 @@ export const USER_COUPON_STATUS: StatusMap<UserCouponStatus> = {
 export const USER_COUPON_SOURCE: StatusMap<UserCouponSourceKind> = {
   claim: { label: '用户领取', color: 'default' },
   gift_order: { label: '下单赠送', color: 'gold' },
+  purchase: { label: '下单购买', color: 'green' },
   gift_new_user: { label: '新人礼', color: 'cyan' },
   admin_grant: { label: '后台发放', color: 'blue' },
 };

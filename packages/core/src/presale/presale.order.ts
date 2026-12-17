@@ -83,6 +83,12 @@ function readSelection(draft: PricingDraft, key: string): number | null {
 export const presaleKindHandler: OrderKindHandler = {
   kind: KIND,
 
+  // A quota loser is paid until the asynchronous refund settles, but never
+  // completed the campaign sale. Neither its goods nor its gifts can leave.
+  async readyToShip(db, orderId) {
+    return (await repo.findPresaleOrder(db, orderId))?.stage === 'final_paid';
+  },
+
   /**
    * Everything that can refuse the order, before a row exists.
    *

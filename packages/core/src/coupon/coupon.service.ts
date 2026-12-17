@@ -24,6 +24,7 @@ import { MAX_GRANT_AUDIENCE } from '@shop/contracts/coupon/schemas';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type { DbOrTx, Tx } from '@shop/db';
 import { DomainError } from '../kernel/errors';
+import { SummarizedError } from '../kernel/error-summary';
 import { Money } from '../kernel/money';
 import { requireUserId, type Ctx } from '../kernel/context';
 import {
@@ -730,8 +731,12 @@ export async function release(tx: Tx, ctx: Ctx, input: ReleaseInput): Promise<Re
   return { released: won };
 }
 
+export async function revokePurchasedUnits(tx: Tx, orderItemId: number, keep: number, now: Date) {
+  await repo.revokePurchasedUnits(tx, orderItemId, keep, now);
+}
+
 /**
- * Take back the gift coupons an order earned and nobody has spent, when the
+ * Take back the purchased and gift coupons an order earned and nobody has spent, when the
  * order is fully refunded (REFUND-020). The inverse of `grantOrderGifts`: each
  * revoked coupon goes back to its template's supply. Spent ones stay spent —
  * the order they were spent on stands. Idempotent: a replayed settlement finds
@@ -782,6 +787,57 @@ export async function grantNewUser(tx: Tx, ctx: Ctx, userId: number): Promise<nu
   return granted;
 }
 
+/**
+ * Quote every template attached to a coupon product, per purchased unit.
+ * This is an availability check, not a reservation: the paid hook checks
+ * supply and limits again and fails the delivery if anything changed.
+ */
+export async function quotePurchases(
+  db: DbOrTx,
+  userId: number,
+  quantities: Map<number, number>,
+  now: Date,
+): Promise<Map<number, number[]>> {
+  if (!quantities.size) return new Map();
+  const links = await repo.purchaseLinks(db, [...quantities.keys()]);
+  const result = new Map<number, number[]>();
+  const counts = new Map<number, number>();
+  const held = await repo.claimedCounts(db, {
+    templateIds: [...new Set(links.map((link) => link.template.id))],
+    userId,
+  });
+  const unavailable = () =>
+    new DomainError('ORDER_ITEM_UNAVAILABLE', { message: '优惠券商品暂时无法发放，请稍后再试' });
+  for (const { productId, template } of links) {
+    const count = (counts.get(template.id) ?? 0) + (quantities.get(productId) ?? 0);
+    counts.set(template.id, count);
+    if (
+      template.deletedAt ||
+      template.status !== 'active' ||
+      !isClaimWindowOpen(template, now) ||
+      (!template.isUnlimitedSupply && (template.remainingCount ?? 0) < count) ||
+      (template.perUserLimit !== null &&
+        count + (held.get(template.id) ?? 0) > template.perUserLimit)
+    )
+      throw unavailable();
+    result.set(productId, [...(result.get(productId) ?? []), template.id]);
+  }
+  if (result.size !== quantities.size) throw unavailable();
+  return result;
+}
+
+interface Purchase {
+  orderItemId: number;
+  templateIds: readonly number[];
+  firstUnit: number;
+  count: number;
+}
+
+function unavailablePurchase(orderItemId: number): never {
+  const message = `优惠券商品暂未发放，订单明细 ${orderItemId}：请核对购券模板、有效期、剩余数量及限领数量后重试`;
+  throw new SummarizedError(message, message);
+}
+
 export interface OrderGiftInput {
   userId: number;
   orderId: number;
@@ -812,11 +868,23 @@ export async function grantOrderGifts(
   ctx: Ctx,
   input: OrderGiftInput,
 ): Promise<{ granted: number }> {
+  return grantOrderEntitlements(tx, ctx, input, []);
+}
+
+/** Mandatory purchased units and optional gifts share one template lock
+ * order. A missing purchase rolls the entire virtual shipment back. */
+export async function grantOrderEntitlements(
+  tx: Tx,
+  ctx: Ctx,
+  input: OrderGiftInput,
+  purchases: readonly Purchase[],
+): Promise<{ granted: number }> {
   const now = ctx.clock.now();
-  const [fromProducts, fromOrderValue] = await Promise.all([
-    repo.listProductGiftTemplates(tx, { productIds: input.productIds, now }),
-    repo.listIssuableByMode(tx, { mode: 'order_gift', now }),
-  ]);
+  const fromProducts = await repo.listProductGiftTemplates(tx, {
+    productIds: input.productIds,
+    now,
+  });
+  const fromOrderValue = await repo.listIssuableByMode(tx, { mode: 'order_gift', now });
 
   const candidates = new Map<number, repo.TemplateRow>();
   for (const template of fromProducts) candidates.set(template.id, template);
@@ -826,9 +894,46 @@ export async function grantOrderGifts(
     candidates.set(template.id, template);
   }
 
+  const units = new Map<number, { orderItemId: number; unit: number }[]>();
+  const receipts = purchases.length
+    ? await repo.purchaseReceipts(tx, input.orderId, input.userId)
+    : [];
+  const proven = new Set(receipts.map((r) => `${r.orderItemId}:${r.templateId}:${r.unit}`));
+  for (const line of purchases) {
+    if (!line.templateIds.length) unavailablePurchase(line.orderItemId);
+    for (const templateId of new Set(line.templateIds)) {
+      const todo = units.get(templateId) ?? [];
+      for (let unit = line.firstUnit; unit < line.firstUnit + line.count; unit++) {
+        if (!proven.has(`${line.orderItemId}:${templateId}:${unit}`))
+          todo.push({ orderItemId: line.orderItemId, unit });
+      }
+      if (todo.length) units.set(templateId, todo);
+    }
+  }
   let granted = 0;
-  const ordered = [...candidates.values()].sort((a, b) => a.id - b.id);
-  for (const template of ordered) {
+  const ordered = [...new Set([...candidates.keys(), ...units.keys()])].sort((a, b) => a - b);
+  for (const templateId of ordered) {
+    const todo = units.get(templateId);
+    if (todo) {
+      await repo.lockIssueSlot(tx, { templateId, userId: input.userId });
+      const purchased = await repo.lockTemplate(tx, templateId);
+      if (!purchased || purchased.status !== 'active' || !isClaimWindowOpen(purchased, now))
+        unavailablePurchase(todo[0]!.orderItemId);
+      for (const { orderItemId, unit } of todo) {
+        const receipt = await issueOne(tx, ctx, {
+          template: purchased,
+          userId: input.userId,
+          sourceKind: 'purchase',
+          sourceOrderId: input.orderId,
+          sourceOrderItemId: orderItemId,
+          sourceUnit: unit,
+        });
+        if (receipt.kind !== 'issued') unavailablePurchase(orderItemId);
+        granted += 1;
+      }
+    }
+    const template = candidates.get(templateId);
+    if (!template) continue;
     const outcome = await issueOne(tx, ctx, {
       template,
       userId: input.userId,
@@ -876,7 +981,9 @@ async function issueOne(
   input: {
     template: repo.TemplateRow;
     userId: number;
-    sourceKind: 'claim' | 'gift_order' | 'gift_new_user' | 'admin_grant';
+    sourceKind: repo.UserCouponRow['sourceKind'];
+    sourceOrderItemId?: number;
+    sourceUnit?: number;
     sourceOrderId?: number;
   },
 ): Promise<IssueOutcome> {
@@ -900,6 +1007,9 @@ async function issueOne(
     claimSlot: slot,
     sourceKind: input.sourceKind,
     ...(input.sourceOrderId === undefined ? {} : { sourceOrderId: input.sourceOrderId }),
+    ...(input.sourceOrderItemId === undefined
+      ? {}
+      : { sourceOrderItemId: input.sourceOrderItemId, sourceUnit: input.sourceUnit }),
     title: template.name,
     discountAmount: template.discountAmount,
     minSpend: template.minSpend,

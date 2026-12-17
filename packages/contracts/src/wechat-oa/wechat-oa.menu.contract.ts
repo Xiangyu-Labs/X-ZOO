@@ -107,7 +107,7 @@ export const wechatOaMenuUpdate = defineRoute({
   params: menuParams,
   body: wechatMenuForm,
   response: wechatMenu,
-  errors: ['WECHAT_OA_MENU_NOT_FOUND', 'WECHAT_OA_MENU_INVALID'],
+  errors: ['WECHAT_OA_MENU_NOT_FOUND', 'WECHAT_OA_MENU_BUSY', 'WECHAT_OA_MENU_INVALID'],
   examples: [
     {
       name: 'rename',
@@ -129,7 +129,7 @@ export const wechatOaMenuDelete = defineRoute({
   params: menuParams,
   response: z.void(),
   status: 204,
-  errors: ['WECHAT_OA_MENU_NOT_FOUND'],
+  errors: ['WECHAT_OA_MENU_NOT_FOUND', 'WECHAT_OA_MENU_BUSY', 'WECHAT_OA_MENU_INVALID'],
   examples: [{ name: 'ok', params: { id: '2' }, response: undefined }],
 });
 
@@ -154,6 +154,8 @@ export const wechatOaMenuPublish = defineRoute({
   response: wechatMenu,
   errors: [
     'WECHAT_OA_MENU_NOT_FOUND',
+    'WECHAT_OA_MENU_BUSY',
+    'WECHAT_OA_MENU_UNCONFIRMED',
     'WECHAT_OA_MENU_INVALID',
     'WECHAT_OA_NOT_CONFIGURED',
     'WECHAT_OA_API_FAILED',

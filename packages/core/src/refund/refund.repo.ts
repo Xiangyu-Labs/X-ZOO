@@ -1,3 +1,4 @@
+import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import { admins } from '@shop/db/schema/auth';
 import { orderItems, orders, shipmentItems, shipments } from '@shop/db/schema/order';
@@ -851,7 +852,9 @@ export async function listAdminRefunds(
         )
       : undefined,
     filter.createdFrom === undefined ? undefined : gte(refunds.createdAt, filter.createdFrom),
-    filter.createdTo === undefined ? undefined : lte(refunds.createdAt, filter.createdTo),
+    filter.createdTo === undefined
+      ? undefined
+      : throughFilterEnd(refunds.createdAt, filter.createdTo),
   );
 
   const column = { id: refunds.id, createdAt: refunds.createdAt, amount: refunds.amount }[

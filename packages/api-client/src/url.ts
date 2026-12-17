@@ -35,7 +35,7 @@ function scalar(value: unknown): string | null {
 
 /**
  * Serialises a query object the way `handle()` reads it back
- * (`searchParamsToObject` in `apps/web/src/server/handle.ts`):
+ * (`searchParamsToObject` in `@shop/contracts/conventions`):
  *
  * - `undefined`, `null` and `""` are left out;
  * - an array repeats its key (`?ids=1&ids=2`), which the server turns back

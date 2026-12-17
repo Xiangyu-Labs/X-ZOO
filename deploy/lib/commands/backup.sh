@@ -97,14 +97,14 @@ if [ -n "$verify_only" ]; then
   say "verifying an existing dump: $backup"
 else
   say "dumping to $backup"
-  # The credentials are read inside the container. `--clean --if-exists` makes a
-  # restore deterministic whether or not the target already holds objects;
+  # The credentials are read inside the container. Restore only to an empty
+  # staging database, never by dropping objects in the live one.
   # `--no-owner` keeps the dump restorable as any role, which is what the
   # verification below needs and what a recovery under time pressure wants.
   # shellcheck disable=SC2016  # deliberate: the credentials are expanded by the
   # shell inside the container, so they never appear in this host's argv.
   if ! compose exec -T postgres sh -c \
-    'exec pg_dump --no-owner --no-privileges --clean --if-exists --format=plain -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+    'exec pg_dump --no-owner --no-privileges --format=plain -U "$POSTGRES_USER" "$POSTGRES_DB"' \
     >"$backup.part"; then
     rm -f "$backup.part"
     die 'the database dump failed'
@@ -168,7 +168,7 @@ dump_census="$(mktemp)"
 trap "cleanup; rm -f '$restored_census' '$live_census' '$dump_census'" EXIT
 
 if ! gzip -dc "$backup" | docker exec -i "$check_container" \
-  psql -v ON_ERROR_STOP=1 -q -U postgres -d restorecheck >/dev/null; then
+  psql -X -v ON_ERROR_STOP=1 -1 -f - -q -U postgres -d restorecheck >/dev/null; then
   die "the backup could not be restored: $backup"
 fi
 

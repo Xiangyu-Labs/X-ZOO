@@ -1,3 +1,4 @@
+import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import {
   userAddresses,
@@ -20,7 +21,6 @@ import {
   ilike,
   inArray,
   isNull,
-  lte,
   ne,
   or,
   sql,
@@ -1364,7 +1364,7 @@ function adminListWhere(filters: AdminListFilters): SQL | undefined {
   if (filters.status) conditions.push(eq(users.status, filters.status));
   if (filters.registerSource) conditions.push(eq(users.registerSource, filters.registerSource));
   if (filters.createdFrom) conditions.push(gte(users.createdAt, filters.createdFrom));
-  if (filters.createdTo) conditions.push(lte(users.createdAt, filters.createdTo));
+  if (filters.createdTo) conditions.push(throughFilterEnd(users.createdAt, filters.createdTo));
   if (filters.groupId !== undefined) {
     conditions.push(
       sql`exists (select 1 from ${userGroupsMap} where ${userGroupsMap.userId} = ${users.id} and ${userGroupsMap.groupId} = ${filters.groupId})`,

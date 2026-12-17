@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { searchParamsToObject } from './test-support/handle-query';
+import { searchParamsToObject } from '@shop/contracts/conventions';
 import { buildPath, buildUrl, serialiseQuery } from './url';
 
 describe('buildPath', () => {
@@ -59,18 +57,6 @@ describe('serialiseQuery', () => {
 
   it('repeats the key for an array and drops its empty members', () => {
     expect(serialiseQuery({ ids: ['12', '7', '', null, '31'] })).toBe('?ids=12&ids=7&ids=31');
-  });
-
-  it("is tested against handle()'s parser, not a stale copy of it", () => {
-    const repo = path.resolve(import.meta.dirname, '../../..');
-    const read = (file: string) => {
-      const text = readFileSync(path.join(repo, file), 'utf8');
-      const start = text.indexOf('export function searchParamsToObject');
-      return text.slice(start, text.indexOf('\n}\n', start) + 2);
-    };
-    const original = read('apps/web/src/server/handle.ts');
-    expect(original).toContain('searchParamsToObject');
-    expect(read('packages/api-client/src/test-support/handle-query.ts')).toBe(original);
   });
 
   it("round-trips through handle()'s own parser", () => {

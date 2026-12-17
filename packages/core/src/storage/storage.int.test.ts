@@ -914,7 +914,7 @@ describe('image variants', () => {
       {
         jobName: GENERATE_IMAGE_VARIANTS_JOB,
         payload: { attachmentId: first.attachment.id },
-        options: { dedupeKey: `storage-variants:${first.attachment.id}` },
+        options: { dedupeKey: `storage-variants:${first.attachment.id}`, attempts: 3 },
       },
     ]);
   });

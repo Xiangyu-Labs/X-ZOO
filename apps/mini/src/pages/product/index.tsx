@@ -20,7 +20,7 @@ import { SkuSheet, type SkuAction } from '@/features/product/sku-sheet';
 import { initialSelection, selectionText, specsOf } from '@/features/product/sku-select';
 import { PosterHost, openPoster, useProductPosterEnabled } from '@/features/share/poster';
 import { assetUrl } from '@/lib/asset-url';
-import { navigate, previewImages, useRouteParams, useShare } from '@/platform';
+import { navigate, previewImages, useRouteParams, useShare, useSectionReturn } from '@/platform';
 import { requireLogin, useSignedIn } from '@/session/session';
 import { Countdown } from '@/ui/countdown';
 import { ActivitySkuSheet } from '@/features/promo/activity-sku-sheet';
@@ -180,6 +180,7 @@ function Detail({
                 : '',
         }
       : undefined;
+  const backToTop = useSectionReturn('#product-description');
   const [activitySheet, setActivitySheet] = useState(false);
   const [skuId, setSkuId] = useState<string | undefined>(undefined);
   // A 拼团 is read, signed in, for the shopper's own open team on it (`myOpenGroupId`): they go
@@ -531,6 +532,14 @@ function Detail({
       </Card>
 
       {display.productRecommendations ? <Recommended productId={product.id} /> : null}
+
+      {backToTop.visible ? (
+        <View className="product__back-to-top">
+          <Button size="sm" variant="secondary" onClick={backToTop.jump}>
+            回到顶部
+          </Button>
+        </View>
+      ) : null}
 
       <ActionBar icons={icons}>
         {product.promotionConflict ? (
