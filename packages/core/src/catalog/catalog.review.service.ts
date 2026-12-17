@@ -523,10 +523,9 @@ export async function runAutoReview(
       completedBefore,
       limit,
     });
-    let written = 0;
-
-    for (const line of lines) {
-      const row = await repo.insertReview(tx, {
+    const written = await repo.insertDefaultReviews(
+      tx,
+      lines.map((line) => ({
         productId: line.productId,
         skuId: line.skuId,
         userId: line.userId,
@@ -542,9 +541,8 @@ export async function runAutoReview(
         status: 'published',
         createdAt: now,
         updatedAt: now,
-      });
-      if (row) written += 1;
-    }
+      })),
+    );
 
     return { scanned: lines.length, written };
   });

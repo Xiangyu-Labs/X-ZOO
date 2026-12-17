@@ -433,10 +433,8 @@ function isPromotionBlockedError(error: unknown): boolean {
 
 /**
  * The products 再次购买 must leave out because they are on presale or in a
- * promotion conflict. `assertPurchase` locks and reads one product at a time
- * however many it is given, so it is asked once per distinct product, in id
- * order (the lock order it uses itself): a batched call would only add a second
- * pass whenever one of them is blocked.
+ * promotion conflict. The catalog can return them together. Ports with
+ * only an assertion still need a call per product to report partial success.
  */
 async function blockedNormalProducts(
   ctx: Ctx,
@@ -444,7 +442,8 @@ async function blockedNormalProducts(
   productIds: readonly number[],
 ): Promise<Set<number>> {
   const blocked = new Set<number>();
-  const assertPurchase = resolveCatalogPort().assertPurchase;
+  const { blockedNormalProducts: findBlocked, assertPurchase } = resolveCatalogPort();
+  if (findBlocked) return findBlocked(ctx, productIds, tx);
   if (!assertPurchase) return blocked;
   for (const productId of [...new Set(productIds)].sort((a, b) => a - b)) {
     try {
@@ -492,7 +491,7 @@ export async function rebuy(ctx: Ctx, body: CartRebuyBody): Promise<CartRebuyRes
       tx,
       eligible.map((entry) => entry.sku.productId),
     );
-    let added = 0;
+    const additions: repo.AddUnits[] = [];
 
     for (const { line, sku } of eligible) {
       if (blocked.has(sku.productId)) {
@@ -500,16 +499,20 @@ export async function rebuy(ctx: Ctx, body: CartRebuyBody): Promise<CartRebuyRes
         continue;
       }
       const quantity = Math.min(line.quantity, capFor(sku), Math.max(1, sku.stock));
-      await repo.addUnits(tx, {
+      additions.push({
         userId,
         productId: sku.productId,
         skuId: sku.skuId,
         quantity,
         cap: capFor(sku),
       });
-      added += 1;
     }
 
-    return { added, skippedSkuIds: skipped, cart: countOf(await loadCart(ctx, tx, userId)) };
+    await repo.addRebuyUnits(tx, additions);
+    return {
+      added: additions.length,
+      skippedSkuIds: skipped,
+      cart: countOf(await loadCart(ctx, tx, userId)),
+    };
   });
 }

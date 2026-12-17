@@ -19,10 +19,6 @@ export function specsOf(matrix: SkuMatrix): SkuMatrix['specs'] {
   return matrix.skus.length > 1 ? matrix.specs.filter((spec) => spec.values.length > 0) : [];
 }
 
-function matches(sku: Sku, selection: SkuSelection): boolean {
-  return Object.entries(selection).every(([name, value]) => sku.specValues[name] === value);
-}
-
 /**
  * The first picks: every spec with a single value, and for a single-SKU product that SKU; or
  * the picks of `skuId` (a cart row being changed) when it is in stock.
@@ -38,18 +34,43 @@ export function initialSelection(matrix: SkuMatrix, skuId?: string): SkuSelectio
   return out;
 }
 
-/** A value is sold out when no SKU in stock has it together with the other picks. */
-export function valueState(
+/**
+ * Index every button for this choice in one pass over the variants. A SKU
+ * matching all picks witnesses all its values. If exactly one pick differs,
+ * it can only witness a replacement for that spec. With two differences no
+ * single tap can reach it.
+ */
+export function valueStates(
   matrix: SkuMatrix,
   selection: SkuSelection,
-  specName: string,
-  value: string,
-): ValueState {
-  if (selection[specName] === value) return 'selected';
-  const others = { ...selection, [specName]: value };
-  return matrix.skus.some((sku) => sku.stock > 0 && matches(sku, others))
-    ? 'available'
-    : 'sold-out';
+): (specName: string, value: string) => ValueState {
+  const available = new Map<string, Set<string>>();
+  const picks = Object.entries(selection);
+  for (const sku of matrix.skus) {
+    if (sku.stock <= 0) continue;
+    let different: string | undefined;
+    let mismatches = 0;
+    for (const [name, value] of picks) {
+      if (sku.specValues[name] !== value) {
+        different = name;
+        if (++mismatches > 1) break;
+      }
+    }
+    if (mismatches > 1) continue;
+    for (const { name } of matrix.specs) {
+      if (different !== undefined && name !== different) continue;
+      const value = sku.specValues[name];
+      if (value === undefined) continue;
+      const values = available.get(name);
+      if (values) values.add(value);
+      else available.set(name, new Set([value]));
+    }
+  }
+
+  return (name, value) => {
+    if (selection[name] === value) return 'selected';
+    return available.get(name)?.has(value) ? 'available' : 'sold-out';
+  };
 }
 
 /** Picks `value` for `specName`, or unpicks it when it was picked. */
@@ -77,7 +98,11 @@ export function missingSpecs(matrix: SkuMatrix, selection: SkuSelection): string
 export function selectedSku(matrix: SkuMatrix, selection: SkuSelection): Sku | null {
   if (matrix.skus.length === 1) return matrix.skus[0] ?? null;
   if (missingSpecs(matrix, selection).length > 0) return null;
-  return matrix.skus.find((sku) => matches(sku, selection)) ?? null;
+  const picks = Object.entries(selection);
+  return (
+    matrix.skus.find((sku) => picks.every(([name, value]) => sku.specValues[name] === value)) ??
+    null
+  );
 }
 
 export interface PurchaseRules {

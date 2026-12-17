@@ -1,4 +1,4 @@
-import { assertProductPromotionPurchase } from './catalog.promotion';
+import { assertProductPromotionPurchase, cartBlockedProductIds } from './catalog.promotion';
 import { flashSalePrices } from './catalog.flashsale';
 import type { DbOrTx } from '@shop/db';
 
@@ -24,6 +24,7 @@ import * as repo from './catalog.repo';
  */
 export const catalogSalePort: CatalogPort = {
   assertPurchase: assertProductPromotionPurchase,
+  blockedNormalProducts: cartBlockedProductIds,
   async getSkusForSale(
     db: DbOrTx,
     skuIds: readonly number[],

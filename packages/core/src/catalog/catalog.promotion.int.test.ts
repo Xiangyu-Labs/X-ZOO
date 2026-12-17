@@ -20,7 +20,13 @@ import * as presale from '../presale';
 import * as groupbuy from '../groupbuy';
 import * as order from '../order';
 import * as cart from '../cart';
-import { makeProduct, makeUser, productForm, userActor } from './catalog.fixtures.repo';
+import {
+  makeOrderLine,
+  makeProduct,
+  makeUser,
+  productForm,
+  userActor,
+} from './catalog.fixtures.repo';
 import { assertProductPromotionPurchase } from './catalog.promotion';
 
 let harness: TestCtx;
@@ -276,6 +282,62 @@ describe('PROMO-002 — atomic product edits and stale-editor protection', () =>
 });
 
 describe('PROMO-003 — presale checkout cannot be bypassed', () => {
+  it('preserves the first error by product id and checks conflicts even for presale orders', async () => {
+    const first = await makeProduct(harness.ctx, { promotion: input('presale') });
+    const conflicted = await makeProduct(harness.ctx, { promotion: input('presale') });
+    await harness.ctx.db.insert(groupbuyActivities).values({
+      productId: Number(conflicted.id),
+      title: '旧拼单',
+      price: '40.00',
+      stock: 10,
+      seatsRequired: 2,
+      groupTtlSeconds: 86400,
+      startAt: new Date(NOW),
+      endAt: new Date(END),
+      status: 'active',
+    });
+    const ids = [Number(conflicted.id), Number(first.id), Number(first.id)];
+    const check = (kind: string) =>
+      harness.ctx.withTx((tx) => assertProductPromotionPurchase(harness.ctx, tx, ids, kind));
+    await expect(check('normal')).rejects.toMatchObject({ code: 'CATALOG_PRESALE_REQUIRED' });
+    await expect(check('presale')).rejects.toMatchObject({ code: 'CATALOG_PROMOTION_CONFLICT' });
+    await expect(check('groupbuy')).rejects.toMatchObject({ code: 'CATALOG_PROMOTION_CONFLICT' });
+  });
+
+  it('rebuy reports only blocked lines from an order mixing ordinary products and presales', async () => {
+    const presaled = await makeProduct(harness.ctx, { promotion: input('presale') });
+    const plain = await makeProduct(harness.ctx);
+    const userId = await makeUser(harness);
+    const { orderId } = await makeOrderLine(harness, {
+      userId,
+      productId: Number(presaled.id),
+      skuId: Number(presaled.skus[0]!.id),
+    });
+    await harness.ctx.db.insert(orderItems).values({
+      orderId,
+      productId: Number(plain.id),
+      skuId: Number(plain.skus[0]!.id),
+      itemKey: 'additional-line',
+      quantity: 1,
+      unitPrice: '99.00',
+      totalAmount: '99.00',
+      snapshot: {
+        productName: plain.name,
+        productImageUrl: plain.imageUrl,
+        productKind: 'physical',
+        skuCode: 'SKU-plain',
+        specText: '默认',
+        specValues: {},
+      },
+    });
+    const result = await cart.rebuy(harness.as(userActor(userId)), { orderId: String(orderId) });
+    expect(result).toMatchObject({
+      added: 1,
+      skippedSkuIds: [presaled.skus[0]!.id],
+      cart: { items: 1 },
+    });
+  });
+
   it('refuses normal preview, normal creation and adding to the cart', async () => {
     const product = await makeProduct(harness.ctx, { promotion: input('presale') });
     const ctx = harness.as(userActor(await makeUser(harness)));

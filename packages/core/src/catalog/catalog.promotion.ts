@@ -280,14 +280,32 @@ export async function storefrontProductPromotion(
 export async function cartBlockedProductIds(
   ctx: Ctx,
   productIds: readonly number[],
+  tx?: Tx,
 ): Promise<Set<number>> {
-  const blocked = new Set<number>();
-  const ids = [...new Set(productIds)];
-  if (ids.length === 0 || ports.size === 0) return blocked;
-  const now = ctx.clock.now().getTime();
+  return new Set((await purchaseBlocks(ctx, [...new Set(productIds)], tx)).keys());
+}
+
+type PurchaseBlock = 'CATALOG_PROMOTION_CONFLICT' | 'CATALOG_PRESALE_REQUIRED';
+
+/**
+ * Cards, 再次购买 and multi-product checkout need eligibility, not the product
+ * editor's full campaign settings and SKU lists. On writes lock *before*
+ * reading the links and campaigns: an editor may be committing a change.
+ */
+async function purchaseBlocks(
+  parent: Ctx,
+  ids: readonly number[],
+  db?: DbOrTx,
+): Promise<Map<number, PurchaseBlock>> {
+  const blocked = new Map<number, PurchaseBlock>();
+  if (ids.length === 0) return blocked;
+  if (db && 'rollback' in db) await repo.lockPromotionProducts(db, ids);
+  if (ports.size === 0) return blocked;
+  const ctx = db ? promotionTxContext(parent, db) : parent;
 
   const selections = new Map<number, { kind: Kind; activityId: string }>();
-  for (const link of await repo.findPromotionLinks(ctx.db, ids)) {
+  // Use the caller's transaction handle directly; only card reads omit it.
+  for (const link of await repo.findPromotionLinks(db ?? parent.db, ids)) {
     const selection = linkSelection(link);
     if (selection) selections.set(link.productId, selection);
   }
@@ -303,11 +321,12 @@ export async function cartBlockedProductIds(
     }
   }
 
+  const now = ctx.clock.now().getTime();
   const open = (row: PromotionSummary) => row.status !== 'ended' && row.endAt.getTime() > now;
   for (const [productId, rows] of byProduct) {
     const live = rows.filter(open);
     if (live.length > 1) {
-      blocked.add(productId);
+      blocked.set(productId, 'CATALOG_PROMOTION_CONFLICT');
       continue;
     }
     // `productPromotionState`'s `current`: the linked campaign while it exists,
@@ -325,7 +344,7 @@ export async function cartBlockedProductIds(
       current.startAt.getTime() <= now &&
       open(current)
     ) {
-      blocked.add(productId);
+      blocked.set(productId, 'CATALOG_PRESALE_REQUIRED');
     }
   }
   return blocked;
@@ -338,10 +357,13 @@ export async function assertProductPromotionPurchase(
   productIds: readonly number[],
   kind: string,
 ): Promise<void> {
-  const child = promotionTxContext(ctx, db);
-  for (const productId of [...new Set(productIds)].sort((a, b) => a - b)) {
-    if ('rollback' in db) await repo.lockPromotionProduct(db as Tx, productId);
-    const state = await productPromotionState(child, productId);
+  const ids = [...new Set(productIds)].sort((a, b) => a - b);
+  // A single product has nothing to batch. Retain the point reads (and
+  // single-row lock on writes) for the common buy-now / one-line preview.
+  if (ids.length === 1) {
+    const productId = ids[0]!;
+    if ('rollback' in db) await repo.lockPromotionProduct(db, productId);
+    const state = await productPromotionState(promotionTxContext(ctx, db), productId);
     if (state.conflict) throw new DomainError('CATALOG_PROMOTION_CONFLICT');
     const candidate = state.candidates.find(
       (item) => item.kind === 'presale' && item.activityId === state.activityId,
@@ -355,6 +377,16 @@ export async function assertProductPromotionPurchase(
       openCandidate(candidate, ctx.clock.now())
     ) {
       throw new DomainError('CATALOG_PRESALE_REQUIRED');
+    }
+    return;
+  }
+
+  const blocked = await purchaseBlocks(ctx, ids, db);
+  // Preserve the first refusal in product-id order, not database result order.
+  for (const id of ids) {
+    const code = blocked.get(id);
+    if (code && (kind === 'normal' || code === 'CATALOG_PROMOTION_CONFLICT')) {
+      throw new DomainError(code);
     }
   }
 }

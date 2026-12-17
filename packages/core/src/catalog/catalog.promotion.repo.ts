@@ -1,11 +1,21 @@
 import type { DbOrTx, Tx } from '@shop/db';
 import { productPromotions } from '@shop/db/schema/catalog-promotion';
 import { products } from '@shop/db/schema/catalog';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { lockRow } from '../kernel/tx';
 
 export type PromotionLink = typeof productPromotions.$inferSelect;
 export const lockPromotionProduct = (tx: Tx, productId: number) => lockRow(tx, products, productId);
+/** Lock the complete purchase in id order without loading product bodies or galleries. */
+export async function lockPromotionProducts(tx: Tx, productIds: readonly number[]): Promise<void> {
+  if (productIds.length === 0) return;
+  await tx
+    .select({ id: products.id })
+    .from(products)
+    .where(inArray(products.id, [...productIds]))
+    .orderBy(asc(products.id))
+    .for('update');
+}
 export async function findPromotionLink(db: DbOrTx, productId: number) {
   const [row] = await db
     .select()

@@ -452,6 +452,32 @@ describe('checkout preview', () => {
     );
   });
 
+  it('CAT-014 — keeps lifetime history in a mixed cart without turning per-order caps into lifetime caps', async () => {
+    const userId = await makeUser();
+    const limited = await makeProduct({ purchaseLimit: { mode: 'lifetime', quantity: 1 } });
+    const perOrder = await makeProduct({ purchaseLimit: { mode: 'per_order', quantity: 1 } });
+    const plain = await makeProduct();
+    await makeAddress(userId);
+    for (const item of [plain, perOrder, limited]) await addToCart(userId, item);
+    const input = { source: 'cart', kind: 'normal' } as const;
+    await order.create(as(userId), { ...input, cartItemIds: [], idempotencyKey: idempotencyKey() });
+
+    await addToCart(userId, plain);
+    await addToCart(userId, perOrder);
+    const allowed = await order.preview(as(userId), { ...input, cartItemIds: [] });
+    expect(allowed.payableAmount).toBe('120.00');
+
+    await addToCart(userId, limited);
+    await expectDomainError(
+      order.preview(as(userId), { ...input, cartItemIds: [] }),
+      'ORDER_PURCHASE_LIMIT_REACHED',
+    );
+    await expectDomainError(
+      order.create(as(userId), { ...input, cartItemIds: [], idempotencyKey: idempotencyKey() }),
+      'ORDER_PURCHASE_LIMIT_REACHED',
+    );
+  });
+
   it('counts a lifetime limit against what was already bought', async () => {
     const userId = await makeUser();
     const item = await makeProduct({ purchaseLimit: { mode: 'lifetime', quantity: 2 } });

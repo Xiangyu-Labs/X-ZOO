@@ -1044,6 +1044,87 @@ describe('导出', () => {
     expect(result.content).toContain('发货单号');
   });
 
+  it('keeps split shipments in order even when the carrier is later disabled', async () => {
+    const admin = asAdmin(await makeAdmin());
+    const company = await makeExpressCompany();
+    const placed = await placeOrder({ quantity: 2 });
+    await pay(placed, '120.00');
+    for (const trackingNo of ['SF-A', 'SF-B']) {
+      await order.adminShip(
+        admin,
+        { id: String(placed.orderId) },
+        {
+          deliveryMode: 'express',
+          expressCompanyId: String(company),
+          trackingNo,
+          lines: [{ orderItemId: String(placed.itemIds[0]), quantity: 1 }],
+        },
+      );
+    }
+    await harness.ctx.db
+      .update(expressCompanies)
+      .set({ isEnabled: false })
+      .where(eq(expressCompanies.id, company));
+    const exported = await order.orderConsole.adminExport(admin, {
+      kindOfExport: 'shipments',
+      deleted: false,
+    });
+    expect(exported).toMatchObject({ rowCount: 2, truncated: false });
+    const [, first, second] = exported.content.trimEnd().split('\n');
+    expect(first).toContain('顺丰');
+    expect(first).toContain('SF-A');
+    expect(first).toContain('默认');
+    expect(second).toContain('SF-B');
+  });
+
+  it('limits by matching orders, including ones without parcels, and excludes the lookahead row', async () => {
+    const admin = asAdmin(await makeAdmin());
+    const company = await makeExpressCompany();
+    const placed = await placeOrder();
+    await pay(placed);
+    await order.adminShip(
+      admin,
+      { id: String(placed.orderId) },
+      {
+        deliveryMode: 'express',
+        expressCompanyId: String(company),
+        trackingNo: 'SF-LAST',
+        lines: [],
+      },
+    );
+    const seed = (n: number) => ({
+      orderNo: 'unshipped-' + n,
+      userId: placed.userId,
+      platform: 'h5' as const,
+      totalQuantity: 1,
+      itemsAmount: '60.00',
+      payableAmount: '60.00',
+      receiverName: '顾客',
+      receiverPhone: '13800138000',
+      receiverProvince: '浙江省',
+      receiverCity: '杭州市',
+      receiverDetail: '示例',
+    });
+    const original = await harness.ctx.config.get(order.orderFulfilConfig);
+    await harness.ctx.config.set(order.orderFulfilConfig, { exportMaxRows: 100 });
+    try {
+      await harness.ctx.db.insert(orders).values(Array.from({ length: 99 }, (_, i) => seed(i)));
+      const exportRows = (kindOfExport: 'orders' | 'shipments') =>
+        order.orderConsole.adminExport(admin, { kindOfExport, deleted: false });
+      expect(await exportRows('shipments')).toMatchObject({ rowCount: 1, truncated: false });
+      expect(await exportRows('orders')).toMatchObject({ rowCount: 100, truncated: false });
+      await harness.ctx.db.insert(orders).values(seed(99));
+      const parcels = await exportRows('shipments');
+      expect(parcels).toMatchObject({ rowCount: 0, truncated: true });
+      expect(parcels.content).not.toContain('SF-LAST');
+      const exportedOrders = await exportRows('orders');
+      expect(exportedOrders).toMatchObject({ rowCount: 100, truncated: true });
+      expect(exportedOrders.content).not.toContain((await orderRow(placed.orderId)).orderNo);
+    } finally {
+      await harness.ctx.config.set(order.orderFulfilConfig, original);
+    }
+  });
+
   it('exports what the filter selected, not the whole shop', async () => {
     const adminId = await makeAdmin();
     const paid = await placeOrder();

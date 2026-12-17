@@ -57,38 +57,61 @@ export async function findBySku(
   return rows[0] ?? null;
 }
 
-/**
- * Adds `quantity` units, creating the row if it is not there yet, and returns
- * the row as it now stands. One statement: two concurrent adds of the same
- * variant end at the sum, never at two rows and never at a lost update.
- *
- * `cap` stops a repeated tap running past what the schema and the UI allow;
- * clamping in SQL keeps it inside the same statement.
- */
-export async function addUnits(
-  tx: Tx,
-  args: { userId: number; productId: number; skuId: number; quantity: number; cap: number },
-): Promise<CartRow> {
-  const rows = await tx
+export interface AddUnits {
+  userId: number;
+  productId: number;
+  skuId: number;
+  quantity: number;
+  cap: number;
+}
+
+/** Relative addition and the hard quantity cap stay in one atomic statement. */
+function upsertUnits(tx: Tx, rows: readonly AddUnits[], cap: number) {
+  return tx
     .insert(cartItems)
-    .values({
-      userId: args.userId,
-      productId: args.productId,
-      skuId: args.skuId,
-      quantity: args.quantity,
-      isSelected: true,
-    })
+    .values(
+      rows.map(({ userId, productId, skuId, quantity }) => ({
+        userId,
+        productId,
+        skuId,
+        quantity,
+        isSelected: true,
+      })),
+    )
     .onConflictDoUpdate({
       target: [cartItems.userId, cartItems.skuId],
       set: {
-        quantity: sql`least(${cartItems.quantity} + ${args.quantity}, ${args.cap})`,
+        quantity: sql`least(${cartItems.quantity} + excluded.quantity, ${cap})`,
         // Adding a variant again re-ticks it: the shopper just said they want it.
         isSelected: true,
         updatedAt: sql`now()`,
       },
-    })
-    .returning();
-  return rows[0]!;
+    });
+}
+
+export async function addUnits(tx: Tx, args: AddUnits): Promise<CartRow> {
+  const [row] = await upsertUnits(tx, [args], args.cap).returning();
+  return row!;
+}
+
+/**
+ * Preserve the original cart order and cap for each line. PostgreSQL cannot
+ * update the same conflict key twice in one INSERT, so duplicate variants
+ * (and a change of cap) begin a fresh statement.
+ */
+export async function addRebuyUnits(tx: Tx, rows: readonly AddUnits[]): Promise<void> {
+  const seen = new Set<number>();
+  let batch: AddUnits[] = [];
+  for (const row of rows) {
+    if (batch.length && (batch[0]!.cap !== row.cap || seen.has(row.skuId))) {
+      await upsertUnits(tx, batch, batch[0]!.cap);
+      batch = [];
+      seen.clear();
+    }
+    batch.push(row);
+    seen.add(row.skuId);
+  }
+  if (batch.length) await upsertUnits(tx, batch, batch[0]!.cap);
 }
 
 /** Absolute quantity. The guard keeps a stale client from resurrecting a deleted row. */
