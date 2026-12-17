@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { mutantVerdict, runProblem } from '../scripts/mutations/verdict';
 import { MUTATIONS } from '../scripts/mutations/mutations';
 import { repoRoot } from './lib/paths';
 
@@ -66,4 +67,35 @@ describe('MUT-001 — the mutation catalogue', () => {
       }
     });
   }
+});
+
+describe('MUT-001 proof is positive evidence, never a timeout', () => {
+  it('separates baseline, invalid process and named assertion failures', () => {
+    const failed = [{ status: 'failed', failureMessages: ['AssertionError: amounts differ'] }];
+    const outcome = { timedOut: false, exitCode: 1, report: {} };
+    expect(runProblem(outcome, true)).toBe('abnormal process exit');
+    expect(runProblem({ ...outcome, timedOut: true }, false)).toBe('process timeout');
+    expect(runProblem({ ...outcome, report: null }, false)).toBe('missing report');
+    expect(mutantVerdict(1, failed, true)).toBe('killed');
+    expect(mutantVerdict(0, failed, true)).toBe('error');
+    expect(mutantVerdict(1, failed, false)).toBe('error');
+    expect(
+      mutantVerdict(1, [{ status: 'failed', failureMessages: ['Test timed out'] }], true),
+    ).toBe('error');
+    expect(
+      mutantVerdict(
+        1,
+        [{ status: 'failed', failureMessages: ['Process exited unexpectedly'] }],
+        true,
+      ),
+    ).toBe('error');
+    expect(
+      mutantVerdict(
+        1,
+        [{ status: 'failed', failureMessages: ['AssertionError: timeout waiting for worker'] }],
+        true,
+      ),
+    ).toBe('error');
+    expect(mutantVerdict(0, [{ status: 'passed' }], true)).toBe('SURVIVED');
+  });
 });

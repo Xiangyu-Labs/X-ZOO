@@ -49,6 +49,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { mutantVerdict, runProblem } from './verdict';
 import { MUTATIONS, type GuardingTest, type Mutation, type TestProject } from './mutations';
 
 // ---------------------------------------------------------------------------
@@ -63,7 +64,7 @@ interface Options {
   json: string | null;
   /** Where the copy is made. Keep it short: tsx and vitest put sockets under it. */
   scratchParent: string;
-  /** Per vitest run. A mutant that hangs past it counts as killed, and says so. */
+  /** Per vitest run. A timeout is inconclusive, never a kill. */
   timeoutMs: number;
 }
 
@@ -443,8 +444,9 @@ async function main(): Promise<number> {
       if (row.match !== 1) continue;
       for (const test of row.mutation.tests) {
         const outcome = baselineReports.get(test.project)!;
-        if (!outcome.report) {
-          row.baseline.notes.push(`no report from the ${test.project} baseline run`);
+        const problem = runProblem(outcome, true);
+        if (problem || !outcome.report) {
+          row.baseline.notes.push(`${test.project} baseline: ${problem ?? 'missing report'}`);
           continue;
         }
         const results = resultsFor(outcome.report, test);
@@ -494,13 +496,9 @@ async function main(): Promise<number> {
             tests,
             options.timeoutMs,
           );
-          if (outcome.timedOut) {
-            row.killers.push(`(${project} run timed out after ${options.timeoutMs / 1000}s)`);
-            verdicts.push('killed');
-            continue;
-          }
-          if (!outcome.report) {
-            row.notes.push(`${project}: no report (exit ${outcome.exitCode})`);
+          const problem = runProblem(outcome, false);
+          if (problem || !outcome.report) {
+            row.notes.push(`${project}: ${problem ?? 'missing report'} (exit ${outcome.exitCode})`);
             verdicts.push('error');
             continue;
           }
@@ -515,8 +513,17 @@ async function main(): Promise<number> {
             verdicts.push('error');
             continue;
           }
-          row.killers.push(...new Set(failed.map((f) => f.fullName)));
-          verdicts.push(failed.length > 0 ? 'killed' : 'SURVIVED');
+          const verdict = mutantVerdict(
+            outcome.exitCode,
+            results,
+            tests.every((test) => resultsFor(outcome.report!, test).length > 0),
+          );
+          if (verdict === 'killed') row.killers.push(...new Set(failed.map((f) => f.fullName)));
+          if (verdict === 'error')
+            row.notes.push(
+              `${project}: incomplete test evidence, timeout or infrastructure failure`,
+            );
+          verdicts.push(verdict);
         }
         row.verdict = verdicts.includes('error')
           ? 'error'

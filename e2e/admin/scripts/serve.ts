@@ -27,7 +27,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { ensureBuild } from '@shop/testing/build-inputs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   await writeFile(STACK_FILE, JSON.stringify(info, null, 2), 'utf8');
 
   const buildId = path.join(WEB_DIR, '.next', 'BUILD_ID');
-  if (process.env.SHOP_E2E_BUILD === '1' || !existsSync(buildId)) {
+  await ensureBuild('web', buildId, async () => {
     console.log('[e2e] next build …');
     // The build never opens a connection — nothing renders at build time — but
     // `loadEnv()` runs when a route module is first evaluated, so it has to
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
       REDIS_URL: redisUrl,
       NODE_ENV: 'production',
     });
-  }
+  });
 
   console.log(`[e2e] next start on :${PORT}`);
   child = spawn(

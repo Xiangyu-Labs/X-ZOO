@@ -11,7 +11,7 @@ pnpm --filter @shop/e2e-storefront test
 - PostgreSQL 17 + Redis 7（Testcontainers）
 - 假的 `api.weixin.qq.com`、假微信支付网关，以及它们的控制面
 - 播种
-- H5 包（源码没变时跳过构建）
+- H5 包（仅当工作区输入指纹、构建参数和输出标记均一致时复用构建）
 - `next build`（没构建过时才构建）和 `next start`
 - worker
 - edge：浏览器实际打开的就是它，同源托管 H5 包，并把 `/api` 代理给 `next start`
@@ -27,11 +27,11 @@ pnpm --filter @shop/e2e-storefront test
 | `pnpm --filter @shop/e2e-storefront exec tsx scripts/serve.ts`        | 只起栈并保持常驻，之后带 `SHOP_E2E_REUSE=1` 跑 `test` 就会复用它 |
 | `SHOP_E2E_REUSE=1 pnpm …`                                             | 复用本检出端口上已经在跑的栈。默认**不**复用，见下节             |
 | `SHOP_TEST_PG_URL=… SHOP_TEST_REDIS_URL=… pnpm …`                     | 用现成的 PG/Redis，不起容器                                      |
-| `SHOP_E2E_BUILD=1 pnpm …`                                             | 强制重新 `next build`                                            |
+| `SHOP_E2E_BUILD=1 pnpm …`                                             | 强制重新构建 Next 与 H5 仿真包                                   |
 
 ## 模拟小程序
 
-- H5 包用 `apps/mini` 的 `build:h5:mp-emulation` 构建，输出到 `apps/mini/dist/h5-mp-emulation`，源码没变时跳过。这个包对服务端就是小程序：每个请求都带 `X-Client-Platform: wechat-mini`，用 `wx.login` 的 code 登录，用 `requestPayment` 付款
+- H5 包用 `apps/mini` 的 `build:h5:mp-emulation` 构建，输出到 `apps/mini/dist/h5-mp-emulation`，仅当工作区输入指纹、构建参数和输出标记均一致时复用。这个包对服务端就是小程序：每个请求都带 `X-Client-Platform: wechat-mini`，用 `wx.login` 的 code 登录，用 `requestPayment` 付款
 - 假的 `api.weixin.qq.com` 是 `@shop/testing/wechat` 的 `startFakeOaServer`，播种时把 `wechat` 配置的小程序 AppSecret 和 `apiBaseUrl` 指向它，并打开「小程序登录」
 - 假支付网关的 `appId` 用假小程序的 AppID，因为 `wechat_mini` 的支付记在小程序的 AppID 上
 - 手机上本该由微信完成的三件事交给网关控制面，页面通过 edge 上同源的 `/__e2e/mini/*` 调用：`login-code`（相当于 `wx.login`）、`phone-code`（相当于手机号授权按钮）、`request-payment`（相当于用户在支付弹窗里确认）
@@ -72,3 +72,5 @@ SHOP_E2E_STOREFRONT_STACK=/tmp/sf-2.json pnpm --filter @shop/e2e-storefront test
 `SHOP_TEST_PG_URL` 指向一个共享的库时是例外：库名 `SHOP_E2E_DATABASE`（默认 `shop_e2e_storefront`）会被先删后建，这时要给每个检出分别指定库名。
 
 **首次运行前**：`pnpm --filter @shop/e2e-storefront exec playwright install chromium`
+
+构建复用会核对工作区代码、锁文件、迁移日志、TS 配置、运行版本和构建参数。本地存在生产环境文件时不复用；CI 的预构建包只在同一轮工作流中传递，并校验包摘要和输入，校验不一致会直接失败。

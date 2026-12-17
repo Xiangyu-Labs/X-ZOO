@@ -37,7 +37,7 @@
  * shopper, so every cold start is the same account.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { ensureBuild } from '@shop/testing/build-inputs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -194,14 +194,14 @@ async function main(): Promise<void> {
   await ensureH5Build({ log });
 
   const buildId = path.join(WEB_DIR, '.next', 'BUILD_ID');
-  if (process.env.SHOP_E2E_BUILD === '1' || !existsSync(buildId)) {
+  await ensureBuild('web', buildId, async () => {
     log('next build …');
     await run('pnpm', ['exec', 'next', 'build'], WEB_DIR, {
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,
       NODE_ENV: 'production',
     });
-  }
+  });
 
   const sharedEnv: NodeJS.ProcessEnv = {
     // `next start` needs NODE_ENV=test, not production, for the same reason

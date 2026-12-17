@@ -168,19 +168,13 @@ export const MUTATIONS: readonly Mutation[] = [
     file: 'packages/core/src/coupon/coupon.repo.ts',
     summary: '`takeOneFromSupply` drops `remaining_count > 0` from its WHERE',
     search: [
-      '      eq(couponTemplates.isUnlimitedSupply, false),',
-      '      gt(couponTemplates.remainingCount, 0),',
-      '      liveTemplate(),',
-      '    ),',
-      '    set: {',
-      '      remainingCount: sql`${couponTemplates.remainingCount} - 1`,',
+      '        eq(couponTemplates.isUnlimitedSupply, false),',
+      '        gt(couponTemplates.remainingCount, 0),',
+      '        liveTemplate(),',
     ].join('\n'),
     replace: [
-      '      eq(couponTemplates.isUnlimitedSupply, false),',
-      '      liveTemplate(),',
-      '    ),',
-      '    set: {',
-      '      remainingCount: sql`${couponTemplates.remainingCount} - 1`,',
+      '        eq(couponTemplates.isUnlimitedSupply, false),',
+      '        liveTemplate(),',
     ].join('\n'),
     tests: [
       {
