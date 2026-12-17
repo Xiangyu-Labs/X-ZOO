@@ -88,11 +88,11 @@ export default function Cart() {
   const hint = couponHint(coupons.data, lines);
 
   const update = useRouteMutation('cart.updateItemPut', {
-    invalidate: ['cart.list', 'cart.count'],
+    invalidate: ['cart.list', 'cart.count', 'order.checkoutPreview'],
   });
   const select = useRouteMutation('cart.setSelection');
   const remove = useRouteMutation('cart.removeItems', {
-    invalidate: ['cart.list', 'cart.count'],
+    invalidate: ['cart.list', 'cart.count', 'order.checkoutPreview'],
   });
   // A 商品详情 of a moved item may be cached (opened from here) and would still say 收藏.
   const favorite = useRouteMutation('catalog.favoriteAddBatch', {

@@ -800,6 +800,57 @@ describe('order creation', () => {
     expect((await stockAndSalesOf(harness.ctx.db, item.skuId)).stock).toBe(9);
   });
 
+  it('requires a fresh confirmation after an equal-value cart quantity swap', async () => {
+    const userId = await makeUser();
+    await makeAddress(userId);
+    const a = await addToCart(userId, await makeProduct({ price: '60.00' }), 1);
+    const b = await addToCart(userId, await makeProduct({ price: '60.00' }), 2);
+    const input = {
+      source: 'cart' as const,
+      cartItemIds: [String(a), String(b)],
+      kind: 'normal' as const,
+    };
+    const before = await order.preview(as(userId), input);
+    expect(before.snapshotKey).toHaveLength(64);
+    await harness.ctx.db.update(cartItems).set({ quantity: 2 }).where(eq(cartItems.id, a));
+    await harness.ctx.db.update(cartItems).set({ quantity: 1 }).where(eq(cartItems.id, b));
+    const next = await order.preview(as(userId), input);
+    expect(next.payableAmount).toEqual(before.payableAmount);
+    const submit = {
+      ...input,
+      idempotencyKey: idempotencyKey(),
+      expectedPayableAmount: before.payableAmount,
+    };
+    await expectDomainError(
+      order.create(as(userId), { ...submit, expectedSnapshot: before.snapshotKey! }),
+      'ORDER_PRICE_CHANGED',
+    );
+    expect(await harness.ctx.db.select().from(orders)).toHaveLength(0);
+    const detail = await order.create(as(userId), {
+      ...submit,
+      expectedSnapshot: next.snapshotKey!,
+    });
+    expect(detail.status).toBe('pending_payment');
+  });
+  it('does not look up or save a receiver on an entirely virtual order', async () => {
+    const userId = await makeUser();
+    const addressId = await makeAddress(userId);
+    const item = await makeProduct({ kind: 'virtual_manual' });
+    const cartItemId = await addToCart(userId, item, 1);
+    const input = {
+      source: 'cart' as const,
+      cartItemIds: [String(cartItemId)],
+      kind: 'normal' as const,
+      addressId: String(addressId),
+    };
+    expect(await order.preview(as(userId), input)).toMatchObject({
+      receiver: null,
+      addressRequired: false,
+    });
+    const detail = await order.create(as(userId), { ...input, idempotencyKey: idempotencyKey() });
+    expect(detail.receiver).toMatchObject({ name: '', phone: '', detail: '' });
+  });
+
   it('refuses when the shopper was shown a different price', async () => {
     const userId = await makeUser();
     const item = await makeProduct({ price: '60.00' });

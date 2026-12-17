@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lockCart } from '../kernel/cart-lock.repo';
 import type {
   CheckoutCreateBody,
@@ -496,7 +497,8 @@ async function buildDraft(
     };
   });
 
-  const address = await resolveAddress(db, userId, input.addressId);
+  const physical = lines.some((line) => line.sku.productKind === 'physical');
+  const address = physical ? await resolveAddress(db, userId, input.addressId) : null;
   const userCouponId =
     input.userCouponId === null || input.userCouponId === undefined
       ? null
@@ -533,7 +535,7 @@ async function buildDraft(
     userId,
     lines,
     address,
-    addressRequired: lines.some((line) => line.sku.productKind === 'physical'),
+    addressRequired: physical,
     itemsAmount,
     discount,
     freightAmount,
@@ -588,8 +590,41 @@ function checkoutLineOf(line: DraftLine, index: number, discount: DiscountSplit)
   };
 }
 
+// The total alone misses an equal-priced substitution or quantity swap.
+// Snapshot only versioned IDs, terms and prices; exclude recipient data.
+function quoteKey(draft: Draft) {
+  const lines = draft.lines
+    .map((line, index) => [
+      line.itemKey,
+      line.cartItemId,
+      line.sku.productId,
+      line.sku.skuId,
+      line.sku.productKind,
+      line.sku.specText,
+      line.quantity,
+      line.unitPrice.toString(),
+      (draft.discount.perLine[index] ?? Money.ZERO).toString(),
+    ])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        lines,
+        draft.address?.id,
+        draft.address?.updatedAt,
+        draft.userCouponId,
+        draft.freightAmount.toString(),
+        draft.discount.total.toString(),
+        draft.payableAmount.toString(),
+        draft.customFormFields,
+      ]),
+    )
+    .digest('hex');
+}
+
 function toPreview(draft: Draft): Omit<CheckoutPreview, 'shipAfterDays'> {
   return {
+    snapshotKey: quoteKey(draft),
     lines: draft.lines.map((line, index) => checkoutLineOf(line, index, draft.discount)),
     receiver: receiverOf(draft.address),
     addressRequired: draft.addressRequired,
@@ -768,6 +803,11 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
       // After the kind handler, never before it: an activity that has ended
       // drops its price from the draft, and the shopper must hear 「活动已结束」
       // rather than a 「价格有变动」 that sends them back to pay full price.
+      if (body.expectedSnapshot !== undefined && body.expectedSnapshot !== quoteKey(draft)) {
+        throw new DomainError('ORDER_PRICE_CHANGED', {
+          message: '商品、价格或地址已变化，请重新确认订单',
+        });
+      }
       if (body.expectedPayableAmount !== undefined) {
         const expected = Money.parse(body.expectedPayableAmount);
         if (!expected.eq(draft.payableAmount)) {

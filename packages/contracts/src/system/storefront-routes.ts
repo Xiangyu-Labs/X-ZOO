@@ -285,7 +285,7 @@ export const storefrontRoutes = defineRoutes({
   },
   addressEdit: {
     path: 'packages/account/address-edit/index',
-    params: z.strictObject({ id: optionalId }),
+    params: z.strictObject({ id: optionalId, flow: z.string().max(64).optional() }),
     share: 'none',
   },
   favorites: {

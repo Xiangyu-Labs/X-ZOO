@@ -18,6 +18,34 @@ const tree: CityProvince[] = [
 ];
 
 describe('address import', () => {
+  it('requires review instead of dropping address text or assuming a similarly named city', () => {
+    const base = {
+      name: '张三',
+      phone: '13800138000',
+      province: '广东省',
+      city: '深圳市',
+      district: '南山区',
+      detail: '门牌号',
+      postCode: '518000',
+    };
+    for (const fields of [
+      { name: '人'.repeat(33) },
+      { detail: '室'.repeat(256) },
+      { phone: '613800138000' },
+      { phone: '13800138000转1' },
+    ]) {
+      expect(
+        Object.keys(checkAddress(draftFromChosen({ ...base, ...fields }, tree))).length,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      matchRegion([{ ...tree[0]!, children: tree[0]!.children.slice(0, 1) }], {
+        ...base,
+        city: '广州市',
+      }),
+    ).toBeNull();
+  });
+
   it('resolves WeChat’s names to the tree’s ids', () => {
     expect(matchRegion(tree, { province: '广东省', city: '深圳市', district: '南山区' })).toEqual({
       provinceId: '44',

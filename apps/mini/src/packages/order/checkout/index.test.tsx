@@ -177,9 +177,9 @@ describe('确认订单', () => {
     expect((screen.getByLabelText('订单备注') as HTMLTextAreaElement).value).toBe('请周四送达');
     act(() => held.release());
     await waitFor(() => expect(attempts).toBe(2));
-    await ready();
-    expect((screen.getByLabelText('订单备注') as HTMLTextAreaElement).value).toBe('请周四送达');
-    fireEvent.click(submitButton());
+    const replay = await screen.findByRole('button', { name: '按原内容重试' });
+    expect(screen.queryByLabelText('订单备注')).toBeNull();
+    fireEvent.click(replay);
     await waitFor(() => expect(attempts).toBe(3));
     const bodies = seen
       .filter((call) => call.key === 'POST /api/v1/orders')
@@ -217,6 +217,32 @@ describe('确认订单', () => {
         expect(seen.find((call) => call.key === 'POST /api/v1/orders')?.body).toMatchObject({
           userCouponId: retry ? '901' : null,
           expectedPayableAmount: retry ? '116.00' : '126.00',
+        }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'requires a decision after a failed wallet read (retry=%s)',
+    async (retry) => {
+      let missing = true;
+      const seen = serve({
+        'POST /api/v1/user-coupons/applicable': () =>
+          missing
+            ? { status: 503, body: 'temporarily unavailable' }
+            : { body: applicableFixture() },
+      });
+      await open();
+      await screen.findByText('优惠券查询失败，请重试或确认不使用优惠券');
+      fireEvent.click(submitButton());
+      expect(seen.some((row) => row.key === 'POST /api/v1/orders')).toBe(false);
+      missing = false;
+      fireEvent.click(screen.getByRole('button', { name: retry ? '重新查券' : '不使用优惠券' }));
+      await ready();
+      fireEvent.click(submitButton());
+      await waitFor(() =>
+        expect(seen.find((row) => row.key === 'POST /api/v1/orders')?.body).toMatchObject({
+          userCouponId: retry ? '901' : null,
         }),
       );
     },
@@ -366,17 +392,11 @@ describe('确认订单', () => {
       expect(taroFake.calls).toContainEqual(
         expect.objectContaining({
           api: 'navigateTo',
-          args: { url: '/packages/account/address-edit/index' },
+          args: { url: expect.stringContaining('/packages/account/address-edit/index?flow=') },
         }),
       ),
     );
-    expect(
-      JSON.parse((taroFake.storage.get('shop.address.imported') as string | undefined) ?? 'null'),
-    ).toMatchObject({
-      receiverName: '林小姐',
-      region: null,
-      detail: '某街 1 号',
-    });
+    expect(taroFake.storage.has('shop.address.imported')).toBe(false);
     expect(seen.some((r) => r.key === 'POST /api/v1/addresses')).toBe(false);
   });
 
@@ -402,13 +422,16 @@ describe('确认订单', () => {
       expect(taroFake.calls).toContainEqual(
         expect.objectContaining({
           api: 'navigateTo',
-          args: { url: '/packages/account/address-edit/index' },
+          args: { url: expect.stringContaining('/packages/account/address-edit/index?flow=') },
         }),
       ),
     );
 
     // Saved on the address form, then back here.
-    handBackNewAddress('305');
+    const url = (taroFake.calls.find((c) => c.api === 'navigateTo')?.args as { url: string }).url;
+    const flow = new URLSearchParams(url.split('?')[1]).get('flow');
+    expect(flow).toBeTruthy();
+    handBackNewAddress(flow ?? undefined, '305');
     act(() => taroFake.showPage());
     await waitFor(() =>
       expect(
@@ -475,7 +498,7 @@ describe('确认订单', () => {
     await waitFor(() =>
       expect(taroFake.calls).toContainEqual({
         api: 'showToast',
-        args: expect.objectContaining({ title: '商品价格有变动，请确认后重新提交' }),
+        args: expect.objectContaining({ title: '商品、价格或地址已变化，请重新确认订单' }),
       }),
     );
     await waitFor(() => expect(previews).toBeGreaterThan(before));

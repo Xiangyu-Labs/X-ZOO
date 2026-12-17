@@ -3,7 +3,7 @@ import { useSession, sessionScope } from '@/session/session';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDidShow } from '@tarojs/taro';
 import { Text, View } from '@tarojs/components';
-import { isApiError } from '@shop/api-client';
+import { isApiError, type InputOf } from '@shop/api-client';
 import { routeKey, useRouteMutation, useRouteQuery } from '@shop/api-client/react';
 import { AddressSheet } from '@/features/checkout/address-sheet';
 import {
@@ -36,9 +36,10 @@ import { formatSpec } from '@/lib/spec';
 import {
   addressBody,
   checkAddress,
-  awaitNewAddress,
+  beginAddressFlow,
+  cancelAddressFlow,
+  type AddressDraft,
   draftFromChosen,
-  handOffImportedAddress,
   takeNewAddress,
 } from '@/packages/account/shared/address';
 import { goBack, navigate, subscribe, type ChosenAddress } from '@/platform';
@@ -106,6 +107,9 @@ function presaleNote(shipAfterDays: number | null): string {
 // LoginCard unmounts its contents during a silent renewal. Keep the form,
 // submit lock and replay key one level higher, scoped to this shopper and
 // draft. Neither a logout nor a different cart can inherit their values.
+type CheckoutRequest = InputOf<'order.create'>['body'];
+type FollowUp = { kind: 'unknown'; body: CheckoutRequest } | { kind: 'created'; id: string };
+
 function useCheckoutForm() {
   const [addressId, setAddressId] = useState<string | undefined>(undefined);
   const [choice, setChoice] = useState<CouponChoice>({ mode: 'auto' });
@@ -114,6 +118,7 @@ function useCheckoutForm() {
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [submitting, setSubmitting] = useState(false);
   const lockRef = useRef(false);
+  const [followUp, setFollowUp] = useState<FollowUp | null>(null);
   return {
     addressId,
     setAddressId,
@@ -125,6 +130,8 @@ function useCheckoutForm() {
     setAnswers,
     idempotencyKey,
     lockRef,
+    followUp,
+    setFollowUp,
     submitting,
     setSubmitting,
   };
@@ -162,6 +169,8 @@ function Checkout({
     setAnswers,
     idempotencyKey,
     lockRef,
+    followUp,
+    setFollowUp,
     submitting,
     setSubmitting,
   } = form;
@@ -170,52 +179,56 @@ function Checkout({
     sessionScope(useSession.getState().session) === owner;
 
   // 1. Priced without a coupon: the lines the coupon list is asked about.
-  const base = useRouteQuery('order.checkoutPreview', {
-    body: checkoutBody(draft, { addressId }),
-  });
+  const base = useRouteQuery(
+    'order.checkoutPreview',
+    { body: checkoutBody(draft, { addressId }) },
+    { refetchOnMount: 'always' },
+  );
   useRefetchOnShow(routeKey('order.checkoutPreview'));
   const lines = base.data ? couponLinesOf(base.data) : null;
   // 2. The shopper's coupons for those lines.
   const coupons = useRouteQuery(
     'coupon.applicableList',
     { body: { lines: lines ?? [] } },
-    { enabled: lines !== null },
+    { enabled: lines !== null, refetchOnMount: 'always' },
   );
   const couponId = resolveCoupon(choice, coupons.data);
   // 3. Priced with the coupon, when there is one.
   const priced = useRouteQuery(
     'order.checkoutPreview',
     { body: checkoutBody(draft, { addressId, userCouponId: couponId }) },
-    { enabled: couponId !== null && base.isSuccess },
+    { enabled: couponId !== null && base.isSuccess, staleTime: 0, refetchOnMount: 'always' },
   );
   const withCoupon = couponId !== null && priced.isSuccess && priced.data.userCouponId === couponId;
   const preview = withCoupon ? priced.data : base.data;
   const couponFailed = couponId !== null && !priced.isPending && !withCoupon;
+  const listFailed = choice.mode !== 'none' && lines !== null && coupons.isError;
   const settling =
-    (lines !== null && coupons.isPending) ||
+    base.isFetching ||
+    listFailed ||
+    (choice.mode !== 'none' && lines !== null && (coupons.isPending || coupons.isFetching)) ||
     (couponId !== null && (!withCoupon || priced.isFetching));
 
   const cities = useCityTree(sheet === 'address');
 
   const addAddress = useRouteMutation('user.addressCreate', { invalidate: ADDRESS_READS });
   const create = useRouteMutation('order.create', {
-    // The coupon now sits on the order: out of the wallet's 可使用, and no longer usable in the
-    // cart's hint or on another 确认订单.
-    // A 拼团 or 预售 order changes its activity page too: the shopper's own open team (查看我的团
-    // instead of 发起拼团), the team's seats, the units left.
-    invalidate: [
-      'cart.list',
-      'cart.count',
-      'order.list',
-      'order.counts',
-      'groupbuy.detail',
-      'groupbuy.groupDetail',
-      'groupbuy.myGroups',
-      'presale.detail',
-      ...COUPON_READS,
-    ],
-    // 待付款 on the decorated pages' 订单入口, the coupon's state on their 优惠券 blocks.
-    onSuccess: () => markStale(queryClient, ...DECOR_PAGE_READS),
+    // Invalidate immediately; hidden list observers reload on show, not on
+    // the critical path from receipt to payment.
+    onSuccess: () =>
+      markStale(
+        queryClient,
+        'cart.list',
+        'cart.count',
+        'order.list',
+        'order.counts',
+        'groupbuy.detail',
+        'groupbuy.groupDetail',
+        'groupbuy.myGroups',
+        'presale.detail',
+        ...COUPON_READS,
+        ...DECOR_PAGE_READS,
+      ),
   });
 
   // 导入微信地址, as 我的地址 does it: the city tree turns WeChat's names into the ids freight is
@@ -223,12 +236,12 @@ function Checkout({
   // first; an address it cannot resolve is finished in the form, not saved without its ids.
   const importChosen = async (chosen: ChosenAddress) => {
     const tree = cities.data ?? (await cities.refetch()).data;
+    if (!stillCurrent()) return;
     const imported = draftFromChosen(chosen, tree?.items ?? []);
     const { region } = imported;
     if (!region || Object.keys(checkAddress(imported)).length > 0) {
-      handOffImportedAddress(imported);
       setSheet(null);
-      await addNewAddress();
+      await openAddress(imported);
       return;
     }
     await addAddress.mutateAsync({ body: addressBody({ ...imported, region }) }).then(
@@ -242,14 +255,134 @@ function Checkout({
   };
   const importAddress = (chosen: ChosenAddress) => importChosen(chosen);
   // The address form, then back here with the new address picked, not the default one.
-  const addNewAddress = () => {
-    awaitNewAddress();
-    return navigate({ route: 'addressEdit', params: {} });
+  const addressFlow = useRef<string | undefined>(undefined);
+  const openAddress = async (initial: AddressDraft | null) => {
+    const flow = beginAddressFlow(initial, true);
+    addressFlow.current = flow;
+    await navigate({ route: 'addressEdit', params: { flow } }).catch(() => {
+      cancelAddressFlow(flow);
+      toast.text('无法打开地址表单，请重试');
+    });
   };
+  const addNewAddress = () => openAddress(null);
   useDidShow(() => {
-    const added = takeNewAddress();
+    const added = takeNewAddress(addressFlow.current);
+    addressFlow.current = undefined;
     if (added) setAddressId(added);
   });
+
+  const submitOriginal = (body: CheckoutRequest, recovery = false) => {
+    if (lockRef.current || !stillCurrent()) return;
+    lockRef.current = true;
+    setSubmitting(true);
+    const asked = recovery ? Promise.resolve() : subscribe(subscribeSceneOf(draft));
+    return create
+      .mutateAsync({ body })
+      .then(
+        async (order) => {
+          if (!stillCurrent()) return;
+          setFollowUp({ kind: 'created', id: order.id });
+          await asked;
+          if (!stillCurrent()) return;
+          try {
+            // A recovered response is never an invitation to pay a potentially
+            // different order. Show its original receiver and amount first.
+            await navigate(
+              !recovery && order.status === 'pending_payment'
+                ? { route: 'cashier', params: { orderId: order.id } }
+                : { route: 'order', params: { id: order.id } },
+              { replace: true },
+            );
+            if (stillCurrent()) setDraft(null);
+          } catch {
+            if (stillCurrent()) toast.text('订单已创建，请打开订单详情继续');
+          }
+        },
+        async (error: unknown) => {
+          if (!stillCurrent()) return;
+          if (
+            !isApiError(error) ||
+            error.status === 0 ||
+            error.status >= 500 ||
+            error.status === 408
+          ) {
+            setFollowUp({ kind: 'unknown', body });
+            return;
+          }
+          setFollowUp(null);
+          if (isApiError(error) && error.code === 'ORDER_PRICE_CHANGED') {
+            toast.text('商品、价格或地址已变化，请重新确认订单');
+            void base.refetch();
+            if (couponId !== null) void priced.refetch();
+            return;
+          }
+          if (isApiError(error) && error.code.startsWith('COUPON_')) {
+            // Used on another order, expired, or no longer fits: drop it, so the next tap is
+            // not the same refusal, and ask again which coupons are usable.
+            toast.text('优惠券已不可用，已为你取消使用，请确认金额后重新提交');
+            setChoice({ mode: 'none' });
+            void coupons.refetch();
+            void base.refetch();
+            return;
+          }
+          const team = existingTeamOf(error);
+          if (team) {
+            // A second team on the same activity: take them to the one they already have. The
+            // draft goes once the page has gone, as on success: cleared first, this page would
+            // show 没有待结算的商品 while the redirect is under way, and stay so if it failed.
+            toast.text('你在这个活动里已有一个团正在拼');
+            await navigate({ route: 'groupbuyTeam', params: { id: team } }, { replace: true });
+            setDraft(null);
+            return;
+          }
+          const refusal = checkoutRefusal(error, draft);
+          if (refusal) {
+            toast.text(refusal.title);
+            void base.refetch();
+            return;
+          }
+          toast.text(errorMessage(error));
+        },
+      )
+      .finally(() => {
+        lockRef.current = false;
+        setSubmitting(false);
+      });
+  };
+
+  if (followUp)
+    return (
+      <Card title={followUp.kind === 'created' ? '订单已创建' : '正在确认下单结果'}>
+        {followUp.kind === 'created' ? (
+          <>
+            <Text>请在订单详情核对收货信息和金额。</Text>
+            <Button
+              loading={submitting}
+              block
+              onClick={() =>
+                navigate({ route: 'order', params: { id: followUp.id } }, { replace: true })
+              }
+            >
+              查看已创建的订单
+            </Button>
+          </>
+        ) : (
+          <>
+            <Text>暂未收到下单结果。仅可按上次确认的内容重试，避免重复下单。</Text>
+            <Button loading={submitting} block onClick={() => submitOriginal(followUp.body, true)}>
+              按原内容重试
+            </Button>
+          </>
+        )}
+        <Button
+          variant="text"
+          disabled={submitting}
+          onClick={() => navigate({ route: 'orderList', params: {} }, { replace: true })}
+        >
+          查看我的订单
+        </Button>
+      </Card>
+    );
 
   if (base.isPending) {
     return (
@@ -354,76 +487,18 @@ function Checkout({
       toast.text(problem);
       return;
     }
-    // In the tap, before anything is awaited (C08).
-    lockRef.current = true;
-    setSubmitting(true);
-    const asked = subscribe(subscribeSceneOf(draft));
     const customForm = customFormBody(fields, answers);
-    return create
-      .mutateAsync({
-        body: {
-          ...checkoutBody(draft, {
-            addressId: receiver?.addressId ?? addressId,
-            userCouponId: withCoupon ? couponId : null,
-          }),
-          idempotencyKey,
-          expectedPayableAmount: preview.payableAmount,
-          ...(remark.trim() ? { buyerRemark: remark.trim() } : {}),
-          ...(customForm ? { customForm } : {}),
-        },
-      })
-      .then(
-        async (order) => {
-          await asked;
-          if (!stillCurrent()) return;
-          await navigate(
-            order.status === 'pending_payment'
-              ? { route: 'cashier', params: { orderId: order.id } }
-              : { route: 'order', params: { id: order.id } },
-            { replace: true },
-          );
-          if (stillCurrent()) setDraft(null);
-        },
-        async (error: unknown) => {
-          if (!stillCurrent()) return;
-          if (isApiError(error) && error.code === 'ORDER_PRICE_CHANGED') {
-            toast.text('商品价格有变动，请确认后重新提交');
-            void base.refetch();
-            if (couponId !== null) void priced.refetch();
-            return;
-          }
-          if (isApiError(error) && error.code.startsWith('COUPON_')) {
-            // Used on another order, expired, or no longer fits: drop it, so the next tap is
-            // not the same refusal, and ask again which coupons are usable.
-            toast.text('优惠券已不可用，已为你取消使用，请确认金额后重新提交');
-            setChoice({ mode: 'none' });
-            void coupons.refetch();
-            void base.refetch();
-            return;
-          }
-          const team = existingTeamOf(error);
-          if (team) {
-            // A second team on the same activity: take them to the one they already have. The
-            // draft goes once the page has gone, as on success: cleared first, this page would
-            // show 没有待结算的商品 while the redirect is under way, and stay so if it failed.
-            toast.text('你在这个活动里已有一个团正在拼');
-            await navigate({ route: 'groupbuyTeam', params: { id: team } }, { replace: true });
-            setDraft(null);
-            return;
-          }
-          const refusal = checkoutRefusal(error, draft);
-          if (refusal) {
-            toast.text(refusal.title);
-            void base.refetch();
-            return;
-          }
-          toast.text(errorMessage(error));
-        },
-      )
-      .finally(() => {
-        lockRef.current = false;
-        setSubmitting(false);
-      });
+    return submitOriginal({
+      ...checkoutBody(draft, {
+        addressId: preview.addressRequired ? (receiver?.addressId ?? addressId) : undefined,
+        userCouponId: withCoupon ? couponId : null,
+      }),
+      idempotencyKey,
+      expectedPayableAmount: preview.payableAmount,
+      ...(preview.snapshotKey ? { expectedSnapshot: preview.snapshotKey } : {}),
+      ...(remark.trim() ? { buyerRemark: remark.trim() } : {}),
+      ...(customForm ? { customForm } : {}),
+    });
   };
 
   return (
@@ -494,7 +569,18 @@ function Checkout({
           }
           onClick={couponRows.length > 0 ? () => setSheet('coupon') : undefined}
         />
-        {couponFailed ? (
+        {listFailed ? (
+          <View className="checkout__coupon-failure">
+            <Text>优惠券查询失败，请重试或确认不使用优惠券</Text>
+            <Button size="sm" onClick={() => coupons.refetch()}>
+              重新查券
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setChoice({ mode: 'none' })}>
+              不使用优惠券
+            </Button>
+          </View>
+        ) : null}
+        {!listFailed && couponFailed ? (
           <View className="checkout__coupon-failure">
             <Text>优惠券试算失败，请重试或确认不使用优惠券</Text>
             <Button size="sm" onClick={() => priced.refetch()}>

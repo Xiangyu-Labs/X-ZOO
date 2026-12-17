@@ -9,8 +9,10 @@ import {
   installLaunchTracking,
   installPrivacyHandler,
   installUpdateManager,
+  storage,
   useLaunchContext,
 } from '@/platform';
+import '@/session/address-bridge';
 import { onIdentityChange, startSession } from '@/session/session';
 import './app.scss';
 
@@ -33,6 +35,9 @@ onIdentityChange(() => queryClient.clear());
  */
 function App({ children }: PropsWithChildren) {
   useLaunch(() => {
+    // Retire the pre-handoff plain-text drafts, never import them.
+    storage.remove('shop.address.imported');
+    storage.remove('shop.address.new');
     installPrivacyHandler();
     installLaunchTracking();
     installUpdateManager();

@@ -1,3 +1,4 @@
+import { identityStamp, currentToken } from '@/session/session';
 import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { useInfiniteRouteQuery, useRouteMutation } from '@shop/api-client/react';
@@ -22,7 +23,8 @@ import {
   addressBody,
   checkAddress,
   draftFromChosen,
-  handOffImportedAddress,
+  beginAddressFlow,
+  cancelAddressFlow,
   type UserAddress,
 } from '../shared/address';
 import { SubmitBar, errorMessage } from '../shared/form';
@@ -57,13 +59,17 @@ function AddressBook() {
   const [importing, setImporting] = useState(false);
 
   async function importWechat() {
+    const epoch = identityStamp();
     const chosen = await platform.chooseAddress().catch(() => null);
-    if (!chosen) return;
+    if (!chosen || identityStamp() !== epoch || !currentToken()) return;
     const draft = draftFromChosen(chosen, tree.data?.items ?? []);
     if (Object.keys(checkAddress(draft)).length > 0 || !draft.region) {
       // The region did not resolve (or a field is off): finish it in the form.
-      handOffImportedAddress(draft);
-      void navigate({ route: 'addressEdit', params: {} });
+      const flow = beginAddressFlow(draft, false);
+      await navigate({ route: 'addressEdit', params: { flow } }).catch(() => {
+        cancelAddressFlow(flow);
+        toast.text('无法打开地址表单，请重试');
+      });
       return;
     }
     setImporting(true);

@@ -85,15 +85,10 @@ describe('收货地址', () => {
     await waitFor(() =>
       expect(taroFake.calls).toContainEqual({
         api: 'navigateTo',
-        args: { url: '/packages/account/address-edit/index' },
+        args: { url: expect.stringContaining('/packages/account/address-edit/index?flow=') },
       }),
     );
-    expect(
-      JSON.parse((taroFake.storage.get('shop.address.imported') as string | undefined) ?? 'null'),
-    ).toMatchObject({
-      receiverName: '张三',
-      region: null,
-    });
+    expect(taroFake.storage.has('shop.address.imported')).toBe(false);
     expect(seen.some((r) => r.key === 'POST /api/v1/addresses')).toBe(false);
   });
 });

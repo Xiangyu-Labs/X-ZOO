@@ -6,7 +6,7 @@ import { serveApi } from '@/test/fake-api';
 import { renderPage } from '@/test/render';
 import { routeQueryKey } from '@shop/api-client/react';
 import { taroFake } from '@/test/taro-fake/taro';
-import { awaitNewAddress, handOffImportedAddress, takeNewAddress } from '../shared/address';
+import { beginAddressFlow, takeNewAddress, takeImportedAddress } from '../shared/address';
 import AddressEditPage from './index';
 
 const type = (label: string, value: string) =>
@@ -114,34 +114,40 @@ describe('新增 / 编辑地址', () => {
       'POST /api/v1/addresses': () => ({ status: 201, body: { ...addressFixture, id: '77' } }),
     });
     const saveFrom = async (checkout: boolean) => {
-      if (checkout) awaitNewAddress();
-      handOffImportedAddress(filled);
+      const flow = beginAddressFlow(filled, checkout);
+      taroFake.routerParams = { flow };
       const page = await renderPage(<AddressEditPage />);
       fireEvent.click(screen.getByRole('button', { name: '保存' }));
       await waitFor(() => expect(taroFake.calls.some((c) => c.api === 'navigateBack')).toBe(true));
       page.unmount();
       taroFake.calls.length = 0;
+      return flow;
     };
 
-    await saveFrom(true);
-    expect(takeNewAddress()).toBe('77');
+    const first = await saveFrom(true);
+    expect(takeNewAddress(first)).toBe('77');
     // Added from 我的地址: a later 确认订单 still prices against the default.
-    await saveFrom(false);
-    expect(takeNewAddress()).toBeNull();
+    const second = await saveFrom(false);
+    expect(takeNewAddress(second)).toBeNull();
   });
 
   it('opens on an import the list handed over, asking only for the region', async () => {
-    handOffImportedAddress({
-      receiverName: '张三',
-      receiverPhone: '13800138000',
-      region: null,
-      detail: '体育西路 100 号',
-      postCode: null,
-      isDefault: false,
-    });
+    const flow = beginAddressFlow(
+      {
+        receiverName: '张三',
+        receiverPhone: '13800138000',
+        region: null,
+        detail: '体育西路 100 号',
+        postCode: null,
+        isDefault: false,
+      },
+      false,
+    );
+    taroFake.routerParams = { flow };
+    expect(takeImportedAddress(undefined)).toBeNull();
     serveApi({ 'GET /api/v1/cities': () => ({ body: cityTreeFixture }) });
     await renderPage(<AddressEditPage />);
-
+    expect(takeImportedAddress(flow)).toBeNull();
     expect(screen.getByDisplayValue('张三')).toBeTruthy();
     expect(screen.getByText('请选择所在地区')).toBeTruthy();
     expect(taroFake.storage.has('shop.address.imported')).toBe(false);

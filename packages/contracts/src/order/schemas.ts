@@ -238,6 +238,11 @@ export const priceAdjustment = z.object({
 export type PriceAdjustment = z.infer<typeof priceAdjustment>;
 
 export const checkoutPreview = z.object({
+  /** Opaque equality token for the current quote, not a payment credential. */
+  snapshotKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   lines: z.array(checkoutLine),
   receiver: orderReceiver.nullable(),
   /** True when any line is physical, i.e. an address is required to create the order. */
@@ -345,6 +350,11 @@ export const checkoutCreateBody = checkoutInput
      * between confirm and create).
      */
     expectedPayableAmount: money.optional(),
+    /** Optional for older clients which know only the payable amount. */
+    expectedSnapshot: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
   })
   .and(checkoutKind)
   .refine(buyNowNeedsAnItem.check, {

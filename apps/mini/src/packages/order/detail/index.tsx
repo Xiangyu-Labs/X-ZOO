@@ -120,7 +120,7 @@ function OrderBody({ id }: { id: string }) {
       <View className="order-detail__body">
         {order.groupbuyTeamId !== null ? <TeamCell teamId={order.groupbuyTeamId} /> : null}
         {parcels.length > 0 ? <ParcelCard orderId={order.id} parcels={parcels} /> : null}
-        <ReceiverCard order={order} />
+        {order.receiver.name || order.receiver.detail ? <ReceiverCard order={order} /> : null}
         <Card
           title="商品"
           extra={

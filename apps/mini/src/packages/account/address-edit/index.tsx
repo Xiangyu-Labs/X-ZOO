@@ -62,10 +62,11 @@ function ExistingAddress({ id }: { id: string }) {
 }
 
 function AddressForm({ id, initial }: { id?: string; initial: AddressDraft | null }) {
+  const { flow } = useRouteParams('addressEdit');
   const [draft, setDraft] = useState<AddressDraft>(() => {
     if (initial) return initial;
     // An import the list could not save as it was: finish it here.
-    return takeImportedAddress() ?? EMPTY_DRAFT;
+    return takeImportedAddress(flow) ?? EMPTY_DRAFT;
   });
   const [errors, setErrors] = useState<AddressErrors>(() =>
     draft.region || !draft.detail ? {} : { region: '请选择所在地区' },
@@ -108,7 +109,7 @@ function AddressForm({ id, initial }: { id?: string; initial: AddressDraft | nul
     const body = addressBody({ ...draft, region: draft.region });
     try {
       if (id) await update.mutateAsync({ params: { id }, body });
-      else handBackNewAddress((await create.mutateAsync({ body })).id);
+      else handBackNewAddress(flow, (await create.mutateAsync({ body })).id);
     } catch (error) {
       const fields = isApiError(error) ? error.fieldErrors : null;
       if (fields) {

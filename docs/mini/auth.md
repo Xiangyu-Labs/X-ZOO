@@ -50,7 +50,7 @@ token 默认 30 天有效（后台「登录保持天数」`sessionTtlDays`）。
 要点：
 
 - 同一时刻多个请求一起 401 时，只发一次续期，其他请求等它的结果：同一个账号都重放，换了账号都不重放，登录页只打开一次。
-- 登录成功时把账号 id 和 token 一起存下（`shop.session.user`），续期后据此比较。一个请求带的 token 已被别的请求续期换掉时，
+- 登录成功时把账号 id 和 token 存到同一条带版本的记录（`shop.session.token`），续期后据此比较。旧版分开保存的账号 id 不作为重放依据。一个请求带的 token 已被别的请求续期换掉时，
   只在当前 token 属于同一账号时用它重放。
 - 本次启动刚登录拿到、还没有任何请求用它成功过的 token 遇到 401，不续期（#91）：这不是会话过期，而是服务端连刚签发的会话都不认，
   再登录一次拿到的也一样。原请求的 401 照常抛出，回到未登录，等用户点登录。这个 token 只要有一个请求得到 401 以外的应答，
@@ -84,7 +84,7 @@ token 默认 30 天有效（后台「登录保持天数」`sessionTtlDays`）。
 路径里虽然写着 `wechat-oa`，但它可以完成**任何**挂起的微信登录，包括小程序的，并且会把小程序 openid 绑定到这个账号上，所以下次启动就是静默登录。验证码输错时（`AUTH_SMS_CODE_INVALID`）`bindToken`
 不会作废，用户改正后重新提交即可；错太多次（`AUTH_SMS_CODE_ATTEMPTS_EXCEEDED`）需要重新获取验证码。
 
-不要改用 `POST /api/v1/auth/sessions/sms`：它也能登录，但不会绑定 openid，下次启动还会要求绑定手机号。
+有 `bindToken` 时不要改用 `POST /api/v1/auth/sessions/sms`。仅在没有挂起的微信绑定、且 `auth.phone` 启用时，才把该接口作为独立短信登录；此路径不会绑定 openid。
 
 ### 其他错误
 
@@ -103,7 +103,7 @@ token 默认 30 天有效（后台「登录保持天数」`sessionTtlDays`）。
    openid 关联到该账号（和短信、手机号快速登录用的是同一个关联），`bindToken` 就此用掉。
 3. 401 `AUTH_INVALID_CREDENTIALS`（「账号或密码不正确」，账号不存在也是这句）显示在密码框下；这个 401 请求没带 token，不触发续期。
    密码错误时服务端不读 `bindToken`，它仍然有效，改对密码再提交即可。
-   `AUTH_CAPTCHA_REQUIRED` / `AUTH_CAPTCHA_INVALID`：小程序没有滑块，提示「尝试次数较多，请稍后再试或使用短信验证码登录」。
+   `AUTH_CAPTCHA_REQUIRED` / `AUTH_CAPTCHA_INVALID`：小程序没有滑块，提示「尝试次数较多，请稍后再试或使用其他登录方式」。
    其他错误（429、403 `USER_DISABLED`）直接提示 `message`。
 
 **关联 openid（AUTH-009）。** 密码登录时关联了 openid，会话到期（或被「退出所有设备」吊销）后的 401 续期走 `wx.login`，
@@ -127,8 +127,7 @@ token 默认 30 天有效（后台「登录保持天数」`sessionTtlDays`）。
 
 `installPrivacyHandler` 注册 `wx.onNeedPrivacyAuthorization`：第一次调用隐私接口（手机号、头像、选地址、选图、发票抬头）前，
 微信回调它，页面上的 `<PrivacySheet>` 弹出；「同意」放行这次调用，「拒绝」让这次调用失败（`errMsg` 含
-`privacy permission is not authorized`）。客户端用 `isPrivacyRefusal` 识别它，不显示微信的英文 `errMsg`：登录页和登录卡片
-（`LoginCard`）提示「未同意隐私保护指引，可改用短信验证码登录」，`bindToken` 不受影响；个人中心的「手机号」页提示
+`privacy permission is not authorized`）。客户端用 `isPrivacyRefusal` 识别它，不显示微信的英文 `errMsg`：登录卡片统一转到登录页读取用户的协议选择，未同意前不渲染取号按钮。微信隐私授权被拒后，登录页提示改用已启用的短信或密码登录，`bindToken` 不受影响；个人中心的「手机号」页提示
 「未同意隐私保护指引，可改用其他手机号绑定」。再点一次会再弹。
 
 H5「模拟小程序」模拟同一个流程：emulation 数据 `privacy: 'undecided'` 时，这几个接口先调同一个处理函数
