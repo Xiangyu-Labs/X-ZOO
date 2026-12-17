@@ -1,3 +1,4 @@
+import { readBearer } from '@shop/core/auth';
 import type { RequestMeta } from '@shop/core/user';
 import { clientIp } from '@/server/request-meta';
 
@@ -17,8 +18,5 @@ export function requestMeta(request: Request): RequestMeta {
 
 /** The opaque storefront token, for the one route that revokes it by value. */
 export function bearerToken(request: Request): string | null {
-  const header = request.headers.get('authorization');
-  if (!header) return null;
-  const [scheme, value] = header.split(' ');
-  return scheme?.toLowerCase() === 'bearer' && value ? value : null;
+  return readBearer(request.headers.get('authorization'));
 }

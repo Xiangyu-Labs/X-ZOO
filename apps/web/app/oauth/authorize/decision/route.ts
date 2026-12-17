@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { requestTraceId } from '@shop/core/kernel';
 import { insertAudit, oauth } from '@shop/core/auth';
 import { ADMIN_COOKIE, checkCsrf, readCookie } from '../../../../src/server';
 import { getContainer, type Container } from '../../../../src/server/container';
@@ -48,7 +48,7 @@ async function auditDecision(
         clientName: entry.clientName,
         redirectUri: entry.redirectUri,
       },
-      requestId: request.headers.get('x-request-id') ?? randomUUID(),
+      requestId: requestTraceId(request.headers.get('x-request-id')),
       ip: clientIp(request),
       now: container.clock.now(),
     });

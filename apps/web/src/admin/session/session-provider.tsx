@@ -86,7 +86,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [me]);
 
   const { mutate: doLogout } = logoutMutation;
-  const logout = useCallback(() => doLogout({ body: {} }), [doLogout]);
+  const logout = useCallback(() => doLogout({}), [doLogout]);
 
   const value = useMemo<SessionValue | null>(
     () =>

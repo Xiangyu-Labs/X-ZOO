@@ -42,7 +42,11 @@ export type ParamsInputOf<R extends AnyRouteDef> =
 export type QueryInputOf<R extends AnyRouteDef> =
   NonNullable<R['query']> extends z.ZodType ? z.input<NonNullable<R['query']>> : never;
 export type BodyInputOf<R extends AnyRouteDef> =
-  NonNullable<R['body']> extends z.ZodType ? z.input<NonNullable<R['body']>> : never;
+  NonNullable<R['body']> extends z.ZodType
+    ? unknown extends z.input<NonNullable<R['body']>>
+      ? never
+      : z.input<NonNullable<R['body']>>
+    : never;
 
 export interface CallOptions {
   signal?: AbortSignal | undefined;

@@ -1,4 +1,5 @@
 import type { AuditLogItem, AuditLogListQuery } from '@shop/contracts/system/schemas';
+import { loggedPath, restrictedAudit, visibleAuditPayload } from '../kernel/audit-projection';
 import type { Ctx } from '../kernel/context';
 import { fromId, toId, toIdOrNull } from '../kernel/ids';
 import { operationName, routeIdsNamed, targetText } from './audit-labels';
@@ -40,29 +41,33 @@ export async function auditLogList(
   });
 
   return {
-    items: rows.map((row) => ({
-      id: toId(row.id),
-      actorKind: row.actorKind === 'staff' ? 'staff' : 'admin',
-      adminId: toIdOrNull(row.adminId),
-      userId: toIdOrNull(row.userId),
-      adminAccount: row.adminAccount,
-      routeId: row.routeId,
-      operation: operationName(row.routeId),
-      method: row.method,
-      path: row.path,
-      target: row.target,
-      targetText: targetText(row.target, row.path, row.payload),
-      status: row.status,
-      errorCode: row.errorCode,
-      errorMessage: row.errorMessage,
-      errorDetail: row.errorDetail,
-      payload: row.payload,
-      requestId: row.requestId,
-      ip: row.ip,
-      apiTokenId: toIdOrNull(row.apiTokenId),
-      apiTokenName: row.apiTokenName,
-      createdAt: row.createdAt.toISOString(),
-    })),
+    items: rows.map((row) => {
+      const path = loggedPath(row.routeId, row.path);
+      const payload = visibleAuditPayload(row.routeId, row.payload);
+      return {
+        id: toId(row.id),
+        actorKind: row.actorKind === 'staff' ? 'staff' : 'admin',
+        adminId: toIdOrNull(row.adminId),
+        userId: toIdOrNull(row.userId),
+        adminAccount: row.adminAccount,
+        routeId: row.routeId,
+        operation: operationName(row.routeId),
+        method: row.method,
+        path,
+        target: row.target,
+        targetText: targetText(row.target, path, payload),
+        status: row.status,
+        errorCode: row.errorCode,
+        errorMessage: row.errorMessage,
+        errorDetail: restrictedAudit(row.routeId) ? null : row.errorDetail,
+        payload,
+        requestId: row.requestId,
+        ip: row.ip,
+        apiTokenId: toIdOrNull(row.apiTokenId),
+        apiTokenName: row.apiTokenName,
+        createdAt: row.createdAt.toISOString(),
+      };
+    }),
     total,
     page: query.page,
     pageSize: query.pageSize,

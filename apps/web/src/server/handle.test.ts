@@ -950,6 +950,15 @@ describe('error mapping', () => {
 });
 
 describe('response validation', () => {
+  it('sends only the validated representation', async () => {
+    const GET = handle(okRoute, async () => ({ page: 1, internalNote: 'private' }), {
+      container: container(),
+    });
+    expect(await body(await GET(new Request('https://shop.example/api/v1/things')))).toEqual({
+      page: 1,
+    });
+  });
+
   it('refuses to send a response that does not match the contract', async () => {
     const GET = handle(okRoute, async () => ({ page: 'one' }) as never, {
       container: container(),
@@ -980,6 +989,23 @@ describe('response validation', () => {
 });
 
 describe('request id and logging', () => {
+  it('replaces a trace outside the storage bound once for the entire request', async () => {
+    const POST = handle(adminMutation, async () => ({ ok: true }), { container: container() });
+    const res = await POST(
+      new Request('https://shop.example/admin-api/things', {
+        method: 'POST',
+        body: JSON.stringify({ name: 'a' }),
+        headers: {
+          cookie: `${ADMIN_COOKIE}=good-super`,
+          'sec-fetch-site': 'same-origin',
+          'x-request-id': 'a'.repeat(65),
+        },
+      }),
+    );
+    expect(res.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(audits[0]).toMatchObject({ requestId: res.headers.get('x-request-id') });
+  });
+
   it('echoes an incoming x-request-id and invents one otherwise', async () => {
     const GET = handle(okRoute, async () => ({ page: 1 }), { container: container() });
     const echoed = await GET(

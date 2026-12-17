@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AnyRouteDef, ClientPlatform, RouteDef } from '@shop/contracts/conventions';
 import {
@@ -19,6 +18,8 @@ import '@shop/contracts/locale';
 import '@shop/core/domains';
 import {
   anonymousActor,
+  loggedPath,
+  requestTraceId,
   createCtx,
   DomainError,
   foreignKeyViolationOf,
@@ -275,10 +276,11 @@ export function handle<
   return async function routeHandler(request, context) {
     const container = options.container ?? getContainer();
     const startedAt = Date.now();
-    const requestId = request.headers.get('x-request-id') ?? randomUUID();
+    const requestId = requestTraceId(request.headers.get('x-request-id'));
     const headers = new Headers({ 'x-request-id': requestId });
     const cookies: string[] = [];
     const url = new URL(request.url);
+    const path = loggedPath(anyRoute.id, url.pathname);
     const logger = container.logger.child({ requestId, routeId: anyRoute.id });
     const surface = surfaceOf(anyRoute.path);
     const mutating = MUTATING.has(request.method);
@@ -314,7 +316,7 @@ export function handle<
       logger[level](
         {
           method: request.method,
-          path: url.pathname,
+          path,
           status,
           durationMs: Date.now() - startedAt,
           actor: { kind: actor.kind, id: actor.id },
@@ -342,7 +344,7 @@ export function handle<
           actor,
           routeId: anyRoute.id,
           method: request.method,
-          path: url.pathname,
+          path,
           target: auditTarget,
           status: error.status,
           error: { code: error.code, message: error.message, detail: detail ?? null },
@@ -568,7 +570,11 @@ export function handle<
         },
       };
 
-      const result = await fn(ctx, { params, query, body } as RouteInput<TParams, TQuery, TBody>);
+      let result: unknown = await fn(ctx, { params, query, body } as RouteInput<
+        TParams,
+        TQuery,
+        TBody
+      >);
 
       // -- 6. response validation -------------------------------------------
       const status = anyRoute.status ?? 200;
@@ -584,6 +590,7 @@ export function handle<
             'response does not match its contract',
           );
         }
+        result = parsed.data;
       }
 
       // -- 7. audit ----------------------------------------------------------
@@ -594,7 +601,7 @@ export function handle<
           actor,
           routeId: anyRoute.id,
           method: request.method,
-          path: url.pathname,
+          path,
           target: auditTarget,
           status,
           payload: mutating ? parsedBody : query,

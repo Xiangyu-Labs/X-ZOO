@@ -1,5 +1,7 @@
 import type { DbOrTx } from '@shop/db';
 import { auditLogs } from '@shop/db/schema/auth';
+import { auditSummary, loggedPath, restrictedAudit } from '../kernel/audit-projection';
+import { requestTraceId } from '../kernel/ids';
 import { allConfigGroups, type ConfigFieldUi } from '../kernel/config-registry';
 
 /** The only file that touches `audit_logs`. */
@@ -55,7 +57,7 @@ const STRIP = [
 ];
 
 /** Anything named like a credential, for keys neither list knows. */
-const CREDENTIAL_NAME = /passw(or)?d|secret|private_?key|api_?v3_?key/i;
+const CREDENTIAL_NAME = /passw(or)?d|secret|private_?key|api_?v3_?key|card_?(?:no|number)/i;
 
 /** Deep enough for every body we accept; deeper than this is not a sentence. */
 const MAX_DEPTH = 8;
@@ -110,14 +112,16 @@ export async function insertAudit(db: DbOrTx, entry: AuditEntry): Promise<void> 
     adminAccount: entry.adminAccount.slice(0, 64),
     routeId: entry.routeId,
     method: entry.method,
-    path: entry.path.slice(0, 512),
+    path: loggedPath(entry.routeId, entry.path).slice(0, 512),
     target: entry.target ?? null,
     status: entry.status,
     errorCode: entry.errorCode?.slice(0, 64) ?? null,
     errorMessage: entry.errorMessage?.slice(0, 500) ?? null,
-    errorDetail: entry.errorDetail?.slice(0, 1000) ?? null,
-    payload: redactPayload(entry.payload),
-    requestId: entry.requestId,
+    errorDetail: restrictedAudit(entry.routeId)
+      ? null
+      : (entry.errorDetail?.slice(0, 1000) ?? null),
+    payload: redactPayload(auditSummary(entry.routeId, entry.payload)),
+    requestId: requestTraceId(entry.requestId),
     ip: entry.ip ?? null,
     createdAt: entry.now,
   });

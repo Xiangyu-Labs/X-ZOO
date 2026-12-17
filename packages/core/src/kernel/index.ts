@@ -10,6 +10,7 @@ export * from './context';
 export * from './error-summary';
 export * from './errors';
 export * from './ids';
+export { loggedPath } from './audit-projection';
 export * from './logger';
 export * from './money';
 export * from './pg-errors';

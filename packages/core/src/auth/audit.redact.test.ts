@@ -1,3 +1,4 @@
+import { auditSummary, loggedPath, visibleAuditPayload } from '../kernel/audit-projection';
 import { describe, expect, it } from 'vitest';
 import { redactPayload } from './audit.repo';
 
@@ -69,5 +70,37 @@ describe('what the operation log keeps of a request body', () => {
     let deep: Record<string, unknown> = { leaf: 'x' };
     for (let level = 0; level < 50; level += 1) deep = { d: deep };
     expect(redactPayload(deep)).toContain('[truncated]');
+  });
+});
+
+describe('audit projections', () => {
+  it('retains counts, not card details, for new and historical imports', () => {
+    const id = 'catalog.adminVirtualCardImport';
+    const payload = {
+      skuId: '42',
+      cards: [{ cardNo: 'one' }, { cardNo: 'two', cardSecret: 'three' }],
+    };
+    const summary = auditSummary(id, payload);
+    expect(summary).toEqual({ count: 2, skuId: '42' });
+    expect(visibleAuditPayload(id, JSON.stringify(payload))).toEqual(JSON.stringify(summary));
+    expect(visibleAuditPayload(id, JSON.stringify(summary))).toEqual(JSON.stringify(summary));
+    expect(visibleAuditPayload(id, '{')).toBeNull();
+    expect(redactPayload({ nested: [{ CARD_NO: 'one', cardNumber: 'two' }] })).toEqual(
+      JSON.stringify({ nested: [{ CARD_NO: '[redacted]', cardNumber: '[redacted]' }] }),
+    );
+  });
+
+  it('keeps the order target without retaining delivery details', () => {
+    expect(auditSummary('order.adminUpdateAddress', { address: 'private' })).toBeNull();
+    expect(visibleAuditPayload('order.adminUpdateAddress', '{"receiver":"example"}')).toBeNull();
+  });
+
+  it('uses the contract path, not a scan authorization value', () => {
+    expect(loggedPath('storage.scanTokenStatus', 'ignored')).toBe(
+      '/admin-api/attachments/scan-tokens/:token',
+    );
+    expect(loggedPath('storage.scanUpload', 'ignored')).toBe(
+      '/api/v1/attachments/scan-uploads/:token',
+    );
   });
 });

@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { anonymousActor, createCtx, type Ctx } from '@shop/core/kernel';
+import { anonymousActor, createCtx, requestTraceId, type Ctx } from '@shop/core/kernel';
 import { handleMiniPush, verifyMiniPushUrl, type MiniPushResult } from '@shop/core/wechat';
 import { getContainer, readWebhookBody, searchParamsToObject } from '../../../../../src/server';
 
@@ -15,7 +14,7 @@ import { getContainer, readWebhookBody, searchParamsToObject } from '../../../..
 
 function ctxFor(request: Request, routeId: string): Ctx {
   const container = getContainer();
-  const requestId = request.headers.get('x-request-id') ?? randomUUID();
+  const requestId = requestTraceId(request.headers.get('x-request-id'));
   return createCtx({
     db: container.db,
     redis: container.redis,

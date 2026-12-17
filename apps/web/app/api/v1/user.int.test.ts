@@ -404,7 +404,9 @@ describe('DELETE /api/v1/auth/sessions/current', () => {
 
     const { DELETE } = await import('./auth/sessions/current/route');
     const response = await DELETE(
-      json('DELETE', '/api/v1/auth/sessions/current', undefined, first.headers),
+      json('DELETE', '/api/v1/auth/sessions/current', undefined, {
+        authorization: `Bearer   ${first.token}`,
+      }),
     );
     expect(response.status).toBe(200);
 

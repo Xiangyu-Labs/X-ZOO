@@ -13,6 +13,19 @@ afterEach(() => {
 });
 
 describe('扫码上传', () => {
+  it('mints for the active folder via the query string', async () => {
+    const inspect = vi.fn();
+    stubRoutes([
+      on(storageScanTokenCreate, ({ query, body }) => {
+        inspect(query.get('categoryId'), body);
+        return respondWithError(500, { code: 'INTERNAL', message: '服务暂时不可用' });
+      }),
+    ]);
+    renderAdmin(<ScanUploadModal onClose={vi.fn()} categoryId="7" />);
+    expect(await screen.findByText('二维码获取失败')).toBeInTheDocument();
+    expect(inspect).toHaveBeenCalledWith('7', undefined);
+  });
+
   it('says the code could not be had instead of spinning forever', async () => {
     stubRoutes([
       on(storageScanTokenCreate, () =>

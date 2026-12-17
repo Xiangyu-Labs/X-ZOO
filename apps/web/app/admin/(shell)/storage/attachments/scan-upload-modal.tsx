@@ -51,7 +51,7 @@ export function ScanUploadModal({
   // away rather than clearing state from inside an effect.
   const { mutate: mintToken } = mint;
   useEffect(() => {
-    mintToken({ body: categoryId ? { categoryId } : {} });
+    mintToken({ query: categoryId ? { categoryId } : {} });
   }, [categoryId, mintToken]);
 
   const state = status.data?.state;

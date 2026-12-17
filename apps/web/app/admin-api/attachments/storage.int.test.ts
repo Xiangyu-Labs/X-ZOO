@@ -352,6 +352,33 @@ describe('/admin-api/attachment-categories', () => {
 });
 
 describe('scan-to-upload', () => {
+  it('keeps the selected category through scan upload', async () => {
+    const headers = await adminCookie();
+    const { POST: create } = await import('../attachment-categories/route');
+    const folder = await (
+      await create(
+        json('POST', '/admin-api/attachment-categories', { name: '商品图', sortOrder: 0 }, headers),
+      )
+    ).json();
+    const { POST: mint } = await import('./scan-tokens/route');
+    const { token } = await (
+      await mint(
+        json(
+          'POST',
+          `/admin-api/attachments/scan-tokens?categoryId=${folder.id}`,
+          undefined,
+          headers,
+        ),
+      )
+    ).json();
+    const { POST: save } = await import('../../api/v1/attachments/scan-uploads/[token]/route');
+    const result = await save(upload(`/api/v1/attachments/scan-uploads/${token}`, png()), {
+      params: { token },
+    });
+    expect(result.status).toBe(201);
+    expect((await result.json()).attachment.categoryId).toBe(folder.id);
+  });
+
   it('mints a token, accepts one phone, and refuses the second', async () => {
     const headers = await adminCookie();
     const { POST: mint } = await import('./scan-tokens/route');

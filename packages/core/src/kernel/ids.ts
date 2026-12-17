@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { Clock } from './clock';
 
 /**
@@ -11,6 +11,11 @@ import type { Clock } from './clock';
  */
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+
+/** The same bounded id is used by the response, the request log and audit_logs. */
+export function requestTraceId(value: string | null | undefined): string {
+  return value && /^[A-Za-z0-9._:-]{1,64}$/.test(value) ? value : randomUUID();
+}
 
 /** Thrown by `fromId` when a wire id is malformed or outside the safe integer range. */
 export class InvalidIdError extends TypeError {

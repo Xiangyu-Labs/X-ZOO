@@ -179,7 +179,7 @@ export class AdminAuthService {
           result,
           userAgent: meta?.userAgent?.slice(0, 512) ?? null,
         },
-        requestId: ctx.requestId.slice(0, 64),
+        requestId: ctx.requestId,
         ip: meta?.ip?.slice(0, 64) ?? null,
         now: ctx.clock.now(),
       });
