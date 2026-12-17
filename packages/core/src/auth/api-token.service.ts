@@ -2,6 +2,7 @@ import type { DbOrTx } from '@shop/db';
 import type {
   ApiTokenCreateBody,
   ApiTokenItem,
+  ApiTokenListQuery,
 } from '@shop/contracts/auth/auth.api-token.contract';
 import type { Clock } from '../kernel/clock';
 import type { Ctx } from '../kernel/context';
@@ -88,16 +89,11 @@ function requireConsole(ctx: Ctx): number {
   return ctx.actor.id;
 }
 
-async function passwordVersionOf(db: DbOrTx, adminId: number): Promise<number> {
-  const admin = await adminRepo.findById(db, adminId);
-  if (!admin || admin.status !== 1) throw new DomainError('AUTH_SESSION_EXPIRED');
-  return admin.passwordVersion;
-}
-
 /** The row as `auth.apiTokenList` shows it. */
 export function toApiTokenItem(row: tokenRepo.ApiTokenRow): ApiTokenItem {
   return {
     id: toId(row.id),
+    state: row.state,
     name: row.name,
     kind: row.kind,
     hint: row.hint,
@@ -119,39 +115,58 @@ export async function createPersonalToken(
   const adminId = requireConsole(ctx);
   const now = ctx.clock.now();
   const minted = mint(API_TOKEN_PREFIX);
-  const id = await tokenRepo.insert(ctx.db, {
-    adminId,
-    name: input.name.trim(),
-    kind: 'pat',
-    tokenHash: minted.hash,
-    hint: minted.hint,
-    refreshHash: null,
-    clientId: null,
-    passwordVersion: await passwordVersionOf(ctx.db, adminId),
-    expiresAt:
-      input.expiresInDays === null
-        ? null
-        : new Date(now.getTime() + input.expiresInDays * 24 * 60 * 60 * 1000),
-    refreshExpiresAt: null,
-    now,
+  const id = await ctx.db.transaction(async (tx) => {
+    const issuer = await tokenRepo.lockIssuer(tx, adminId);
+    if (
+      !issuer ||
+      (ctx.actor.passwordVersion !== undefined &&
+        issuer.passwordVersion !== ctx.actor.passwordVersion) ||
+      (ctx.actor.authorizationVersion !== undefined &&
+        issuer.authorizationVersion !== ctx.actor.authorizationVersion)
+    )
+      throw new DomainError('AUTH_SESSION_EXPIRED');
+    return tokenRepo.insert(tx, {
+      adminId,
+      name: input.name.trim(),
+      kind: 'pat',
+      tokenHash: minted.hash,
+      hint: minted.hint,
+      refreshHash: null,
+      clientId: null,
+      passwordVersion: issuer.passwordVersion,
+      expiresAt:
+        input.expiresInDays === null
+          ? null
+          : new Date(now.getTime() + input.expiresInDays * 24 * 60 * 60 * 1000),
+      refreshExpiresAt: null,
+      now,
+    });
   });
-  const row = await tokenRepo.findById(ctx.db, id);
+  const row = await tokenRepo.findById(ctx.db, id, now);
   if (!row) throw new Error('admin_api_tokens: inserted row not found');
   return { item: toApiTokenItem(row), token: minted.token };
 }
 
 /** Own tokens; the super admin sees everybody's. */
-export async function listTokens(ctx: Ctx): Promise<{ items: ApiTokenItem[] }> {
-  const adminId = requireConsole(ctx);
-  const rows = await tokenRepo.list(ctx.db, ctx.actor.isSuper ? null : adminId);
-  return { items: rows.map(toApiTokenItem) };
+export async function listTokens(ctx: Ctx, query: ApiTokenListQuery = { limit: 40 }) {
+  const own = requireConsole(ctx);
+  const adminId = ctx.actor.isSuper ? (query.adminId ? fromId(query.adminId) : null) : own;
+  const rows = await tokenRepo.list(ctx.db, {
+    adminId,
+    state: query.state,
+    before: query.before ? fromId(query.before) : undefined,
+    now: ctx.clock.now(),
+    limit: query.limit + 1,
+  });
+  const items = rows.slice(0, query.limit).map(toApiTokenItem);
+  return { items, next: rows.length > query.limit ? items[items.length - 1]!.id : null };
 }
 
 /** Own tokens; the super admin anybody's. Revoking twice is fine. */
 export async function revokeToken(ctx: Ctx, params: { id: string }): Promise<void> {
   const adminId = requireConsole(ctx);
   const id = fromId(params.id);
-  const row = await tokenRepo.findById(ctx.db, id);
+  const row = await tokenRepo.findById(ctx.db, id, ctx.clock.now());
   if (!row || (row.adminId !== adminId && !ctx.actor.isSuper)) throw new DomainError('NOT_FOUND');
   await tokenRepo.revoke(ctx.db, id, ctx.clock.now());
 }
@@ -167,29 +182,44 @@ export interface OAuthTokenSet {
 /** The grant `/oauth/token` hands out for a redeemed authorization code. */
 export async function issueOAuthGrant(
   deps: { db: DbOrTx; clock: Clock },
-  input: { adminId: number; clientId: string; clientName: string },
-): Promise<OAuthTokenSet> {
+  input: {
+    adminId: number;
+    clientId: string;
+    clientName: string;
+    passwordVersion: number;
+    authorizationVersion: number;
+  },
+): Promise<OAuthTokenSet | null> {
   const now = deps.clock.now();
   const access = mint(API_TOKEN_PREFIX);
   const refresh = mint(REFRESH_TOKEN_PREFIX);
-  await tokenRepo.insert(deps.db, {
-    adminId: input.adminId,
-    name: input.clientName.slice(0, 64),
-    kind: 'oauth',
-    tokenHash: access.hash,
-    hint: access.hint,
-    refreshHash: refresh.hash,
-    clientId: input.clientId,
-    passwordVersion: await passwordVersionOf(deps.db, input.adminId),
-    expiresAt: new Date(now.getTime() + OAUTH_ACCESS_TTL_MS),
-    refreshExpiresAt: new Date(now.getTime() + OAUTH_REFRESH_TTL_MS),
-    now,
+  return deps.db.transaction(async (tx) => {
+    const issuer = await tokenRepo.lockIssuer(tx, input.adminId);
+    if (
+      !issuer ||
+      issuer.passwordVersion !== input.passwordVersion ||
+      issuer.authorizationVersion !== input.authorizationVersion
+    )
+      return null;
+    await tokenRepo.insert(tx, {
+      adminId: input.adminId,
+      name: input.clientName.slice(0, 64),
+      kind: 'oauth',
+      tokenHash: access.hash,
+      hint: access.hint,
+      refreshHash: refresh.hash,
+      clientId: input.clientId,
+      passwordVersion: input.passwordVersion,
+      expiresAt: new Date(now.getTime() + OAUTH_ACCESS_TTL_MS),
+      refreshExpiresAt: new Date(now.getTime() + OAUTH_REFRESH_TTL_MS),
+      now,
+    });
+    return {
+      accessToken: access.token,
+      refreshToken: refresh.token,
+      expiresInSeconds: OAUTH_ACCESS_TTL_MS / 1000,
+    };
   });
-  return {
-    accessToken: access.token,
-    refreshToken: refresh.token,
-    expiresInSeconds: OAUTH_ACCESS_TTL_MS / 1000,
-  };
 }
 
 /**

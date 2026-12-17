@@ -6,7 +6,7 @@ import { handle } from '../../../src/server';
  * `/admin-api/api-tokens` — the tokens an AI agent or the CLI acts with.
  * Console sessions only: the service refuses a request made with a token.
  */
-export const GET = handle(authApiTokenList, (ctx) => listTokens(ctx));
+export const GET = handle(authApiTokenList, (ctx, { query }) => listTokens(ctx, query));
 
 export const POST = handle(authApiTokenCreate, async (ctx, { body }) => {
   const created = await createPersonalToken(ctx, body);

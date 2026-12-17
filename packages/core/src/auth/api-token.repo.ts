@@ -1,12 +1,37 @@
-import type { DbOrTx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import { adminApiTokens, admins, oauthClients } from '@shop/db/schema/auth';
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, or, lt, sql } from 'drizzle-orm';
 
 /** The only file that touches `admin_api_tokens` and `oauth_clients`. */
 
 export type ApiTokenKind = 'pat' | 'oauth';
 
+export type TokenState = 'live' | 'renewable' | 'disabled' | 'expired' | 'revoked';
+function stateAt(now: Date) {
+  const at = now.toISOString();
+  return sql<TokenState>`case
+ when ${adminApiTokens.revokedAt} is not null then 'revoked'
+ when ${admins.status}<>1 or ${admins.deletedAt} is not null then 'disabled'
+ when ${admins.passwordVersion}<>${adminApiTokens.passwordVersion} then 'expired'
+ when ${adminApiTokens.expiresAt} is null or ${adminApiTokens.expiresAt}>${at} then 'live'
+ when ${adminApiTokens.kind}='oauth' and ${adminApiTokens.refreshHash} is not null and ${adminApiTokens.refreshExpiresAt}>${at} then 'renewable'
+ else 'expired' end`;
+}
+
+export async function lockIssuer(tx: Tx, id: number) {
+  const [admin] = await tx
+    .select({
+      passwordVersion: admins.passwordVersion,
+      authorizationVersion: admins.authorizationVersion,
+    })
+    .from(admins)
+    .where(and(eq(admins.id, id), eq(admins.status, 1), isNull(admins.deletedAt)))
+    .for('share');
+  return admin ?? null;
+}
+
 export interface ApiTokenRow {
+  state: TokenState;
   id: number;
   adminId: number;
   adminAccount: string;
@@ -187,20 +212,36 @@ export async function touch(db: DbOrTx, id: number, ip: string | null, now: Date
 }
 
 /** Live and revoked alike, newest first; `adminId` narrows to one admin. */
-export async function list(db: DbOrTx, adminId: number | null): Promise<ApiTokenRow[]> {
+export async function list(
+  db: DbOrTx,
+  filters: {
+    adminId: number | null;
+    before?: number | undefined;
+    state?: TokenState | undefined;
+    now: Date;
+    limit: number;
+  },
+): Promise<ApiTokenRow[]> {
+  const state = stateAt(filters.now);
   const rows = await db
-    .select(listColumns)
+    .select({ ...listColumns, state })
     .from(adminApiTokens)
     .innerJoin(admins, eq(admins.id, adminApiTokens.adminId))
-    .where(adminId === null ? undefined : eq(adminApiTokens.adminId, adminId))
+    .where(
+      and(
+        filters.adminId === null ? undefined : eq(adminApiTokens.adminId, filters.adminId),
+        filters.before === undefined ? undefined : lt(adminApiTokens.id, filters.before),
+        filters.state === undefined ? undefined : eq(state, filters.state),
+      ),
+    )
     .orderBy(desc(adminApiTokens.id))
-    .limit(200);
+    .limit(filters.limit);
   return rows as ApiTokenRow[];
 }
 
-export async function findById(db: DbOrTx, id: number): Promise<ApiTokenRow | null> {
+export async function findById(db: DbOrTx, id: number, now: Date): Promise<ApiTokenRow | null> {
   const rows = await db
-    .select(listColumns)
+    .select({ ...listColumns, state: stateAt(now) })
     .from(adminApiTokens)
     .innerJoin(admins, eq(admins.id, adminApiTokens.adminId))
     .where(eq(adminApiTokens.id, id))

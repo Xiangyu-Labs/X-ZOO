@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { admins, auditLogs } from '@shop/db/schema/auth';
+
+import { adminApiTokens, admins, auditLogs } from '@shop/db/schema/auth';
 import { AdminAuthService, hashPassword, UserSessionService } from '@shop/core/auth';
 import { configureAdminPasswords } from '@shop/core/system';
 import { createTestCtx, type TestCtx } from '@shop/testing';
@@ -128,6 +129,62 @@ async function me(headers: Record<string, string>): Promise<Response> {
 }
 
 describe('a personal API token', () => {
+  it('pages past the previous cutoff and reports account, password and refresh state without secrets', async () => {
+    const adminId = await seedAdmin('operator', false);
+    const rootId = await seedAdmin('root', true);
+    const db = harness.ctx.db;
+    const now = harness.clock.nowMs();
+    await db.insert(adminApiTokens).values(
+      Array.from({ length: 203 }, (_, i) => ({
+        adminId: i === 0 ? rootId : adminId,
+        name: 'token-' + i,
+        kind: i === 1 ? 'oauth' : 'pat',
+        tokenHash: createHash('sha256')
+          .update('fixture-' + i)
+          .digest('hex'),
+        hint: 'test',
+        passwordVersion: i === 2 ? 0 : 1,
+        ...(i === 1
+          ? {
+              refreshHash: 'r'.repeat(64),
+              clientId: 'local',
+              expiresAt: new Date(now - 1000),
+              refreshExpiresAt: new Date(now + 86400000),
+            }
+          : {}),
+      })),
+    );
+    const headers = await consoleHeaders('root');
+    const { GET } = await import('../../app/admin-api/api-tokens/route');
+    const page = async (query: string) => {
+      const res = await GET(request('GET', '/admin-api/api-tokens?' + query, undefined, headers));
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        next: string | null;
+        items: Array<{ name: string; state: string }>;
+      };
+      expect(JSON.stringify(data)).not.toMatch(/tokenHash|refreshHash|passwordVersion/);
+      return data;
+    };
+    const first = await page('limit=200');
+    expect(first.items.length).toBe(200);
+    expect(first.next).toBeTruthy();
+    const tail = await page('limit=200&before=' + first.next);
+    expect(tail.items.map((row) => row.state)).toEqual(['expired', 'renewable', 'live']);
+    expect(tail.next).toBeNull();
+    expect((await page('state=renewable&adminId=' + adminId)).items.map((row) => row.name)).toEqual(
+      ['token-1'],
+    );
+    const { POST: setStatus } = await import('../../app/admin-api/admins/[id]/status/route');
+    const stopped = await setStatus(
+      request('POST', '/admin-api/admins/' + adminId + '/status', { enabled: false }, headers),
+      { params: { id: String(adminId) } },
+    );
+    expect(stopped.status).toBe(200);
+
+    expect((await page('state=disabled&adminId=' + adminId)).items[0]?.state).toBe('disabled');
+  });
+
   it('acts as its admin on /admin-api, with no cookie', async () => {
     const adminId = await seedAdmin();
     const token = await mintToken(await consoleHeaders());
@@ -476,6 +533,37 @@ describe('the OAuth flow an MCP client walks', () => {
     });
   });
 
+  it('requires fresh consent after the account changes between approval and exchange', async () => {
+    await seedAdmin();
+    const clientId = await register();
+    const { challenge, verifier } = pkce();
+    const code = (await authorize(clientId, challenge, 'allow')).searchParams.get('code')!;
+    const { POST: change } = await import('../../app/admin-api/profile/password/route');
+    const changed = await change(
+      request(
+        'POST',
+        '/admin-api/profile/password',
+        {
+          currentPassword: PASSWORD,
+          newPassword: 'another-pass-1',
+          confirmPassword: 'another-pass-1',
+        },
+        await consoleHeaders(),
+      ),
+    );
+    expect(changed.status).toBe(200);
+
+    const response = await token({
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_verifier: verifier,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(await harness.ctx.db.select({ id: adminApiTokens.id }).from(adminApiTokens)).toEqual([]);
+  });
   it('trades a PKCE-checked code for tokens once, then rotates the refresh token', async () => {
     await seedAdmin();
     const clientId = await register();

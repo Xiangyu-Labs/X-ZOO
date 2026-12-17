@@ -145,7 +145,14 @@ export async function validateAuthorizeRequest(
 /** Consent given: a one-time code, redeemable within a minute by the same client. */
 export async function createAuthorizationCode(
   redis: Redis,
-  input: { adminId: number; clientId: string; redirectUri: string; codeChallenge: string },
+  input: {
+    adminId: number;
+    passwordVersion: number;
+    authorizationVersion: number;
+    clientId: string;
+    redirectUri: string;
+    codeChallenge: string;
+  },
 ): Promise<string> {
   const code = randomToken(40);
   await redis.set(codeKey(code), JSON.stringify(input), 'PX', CODE_TTL_MS);
@@ -168,6 +175,8 @@ export async function redeemAuthorizationCode(
   const invalid = { ok: false as const, error: 'invalid_grant', description: '授权码无效或已过期' };
   if (!raw) return invalid;
   const stored = JSON.parse(raw) as {
+    passwordVersion: number;
+    authorizationVersion: number;
     adminId: number;
     clientId: string;
     redirectUri: string;
@@ -181,8 +190,10 @@ export async function redeemAuthorizationCode(
   if (!client) return invalid;
   const tokens = await issueOAuthGrant(deps, {
     adminId: stored.adminId,
+    passwordVersion: stored.passwordVersion,
+    authorizationVersion: stored.authorizationVersion,
     clientId: client.clientId,
     clientName: client.name,
   });
-  return { ok: true, value: tokens };
+  return tokens ? { ok: true, value: tokens } : invalid;
 }

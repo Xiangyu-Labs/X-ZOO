@@ -90,6 +90,8 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const code = await oauth.createAuthorizationCode(container.redis, {
+    passwordVersion: session.passwordVersion,
+    authorizationVersion: session.authorizationVersion ?? 1,
     adminId: session.adminId,
     clientId: params.client_id,
     redirectUri: params.redirect_uri,

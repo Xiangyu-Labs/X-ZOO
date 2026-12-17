@@ -13,7 +13,16 @@ import { defineRoute } from '../_conventions/route';
 
 export const apiTokenKind = z.enum(['pat', 'oauth']);
 
+export const tokenState = z.enum(['live', 'renewable', 'disabled', 'expired', 'revoked']);
+export const apiTokenListQuery = z.object({
+  adminId: id.optional(),
+  before: id.optional(),
+  state: tokenState.optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(40),
+});
+export type ApiTokenListQuery = z.infer<typeof apiTokenListQuery>;
 export const apiTokenItem = z.object({
+  state: tokenState,
   id,
   name: z.string(),
   /** `pat` made on this screen; `oauth` a client that connected through sign-in (Claude, ChatGPT…). */
@@ -31,6 +40,7 @@ export const apiTokenItem = z.object({
 export type ApiTokenItem = z.infer<typeof apiTokenItem>;
 
 const itemExample: ApiTokenItem = {
+  state: 'live',
   id: '3',
   name: '老板的 Cherry Studio',
   kind: 'pat',
@@ -53,9 +63,10 @@ export const authApiTokenList = defineRoute({
   consoleOnly: true,
   summary: 'API 令牌列表（超级管理员可见全部）',
   tags: ['auth'],
-  response: z.object({ items: z.array(apiTokenItem) }),
+  query: apiTokenListQuery,
+  response: z.object({ items: z.array(apiTokenItem), next: id.nullable() }),
   errors: ['AUTH_TOKEN_CONSOLE_ONLY'],
-  examples: [{ name: 'one', response: { items: [itemExample] } }],
+  examples: [{ name: 'one', query: { limit: 40 }, response: { items: [itemExample], next: null } }],
 });
 
 export const apiTokenCreateBody = z.object({

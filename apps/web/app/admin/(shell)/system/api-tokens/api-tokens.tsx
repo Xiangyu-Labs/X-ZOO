@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Button, Card, Modal, Table, Tag, Typography } from 'antd';
+import { Select, Input, Space, Alert, Button, Card, Modal, Table, Tag, Typography } from 'antd';
 import { useState, useSyncExternalStore } from 'react';
 import type { ColumnsType } from 'antd/es/table';
 import { z } from 'zod';
@@ -29,17 +29,12 @@ const createForm = z.object({
 
 const noSubscription = () => () => {};
 
-type TokenState = 'live' | 'expired' | 'revoked';
-
-function stateOf(row: ApiTokenItem): TokenState {
-  if (row.revokedAt !== null) return 'revoked';
-  if (row.expiresAt !== null && Date.parse(row.expiresAt) <= Date.now()) return 'expired';
-  return 'live';
-}
-
+type TokenState = ApiTokenItem['state'];
 const STATE_TAG: Record<TokenState, { label: string; color: string }> = {
   live: { label: '有效', color: 'success' },
-  expired: { label: '已过期', color: 'default' },
+  renewable: { label: '可续期', color: 'processing' },
+  disabled: { label: '账号不可用', color: 'warning' },
+  expired: { label: '已失效', color: 'default' },
   revoked: { label: '已吊销', color: 'default' },
 };
 
@@ -57,7 +52,20 @@ export function ApiTokensPage() {
   const { identity } = useSession();
   const [creating, setCreating] = useState(false);
   const [issued, setIssued] = useState<string | null>(null);
-  const list = useRouteQuery(authApiTokenList);
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [state, setState] = useState<TokenState>();
+  const [adminId, setOwner] = useState('');
+  const before = cursors.at(-1);
+  const list = useRouteQuery(authApiTokenList, {
+    query: {
+      limit: 40,
+      ...(before ? { before } : {}),
+      ...(adminId ? { adminId } : {}),
+      ...(state ? { state } : {}),
+    },
+  });
+  const next = list.data?.next;
+
   // The server render has no origin; hydration starts from the same blank.
   const origin = useSyncExternalStore(
     noSubscription,
@@ -84,14 +92,21 @@ export function ApiTokensPage() {
       ),
     },
     ...(identity.isSuper
-      ? [textColumn<ApiTokenItem>({ title: '管理员', dataIndex: 'adminAccount' })]
+      ? [
+          {
+            title: '管理员',
+            key: 'owner',
+            width: 165,
+            render: (_: unknown, row: ApiTokenItem) => row.adminAccount + ' #' + row.adminId,
+          },
+        ]
       : []),
     {
       title: '状态',
       key: 'state',
       width: 90,
       render: (_value: unknown, row: ApiTokenItem) => {
-        const tag = STATE_TAG[stateOf(row)];
+        const tag = STATE_TAG[row.state];
         return <Tag color={tag.color}>{tag.label}</Tag>;
       },
     },
@@ -149,6 +164,39 @@ export function ApiTokensPage() {
 
       <Card size="small" title={identity.isSuper ? '全部令牌' : '我的令牌'}>
         <TableToolbar onRefresh={() => list.refetch()} refreshing={list.isFetching}>
+          <Space wrap>
+            <Select<TokenState>
+              allowClear
+              placeholder="全部状态"
+              aria-label="令牌状态"
+              style={{ width: 134 }}
+              value={state ?? null}
+              options={Object.entries(STATE_TAG).map(([value, item]) => ({
+                value,
+                label: item.label,
+              }))}
+              onChange={(v) => {
+                setState(v);
+                setCursors([]);
+              }}
+            />
+            {identity.isSuper ? (
+              <Input
+                allowClear
+                aria-label="管理员编号"
+                placeholder="管理员编号"
+                style={{ width: 146 }}
+                value={adminId}
+                onChange={(e) => {
+                  const v = e.target.value.trim();
+                  if (v === '' || (/^[1-9][0-9]*$/.test(v) && Number.isSafeInteger(Number(v)))) {
+                    setOwner(v);
+                    setCursors([]);
+                  }
+                }}
+              />
+            ) : null}
+          </Space>
           <Button type="primary" onClick={() => setCreating(true)}>
             新建个人令牌
           </Button>
@@ -162,6 +210,23 @@ export function ApiTokensPage() {
           scroll={{ x: columnsWidth(columns) }}
           columns={columns}
         />
+        <Space>
+          <Button
+            disabled={!cursors.length || list.isFetching}
+            onClick={() => setCursors((items) => items.slice(0, -1))}
+          >
+            上一页
+          </Button>
+          <span>第 {cursors.length + 1} 页</span>
+          <Button
+            disabled={!next || list.isFetching}
+            onClick={() => {
+              if (next) setCursors((items) => [...items, next]);
+            }}
+          >
+            下一页
+          </Button>
+        </Space>
       </Card>
 
       <ModalForm
