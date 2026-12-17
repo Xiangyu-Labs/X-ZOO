@@ -1,5 +1,11 @@
 import type { DbOrTx } from '@shop/db';
-import { attachmentCategories, attachments } from '@shop/db/schema/storage';
+import {
+  attachmentCategories,
+  attachments,
+  privateAttachmentKeys,
+  attachmentScanReceipts,
+  attachmentWrites,
+} from '@shop/db/schema/storage';
 import {
   and,
   asc,
@@ -10,6 +16,8 @@ import {
   inArray,
   isNull,
   like,
+  lt,
+  gt,
   or,
   sql,
   sum,
@@ -34,6 +42,13 @@ import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kerne
  */
 
 const ATTACHMENT_ALIVE = sql`${attachments.deletedAt} is null`;
+/** A missing user FK alone never turns shopper media into a library item. */
+const LIBRARY = sql`${attachments.uploadedByUserId} is null and (
+ ${attachments.purpose} = 'library' or
+ (${attachments.purpose} is null and ${attachments.storageKey} !~ '^(uploads/)?(avatar|review|refund|private-refund)/')
+)`;
+const NOT_PRIVATE = sql`coalesce(${attachments.purpose}, '') <> 'refund' and ${attachments.storageKey} !~ '^(uploads/)?(refund|private-refund)/'`;
+
 const CATEGORY_ALIVE = sql`${attachmentCategories.deletedAt} is null`;
 
 // ---------------------------------------------------------------------------
@@ -78,7 +93,7 @@ export async function categoryAttachmentCounts(db: DbOrTx): Promise<Map<number, 
   const rows = await db
     .select({ categoryId: attachments.categoryId, total: count() })
     .from(attachments)
-    .where(and(ATTACHMENT_ALIVE, sql`${attachments.categoryId} is not null`))
+    .where(and(ATTACHMENT_ALIVE, LIBRARY, sql`${attachments.categoryId} is not null`))
     .groupBy(attachments.categoryId);
   const out = new Map<number, number>();
   for (const row of rows) {
@@ -252,6 +267,9 @@ export interface AttachmentRow {
   categoryId: number | null;
   storageKey: string;
   driver: 'local' | 's3';
+  bucket: string | null;
+  storageOrigin: string | null;
+  purpose: string | null;
   url: string;
   name: string;
   originalName: string | null;
@@ -270,6 +288,9 @@ const ATTACHMENT_COLUMNS = {
   categoryId: attachments.categoryId,
   storageKey: attachments.storageKey,
   driver: attachments.driver,
+  bucket: attachments.bucket,
+  storageOrigin: attachments.storageOrigin,
+  purpose: attachments.purpose,
   url: attachments.url,
   name: attachments.name,
   originalName: attachments.originalName,
@@ -297,6 +318,7 @@ function attachmentFilters(args: AttachmentListArgs): SQL | undefined {
   const keyword = args.keyword?.trim();
   return allOf(
     ATTACHMENT_ALIVE,
+    LIBRARY,
     args.categoryIds === undefined
       ? undefined
       : args.categoryIds.length === 0
@@ -341,13 +363,25 @@ export async function listAttachments(
   return { items, total: Number(totals?.total ?? 0) };
 }
 
-export async function findAttachment(db: DbOrTx, id: number): Promise<AttachmentRow | undefined> {
+export async function findAttachment(
+  db: DbOrTx,
+  id: number,
+  libraryOnly = false,
+): Promise<AttachmentRow | undefined> {
   const [row] = await db
     .select(ATTACHMENT_COLUMNS)
     .from(attachments)
-    .where(and(eq(attachments.id, id), ATTACHMENT_ALIVE))
+    .where(and(eq(attachments.id, id), ATTACHMENT_ALIVE, libraryOnly ? LIBRARY : NOT_PRIVATE))
     .limit(1);
   return row;
+}
+
+export interface AttachmentScope {
+  origin: string;
+  purpose: string;
+  userId: number | null;
+  adminId: number | null;
+  categoryId: number | null;
 }
 
 /**
@@ -363,6 +397,7 @@ export async function findByDigest(
   sha256: string,
   driver: 'local' | 's3',
   bucket: string | null = null,
+  scope?: AttachmentScope,
 ): Promise<AttachmentRow | undefined> {
   const [row] = await db
     .select(ATTACHMENT_COLUMNS)
@@ -371,16 +406,33 @@ export async function findByDigest(
       and(
         eq(attachments.sha256, sha256),
         eq(attachments.driver, driver),
+        scope
+          ? and(
+              eq(attachments.storageOrigin, scope.origin),
+              eq(attachments.purpose, scope.purpose),
+              scope.userId === null
+                ? isNull(attachments.uploadedByUserId)
+                : eq(attachments.uploadedByUserId, scope.userId),
+              scope.adminId === null
+                ? isNull(attachments.uploadedByAdminId)
+                : eq(attachments.uploadedByAdminId, scope.adminId),
+              scope.categoryId === null
+                ? isNull(attachments.categoryId)
+                : eq(attachments.categoryId, scope.categoryId),
+            )
+          : LIBRARY,
         bucket === null ? isNull(attachments.bucket) : eq(attachments.bucket, bucket),
         ATTACHMENT_ALIVE,
       ),
     )
-    .orderBy(asc(attachments.id))
+    .orderBy(desc(attachments.id))
     .limit(1);
   return row;
 }
 
 export interface NewAttachmentValues {
+  storageOrigin: string;
+  purpose: string;
   categoryId: number | null;
   storageKey: string;
   driver: 'local' | 's3';
@@ -399,20 +451,150 @@ export interface NewAttachmentValues {
   uploadedByUserId: number | null;
 }
 
-/**
- * Whether a live image attachment answers at exactly this URL. Any uploader:
- * digest dedupe hands a shopper the row somebody else stored first, and the
- * URL is equally ours either way.
- */
-export async function liveImageUrlExists(db: DbOrTx, url: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: attachments.id })
+export async function storedImage(
+  db: DbOrTx,
+  url: string,
+  owner?: { userId: number; purpose: 'avatar' | 'review' | 'refund' },
+) {
+  const [row] = await db
+    .select(ATTACHMENT_COLUMNS)
     .from(attachments)
     .where(
-      and(eq(attachments.url, url), eq(attachments.kind, 'image'), isNull(attachments.deletedAt)),
+      and(
+        eq(attachments.url, url),
+        eq(attachments.kind, 'image'),
+        ATTACHMENT_ALIVE,
+        owner
+          ? and(
+              eq(attachments.uploadedByUserId, owner.userId),
+              or(
+                eq(attachments.purpose, owner.purpose),
+                and(
+                  isNull(attachments.purpose),
+                  like(attachments.storageKey, `${owner.purpose}/%`),
+                ),
+              ),
+            )
+          : NOT_PRIVATE,
+      ),
     )
     .limit(1);
-  return rows.length > 0;
+  return row;
+}
+
+export async function addPrivateKey(db: DbOrTx, attachmentId: number, encryptionKey: string) {
+  await db.insert(privateAttachmentKeys).values({ attachmentId, encryptionKey });
+}
+
+/** Only the dedicated evidence service may load private bytes. */
+export async function evidenceRows(db: DbOrTx, urls: readonly string[], userId?: number) {
+  if (!urls.length) return [];
+  return db
+    .select({ ...ATTACHMENT_COLUMNS, encryptionKey: privateAttachmentKeys.encryptionKey })
+    .from(attachments)
+    .innerJoin(privateAttachmentKeys, eq(privateAttachmentKeys.attachmentId, attachments.id))
+    .where(
+      and(
+        inArray(attachments.url, [...urls]),
+        eq(attachments.purpose, 'refund'),
+        ATTACHMENT_ALIVE,
+        userId === undefined ? undefined : eq(attachments.uploadedByUserId, userId),
+      ),
+    );
+}
+
+export async function beginWrite(
+  db: DbOrTx,
+  storageKey: string,
+  storageOrigin: string,
+  expiresAt: Date,
+) {
+  await db.insert(attachmentWrites).values({ storageKey, storageOrigin, expiresAt });
+}
+
+/** Fences a reconciler that already claimed a stale transfer. */
+export async function commitWrite(db: DbOrTx, key: string, cleanup = false): Promise<boolean> {
+  const rows = await db
+    .delete(attachmentWrites)
+    .where(
+      and(
+        eq(attachmentWrites.storageKey, key),
+        cleanup ? undefined : isNull(attachmentWrites.cleaningAt),
+      ),
+    )
+    .returning({ key: attachmentWrites.storageKey });
+  return rows.length === 1;
+}
+
+export async function claimExpiredWrite(db: DbOrTx, key: string, now: Date) {
+  const claimed = await db
+    .update(attachmentWrites)
+    .set({ cleaningAt: now, expiresAt: new Date(now.getTime() + 10 * 60_000) })
+    .where(
+      and(
+        eq(attachmentWrites.storageKey, key),
+        lt(attachmentWrites.expiresAt, now),
+        sql`not exists (select 1 from ${attachments} a where a.storage_key = ${attachmentWrites.storageKey})`,
+      ),
+    )
+    .returning({ key: attachmentWrites.storageKey });
+  return claimed.length === 1;
+}
+
+export async function expiredWrites(db: DbOrTx, origin: string, now: Date, limit: number) {
+  return db
+    .select({ key: attachmentWrites.storageKey })
+    .from(attachmentWrites)
+    .where(
+      and(
+        eq(attachmentWrites.storageOrigin, origin),
+        lt(attachmentWrites.expiresAt, now),
+        sql`not exists (select 1 from ${attachments} a where a.storage_key = ${attachmentWrites.storageKey})`,
+      ),
+    )
+    .orderBy(asc(attachmentWrites.expiresAt))
+    .limit(limit);
+}
+
+export async function recordScan(
+  db: DbOrTx,
+  tokenDigest: string,
+  adminId: number,
+  attachmentId: number,
+  expiresAt: Date,
+) {
+  const rows = await db
+    .insert(attachmentScanReceipts)
+    .values({ tokenDigest, adminId, attachmentId, expiresAt })
+    .onConflictDoNothing()
+    .returning({ digest: attachmentScanReceipts.tokenDigest });
+  return rows.length === 1;
+}
+
+export async function scanReceipt(db: DbOrTx, tokenDigest: string, adminId: number, now: Date) {
+  const [row] = await db
+    .select({ attachmentId: attachmentScanReceipts.attachmentId })
+    .from(attachmentScanReceipts)
+    .where(
+      and(
+        eq(attachmentScanReceipts.tokenDigest, tokenDigest),
+        eq(attachmentScanReceipts.adminId, adminId),
+        gt(attachmentScanReceipts.expiresAt, now),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
+export async function pruneScans(db: DbOrTx, now: Date, limit: number) {
+  const expired = db
+    .select({ digest: attachmentScanReceipts.tokenDigest })
+    .from(attachmentScanReceipts)
+    .where(lt(attachmentScanReceipts.expiresAt, now))
+    .limit(limit);
+  await db
+    .delete(attachmentScanReceipts)
+    .where(inArray(attachmentScanReceipts.tokenDigest, expired));
 }
 
 /**
@@ -432,6 +614,7 @@ export async function listImageAttachmentIds(
       and(
         sql`${attachments.id} > ${afterId}`,
         eq(attachments.kind, 'image'),
+        NOT_PRIVATE,
         isNull(attachments.deletedAt),
       ),
     )
@@ -452,50 +635,28 @@ export async function insertAttachment(
 export async function updateAttachment(
   db: DbOrTx,
   id: number,
-  values: { name: string; categoryId: number | null },
+  values: { name: string; categoryId: number | null | undefined },
   now: Date,
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(db, attachments, {
-    where: and(eq(attachments.id, id), ATTACHMENT_ALIVE),
+    where: and(eq(attachments.id, id), ATTACHMENT_ALIVE, LIBRARY),
     set: { ...values, updatedAt: now },
   });
 }
 
-/** Ids of the rows that are alive right now, for reporting `skippedIds`. */
-export async function aliveAttachmentIds(db: DbOrTx, ids: readonly number[]): Promise<Set<number>> {
-  if (ids.length === 0) return new Set();
-  const rows = await db
-    .select({ id: attachments.id })
-    .from(attachments)
-    .where(and(inArray(attachments.id, [...ids]), ATTACHMENT_ALIVE));
-  return new Set(rows.map((row) => row.id));
-}
-
-export async function softDeleteAttachments(
+export async function changeLibraryRows(
   db: DbOrTx,
   ids: readonly number[],
+  change: { categoryId: number | null } | { deletedAt: Date },
   now: Date,
-): Promise<number> {
-  if (ids.length === 0) return 0;
-  const result = await conditionalUpdate(db, attachments, {
-    where: and(inArray(attachments.id, [...ids]), ATTACHMENT_ALIVE),
-    set: { deletedAt: now, updatedAt: now },
-  });
-  return result.affected;
-}
-
-export async function moveAttachments(
-  db: DbOrTx,
-  ids: readonly number[],
-  categoryId: number | null,
-  now: Date,
-): Promise<number> {
-  if (ids.length === 0) return 0;
-  const result = await conditionalUpdate(db, attachments, {
-    where: and(inArray(attachments.id, [...ids]), ATTACHMENT_ALIVE),
-    set: { categoryId, updatedAt: now },
-  });
-  return result.affected;
+) {
+  if (!ids.length) return new Set<number>();
+  const changed = await db
+    .update(attachments)
+    .set({ ...change, updatedAt: now })
+    .where(and(inArray(attachments.id, [...ids]), ATTACHMENT_ALIVE, LIBRARY))
+    .returning({ id: attachments.id });
+  return new Set(changed.map((row) => row.id));
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +681,7 @@ export async function listSweepableAttachments(
   db: DbOrTx,
   before: Date,
   limit: number,
-  target: { driver: 'local' | 's3'; bucket: string | null },
+  target: { driver: 'local' | 's3'; bucket: string | null; origin: string },
 ): Promise<OrphanRow[]> {
   return db
     .select({
@@ -533,6 +694,10 @@ export async function listSweepableAttachments(
     .where(
       and(
         eq(attachments.driver, target.driver),
+        target.driver === 'local'
+          ? or(isNull(attachments.storageOrigin), eq(attachments.storageOrigin, target.origin))
+          : eq(attachments.storageOrigin, target.origin),
+        NOT_PRIVATE,
         target.bucket === null ? isNull(attachments.bucket) : eq(attachments.bucket, target.bucket),
         sql`${attachments.deletedAt} is not null`,
         sql`${attachments.deletedAt} < ${before}`,
@@ -555,6 +720,9 @@ export async function listSweepableAttachments(
  */
 const NOT_CONTENT_TABLES = [
   'attachments',
+  'private_attachment_keys',
+  'attachment_writes',
+  'attachment_scan_receipts',
   'attachment_categories',
   'audit_logs',
   'user_sessions',
@@ -600,6 +768,7 @@ const regexpLiteral = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$
 export async function referencedNeedles(
   db: DbOrTx,
   needles: readonly string[],
+  counters?: { tables: number; columns: number },
 ): Promise<Set<string>> {
   const found = new Set<string>();
   if (needles.length === 0) return found;
@@ -629,6 +798,10 @@ export async function referencedNeedles(
   for (const [table, names] of byTable) {
     const pending = needles.filter((needle) => !found.has(needle));
     if (pending.length === 0) break;
+    if (counters) {
+      counters.tables++;
+      counters.columns += names.length;
+    }
     const pattern = `(${pending.map(regexpLiteral).join('|')})`;
     const text = sql.join(
       names.map((name) => sql`${sql.identifier(name)}::text`),
@@ -672,6 +845,6 @@ export async function attachmentTotals(db: DbOrTx): Promise<{ files: number; byt
   const [row] = await db
     .select({ files: count(), bytes: sum(attachments.size) })
     .from(attachments)
-    .where(ATTACHMENT_ALIVE);
+    .where(and(ATTACHMENT_ALIVE, LIBRARY));
   return { files: Number(row?.files ?? 0), bytes: Number(row?.bytes ?? 0) };
 }

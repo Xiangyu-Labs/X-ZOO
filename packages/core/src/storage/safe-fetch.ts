@@ -301,6 +301,25 @@ async function resolveAndJudge(
   return addresses[0]!;
 }
 
+/** Bound both waiting time and orphaned native resolutions on a slow resolver. */
+let pendingResolutions = 0;
+async function resolveBeforeDeadline(
+  signal: AbortSignal,
+  work: () => Promise<string>,
+): Promise<string> {
+  const timeout = () => new SafeFetchError('failed', 'DNS deadline exceeded');
+  if (signal.aborted || pendingResolutions >= 64) throw timeout();
+  pendingResolutions++;
+  const task = work().finally(() => {
+    pendingResolutions--;
+  });
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(timeout());
+    signal.addEventListener('abort', cancel, { once: true });
+    void task.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
+}
+
 async function systemResolve(hostname: string): Promise<string[]> {
   const records = await lookup(hostname, { all: true, verbatim: true });
   return records.map((r) => r.address);
@@ -333,7 +352,10 @@ export async function safeFetch(
       const url = judgeUrl(current, allowedPorts, allowHttp, judgeAddress);
       // Each hop is pinned to *its own* judged address: nothing from the
       // previous hop's verdict is reused.
-      const address = await resolveAndJudge(url.hostname, resolver, judgeAddress);
+      const address = await resolveBeforeDeadline(controller.signal, () =>
+        resolveAndJudge(url.hostname, resolver, judgeAddress),
+      );
+      if (controller.signal.aborted) throw new SafeFetchError('failed', 'request timed out');
 
       let response: Response;
       try {
@@ -355,7 +377,11 @@ export async function safeFetch(
         await discard(response);
         const location = response.headers.get('location');
         if (!location) throw new SafeFetchError('failed', 'redirect without Location');
-        current = new URL(location, url).toString();
+        try {
+          current = new URL(location, url).toString();
+        } catch {
+          throw new SafeFetchError('failed', 'invalid redirect Location');
+        }
         continue;
       }
 

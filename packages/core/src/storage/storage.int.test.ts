@@ -11,6 +11,7 @@ import type { Actor, Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { cleanOrphanAttachments } from './storage.jobs';
 import * as repo from './storage.repo';
+import { evidenceReferences, grantEvidence } from './refund-media';
 import { backfillImageVariants, generateImageVariants } from './image-variants';
 import type { Transport } from './safe-fetch';
 import { siteConfig } from '../system';
@@ -123,6 +124,14 @@ beforeEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('categories', () => {
+  it('serializes siblings at the root and preserves a folder on rename', async () => {
+    const ctx = as(adminActor(adminId));
+    const folder = await categoryCreate(ctx, { name: '公用图', sortOrder: 0 });
+    const result = await attachmentUpload(ctx, { categoryId: folder.id }, png());
+    const changed = await attachmentUpdate(ctx, { id: result.attachment.id }, { name: '封面' });
+    expect(changed.categoryId).toBe(folder.id);
+  });
+
   it('builds a flat depth-first tree with direct-member counts', async () => {
     const ctx = as(adminActor(adminId));
     const parent = await categoryCreate(ctx, { name: '商品图', sortOrder: 0 });
@@ -189,6 +198,23 @@ describe('categories', () => {
 // ---------------------------------------------------------------------------
 
 describe('upload', () => {
+  it('reconciles only uncommitted transfer keys after the storage deadline', async () => {
+    const ctx = as(adminActor(adminId));
+    const key = (
+      await ctx.storage.put(png().bytes, {
+        filename: 'pending.png',
+        beforeWrite: (key) =>
+          repo.beginWrite(ctx.db, key, 'local', new Date(ctx.clock.now().getTime() + 60_000)),
+      })
+    ).key;
+    const kept = await attachmentUpload(ctx, {}, png());
+    const active = await storageKeyOf(kept.attachment.id);
+    harness.clock.advance(120_000);
+    await cleanOrphanAttachments(ctx);
+    expect(await ctx.storage.exists(key)).toBe(false);
+    expect(await ctx.storage.exists(active)).toBe(true);
+  });
+
   it('stores a picture and records what it actually is', async () => {
     const ctx = as(adminActor(adminId));
     const result = await attachmentUpload(ctx, { directory: 'banner' }, png(750, 390));
@@ -456,6 +482,39 @@ describe('listing, editing and batches', () => {
 // ---------------------------------------------------------------------------
 
 describe('storefront upload', () => {
+  it('isolates names, owner, publication and private evidence even for identical bytes', async () => {
+    const first = as(userActor(shopperId));
+    const second = as(userActor(otherShopperId));
+    const admin = as(adminActor(adminId));
+    const one = await userUpload(first, { purpose: 'review' }, { ...png(), filename: 'first.png' });
+    const two = await userUpload(
+      second,
+      { purpose: 'review' },
+      { ...png(), filename: 'second.png' },
+    );
+    const avatar = await userUpload(first, { purpose: 'avatar' }, png());
+    const photo = await userUpload(first, { purpose: 'refund' }, png());
+    const asset = await attachmentUpload(admin, {}, png());
+    expect(two.name).toBe('second.png');
+    expect(new Set([one.url, two.url, avatar.url, photo.url, asset.attachment.url]).size).toBe(5);
+    const listing = await attachmentList(admin, {
+      page: 1,
+      pageSize: 20,
+      includeSubcategories: false,
+    });
+    expect(listing.items.map((row) => row.id)).toEqual([asset.attachment.id]);
+    const references = await evidenceReferences(first, shopperId, [photo.url]);
+    expect(references).toEqual([photo.url.split('?')[0]]);
+    expect(await grantEvidence(admin, shopperId, references)).toEqual([photo.url]);
+    const [row] = await repo.evidenceRows(first.db, references, shopperId);
+    expect(row?.storageKey).toMatch(/^private-refund\/.+\.bin$/);
+    expect(await first.storage.get(row!.storageKey)).not.toEqual(Buffer.from(png().bytes));
+    expect(await repo.evidenceRows(second.db, references, otherShopperId)).toEqual([]);
+    expect(await repo.storedImage(first.db, references[0]!)).toBeUndefined();
+    const fresh = await userUpload(first, { purpose: 'refund' }, png());
+    expect(fresh.url).toBe(photo.url);
+  });
+
   it('accepts an image and answers with the file, not the library', async () => {
     const ctx = as(userActor(shopperId));
     const result = await userUpload(ctx, { purpose: 'review' }, png(1080, 1440));
@@ -527,6 +586,15 @@ describe('storefront upload', () => {
 // ---------------------------------------------------------------------------
 
 describe('scan-to-upload', () => {
+  it('preserves the transactional receipt when the short-lived cache ends', async () => {
+    const ctx = as(adminActor(adminId));
+    const minted = await scanTokenCreate(ctx, {});
+    const result = await scanUpload(ctx, { token: minted.token }, png());
+    await harness.redis.del('storage:scan:' + minted.token);
+    const status = await scanTokenStatusGet(ctx, { token: minted.token });
+    expect(status).toMatchObject({ state: 'used', attachment: { id: result.attachment.id } });
+  });
+
   it('encodes an absolute address a phone can open, never a bare route', async () => {
     const ctx = as(adminActor(adminId));
     const saved = process.env['PUBLIC_ORIGIN'];
@@ -775,6 +843,8 @@ describe('cleanOrphans', () => {
         storageKey: `attachment/2026/09/s3-old-${i}.png`,
         driver: 's3',
         bucket: 'old-bucket',
+        storageOrigin: 'retired-provider',
+        purpose: 'library',
         url: `https://cdn.example.com/s3-old-${i}.png`,
         name: `s3-${i}.png`,
         originalName: null,
@@ -852,6 +922,8 @@ describe('storage driver & dedupe isolation', () => {
       storageKey: 'attachment/2026/09/bucket-a.png',
       driver: 's3',
       bucket: 'bucket-a',
+      storageOrigin: 'test-bucket-a',
+      purpose: 'library',
       url: 'https://bucket-a.example.com/attachment/2026/09/bucket-a.png',
       name: 'a.png',
       originalName: null,

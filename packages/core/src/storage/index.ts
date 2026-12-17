@@ -44,6 +44,9 @@ export {
   GENERATE_IMAGE_VARIANTS_JOB,
   IMAGE_VARIANT_ATTEMPTS,
   isStoredImageUrl,
+  storedImageReference,
+  storageForAttachment,
+  downloadEvidence,
   resetStorageDriverCache,
   resolveStorage,
   scanTokenCreate,
@@ -101,3 +104,5 @@ import { registerStorageConfigTest } from './storage.config-test';
 export function registerStorageDomain(): void {
   registerStorageConfigTest();
 }
+
+export { grantEvidence, evidenceReferences } from './refund-media';

@@ -1926,7 +1926,9 @@ describe('reviews', () => {
     }
 
     it('takes a picture our uploads stored', async () => {
+      const { userId, orderItemId } = await reviewableLine();
       await harness.ctx.db.insert(attachments).values({
+        uploadedByUserId: userId,
         storageKey: STORED.replace(/^\/uploads\//, ''),
         driver: 'local',
         url: STORED,
@@ -1936,8 +1938,6 @@ describe('reviews', () => {
         size: 26,
         sha256: 'c'.repeat(64),
       });
-      const { userId, orderItemId } = await reviewableLine();
-
       const review = await reviews.reviewSubmit(asUser(userId), {
         orderItemId,
         productScore: 5,

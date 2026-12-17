@@ -42,23 +42,49 @@ export async function cleanOrphanAttachments(
   options: { limit?: number } = {},
 ): Promise<SweepReport> {
   const settings = await ctx.config.get(storageConfig);
+  const limit = options.limit ?? 200;
+  await repo.pruneScans(ctx.db, ctx.clock.now(), limit);
+  const resolved = await resolveStorage(ctx);
+  const expired = await repo.expiredWrites(ctx.db, resolved.origin, ctx.clock.now(), limit);
+  for (const { key } of expired) {
+    // Recheck the intent after reserving it: a committed attachment has
+    // removed that intent in the same transaction and must not be deleted.
+    if (!(await repo.claimExpiredWrite(ctx.db, key, ctx.clock.now()))) continue;
+    try {
+      await resolved.storage.delete(key);
+      await repo.commitWrite(ctx.db, key, true);
+    } catch {
+      ctx.logger.warn({ requestId: ctx.requestId }, 'storage: 残留写入清理失败，等待重试');
+    }
+  }
   if (settings.orphanRetentionDays <= 0) return { examined: 0, removed: 0, kept: 0, failed: 0 };
 
-  const limit = options.limit ?? 200;
   const before = new Date(
     ctx.clock.now().getTime() - settings.orphanRetentionDays * 24 * 60 * 60 * 1000,
   );
-  const resolved = await resolveStorage(ctx);
 
   // Filter to the active driver + bucket in SQL so historical tombstones from
   // a retired driver/bucket cannot fill the batch and starve cleanup forever.
   const candidates = await repo.listSweepableAttachments(ctx.db, before, limit, {
     driver: resolved.driver,
     bucket: resolved.bucket,
+    origin: resolved.origin,
   });
   if (candidates.length === 0) return { examined: 0, removed: 0, kept: 0, failed: 0 };
 
-  const referenced = await repo.referencedNeedles(ctx.db, candidates.map(needleOf));
+  const began = ctx.clock.now().getTime();
+  const scan = { tables: 0, columns: 0 };
+  const referenced = await repo.referencedNeedles(ctx.db, candidates.map(needleOf), scan);
+  ctx.logger.info(
+    {
+      ...scan,
+      durationMs: ctx.clock.now().getTime() - began,
+      candidates: candidates.length,
+      retained: referenced.size,
+      batchFull: candidates.length >= limit,
+    },
+    'storage: 素材引用复核',
+  );
   const kept = candidates.filter((candidate) => referenced.has(needleOf(candidate)));
   await repo.deferAttachments(
     ctx.db,
@@ -73,8 +99,8 @@ export async function cleanOrphanAttachments(
     if (referenced.has(needleOf(candidate))) continue;
     if (candidate.driver !== resolved.driver) continue;
     try {
+      await deleteVariants(resolved.storage, candidate.storageKey);
       await resolved.storage.delete(candidate.storageKey);
-      await deleteVariants(ctx, resolved.storage, candidate.storageKey);
       purgeable.push(candidate.id);
     } catch (error) {
       // A driver that is briefly unavailable must not lose the record of what
@@ -100,17 +126,11 @@ function needleOf(candidate: repo.OrphanRow): string {
   return candidate.storageKey.replace(/\.[A-Za-z0-9]+$/, '');
 }
 
-/**
- * The thumbnails go with their original. Best effort: a leftover thumbnail is
- * a few kilobytes nobody links to, not a reason to keep the row (and so retry
- * the original's delete) forever.
- */
-async function deleteVariants(ctx: Ctx, storage: Storage, key: string): Promise<void> {
+// Keep the tombstone on any failure; drivers treat missing keys as success.
+async function deleteVariants(storage: Storage, key: string): Promise<void> {
   for (const width of IMAGE_VARIANT_WIDTHS) {
     const variant = imageVariantKey(key, width);
     if (!variant) return;
-    await storage.delete(variant).catch((error: unknown) => {
-      ctx.logger.warn({ requestId: ctx.requestId, err: error }, 'storage: 删除缩略图失败，已忽略');
-    });
+    await storage.delete(variant);
   }
 }

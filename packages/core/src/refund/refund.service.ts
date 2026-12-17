@@ -24,7 +24,7 @@ import {
   reconcileRefundFulfilment,
 } from '../order';
 import { onOrderRefunded } from '../order/ports';
-import { isStoredImageUrl } from '../storage';
+import { grantEvidence, evidenceReferences } from '../storage';
 import {
   applyExceptionRefundNotification,
   findPaidPaymentAttempt,
@@ -222,9 +222,7 @@ async function requireAftersaleOpen(ctx: Ctx, order: repo.OrderRefundRow): Promi
 export async function apply(ctx: Ctx, body: RefundApplyBody): Promise<RefundDetail> {
   const userId = requireUserId(ctx);
   const orderId = Number(body.orderId);
-  for (const url of new Set(body.images)) {
-    if (!(await isStoredImageUrl(ctx, url))) throw new DomainError('REFUND_IMAGE_NOT_ALLOWED');
-  }
+  const images = await evidenceReferences(ctx, userId, body.images);
   const { afterSaleDays } = await ctx.config.get(refundConfig);
 
   const refundId = await ctx.withTx(async (tx) => {
@@ -248,7 +246,7 @@ export async function apply(ctx: Ctx, body: RefundApplyBody): Promise<RefundDeta
       kind: body.kind,
       reason: body.reason,
       explanation: body.explanation ?? null,
-      images: body.images,
+      images,
       initiatedByAdminId: null,
     });
 
@@ -1493,6 +1491,7 @@ export async function detail(ctx: Ctx, refundId: number): Promise<RefundDetail> 
       items.get(row.id) ?? [],
     ),
     ...returnDetail(row, company),
+    images: await grantEvidence(ctx, row.userId, row.images),
     logs: shopperLogs(logs, row),
   };
 }

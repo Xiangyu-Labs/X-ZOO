@@ -173,6 +173,13 @@ describe('createS3Storage', () => {
     );
   });
 
+  it('distinguishes a missing object from an unavailable provider', async () => {
+    const unavailable = createS3Storage({ ...baseOptions, fetchImpl: recordingFetch(503).impl });
+    const missing = createS3Storage({ ...baseOptions, fetchImpl: recordingFetch(404).impl });
+    await expect(unavailable.exists('attachment/x.png')).rejects.toThrow('S3 HEAD 503');
+    expect(await missing.exists('attachment/x.png')).toBe(false);
+  });
+
   it('treats a 404 on delete as success and a 500 as failure', async () => {
     const gone = recordingFetch(404);
     await expect(

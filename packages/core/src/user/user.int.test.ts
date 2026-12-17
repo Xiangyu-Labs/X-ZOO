@@ -408,9 +408,9 @@ describe('USER-019 — the avatar comes from our own storage', () => {
     });
   }
 
-  it('takes an image our uploads stored, whoever uploaded the bytes first', async () => {
+  it('takes an avatar belonging to the signed-in shopper', async () => {
     const user = await makeUser();
-    await storeAttachment(STORED);
+    await storeAttachment(STORED, { uploadedByUserId: user.id });
     const profile = await service.updateProfile(asUser(user.id), { avatarUrl: STORED });
     expect(profile.avatarUrl).toBe(STORED);
   });

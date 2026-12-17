@@ -1,3 +1,4 @@
+import { storageForAttachment } from '../storage';
 import type {
   WechatMediaKind,
   WechatMediaListQuery,
@@ -95,7 +96,7 @@ export async function upload(ctx: Ctx, body: WechatMediaUploadBody): Promise<Wec
     });
   }
 
-  const bytes = await readAttachment(ctx, attachment.storageKey);
+  const bytes = await readAttachment(ctx, attachment);
   const uploaded = await uploadMedium(ctx, {
     kind,
     bytes,
@@ -208,21 +209,16 @@ async function readAllMaterial(
   return out;
 }
 
-/**
- * Reads an attachment's bytes back through `ctx.storage`, by its storage key.
- *
- * Not by its URL: a shop on the S3 driver with a CDN in front stores an
- * absolute URL that may be signed, cached or firewalled, and fetching it would
- * make the upload depend on our own site being reachable from our own server.
- * The key is what the driver understands, on every driver.
- */
-async function readAttachment(ctx: Ctx, storageKey: string): Promise<Uint8Array> {
+async function readAttachment(
+  ctx: Ctx,
+  attachment: NonNullable<Awaited<ReturnType<typeof repo.findAttachment>>>,
+): Promise<Uint8Array> {
   try {
-    return new Uint8Array(await ctx.storage.get(storageKey));
-  } catch (error) {
+    const storage = await storageForAttachment(ctx, attachment);
+    return new Uint8Array(await storage.get(attachment.storageKey));
+  } catch {
     throw new DomainError('WECHAT_OA_MEDIA_UNSUPPORTED', {
-      message: '读取附件失败，文件可能已被删除',
-      details: { storageKey, reason: error instanceof Error ? error.message : 'unknown' },
+      message: '读取附件失败，请检查原存储配置或重新上传',
     });
   }
 }

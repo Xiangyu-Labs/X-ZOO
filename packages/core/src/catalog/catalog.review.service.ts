@@ -19,7 +19,7 @@ import * as repo from './catalog.repo';
 import { maskedNickname, summariseReviews } from './catalog.rules';
 import { asArray, pageBounds } from './catalog.service';
 import { getOrderFacts } from '../order/ports';
-import { isStoredImageUrl } from '../storage';
+import { storedImageReference } from '../storage';
 import type { AccountCancelledListener } from '../user';
 import {
   checkText,
@@ -305,10 +305,11 @@ export async function productReviewSummary(
  */
 export async function reviewSubmit(ctx: Ctx, body: ReviewSubmitBody): Promise<SubmittedReview> {
   const userId = requireUserId(ctx);
-  for (const url of new Set(body.images)) {
-    if (!(await isStoredImageUrl(ctx, url))) {
-      throw new DomainError('CATALOG_REVIEW_IMAGE_NOT_ALLOWED');
-    }
+  const images: string[] = [];
+  for (const url of body.images) {
+    const stored = await storedImageReference(ctx, url, 'review');
+    if (!stored) throw new DomainError('CATALOG_REVIEW_IMAGE_NOT_ALLOWED');
+    images.push(stored);
   }
   const config = await ctx.config.get(catalogConfig);
   const verdict = await checkText(ctx, {
@@ -346,7 +347,7 @@ export async function reviewSubmit(ctx: Ctx, body: ReviewSubmitBody): Promise<Su
       productScore: body.productScore,
       serviceScore: body.serviceScore,
       content: body.content ?? null,
-      images: body.images,
+      images,
       status,
       moderationReason,
       createdAt: now,
@@ -354,7 +355,7 @@ export async function reviewSubmit(ctx: Ctx, body: ReviewSubmitBody): Promise<Su
     });
     if (!row) throw new DomainError('CATALOG_REVIEW_ALREADY_WRITTEN');
 
-    for (const url of new Set(body.images)) {
+    for (const url of new Set(images)) {
       await requestMediaCheck(tx, ctx, {
         subject: 'review_image',
         subjectId: row.id,

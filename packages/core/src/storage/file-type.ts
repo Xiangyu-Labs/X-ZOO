@@ -1,3 +1,4 @@
+import { matchesOfficePackage } from './ooxml';
 /**
  * What is actually in these bytes?
  *
@@ -141,7 +142,8 @@ export function sniffFileType(
   if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) {
     const declared = (declaredMime ?? '').split(';')[0]?.trim() ?? '';
     const ooxml = OOXML_BY_MIME[declared];
-    if (ooxml) return { mime: declared, extension: ooxml.extension, kind: 'file' };
+    if (ooxml && matchesOfficePackage(bytes, ooxml.extension))
+      return { mime: declared, extension: ooxml.extension, kind: 'file' };
     return { mime: null, reason: 'zip container' };
   }
 

@@ -10,7 +10,7 @@ import type {
 import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId, toIdOrNull } from '../kernel/ids';
-import { isStoredImageUrl } from '../storage';
+import { storedImageReference } from '../storage';
 import { checkText, requestMediaCheck } from '../wechat';
 import { storefrontAuthConfig } from './storefront-auth.config';
 import { pageBounds, shouldForceDefault } from './user.rules';
@@ -116,7 +116,8 @@ async function acceptedAvatar(ctx: Ctx, userId: number, url: string): Promise<st
   const config = await ctx.config.get(storefrontAuthConfig);
   const fallback = config.defaultAvatar.trim();
   if (fallback !== '' && wanted === fallback) return wanted;
-  if (await isStoredImageUrl(ctx, wanted)) return wanted;
+  const stored = await storedImageReference(ctx, wanted, 'avatar');
+  if (stored) return stored;
   throw new DomainError('USER_AVATAR_NOT_ALLOWED');
 }
 

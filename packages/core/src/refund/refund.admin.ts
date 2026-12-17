@@ -20,6 +20,7 @@ import { DomainError } from '../kernel/errors';
 import { toId, toIdOrNull } from '../kernel/ids';
 import { approvedRefundNote, notify } from '../notification';
 import { reconcileRefundFulfilment } from '../order';
+import { grantEvidence } from '../storage';
 import { refundPermissions } from './permissions';
 import { returnAddress, type ReturnAddress } from './refund.config';
 import * as repo from './refund.repo';
@@ -607,7 +608,7 @@ async function detail(ctx: Ctx, id: number): Promise<AdminRefundDetail> {
   return {
     ...toAdminItem(row, items.get(row.id) ?? []),
     explanation: returns.explanation,
-    images: returns.images,
+    images: await grantEvidence(ctx, row.userId, returns.images),
     returnExpressCompanyId: returns.returnExpressCompanyId,
     returnExpressCompanyName: returns.returnExpressCompanyName,
     returnTrackingNo: returns.returnTrackingNo,

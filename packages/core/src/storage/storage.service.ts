@@ -21,7 +21,7 @@ import {
   imageVariantUrl,
   originalImageUrl,
 } from '@shop/contracts/storage/image-variants';
-import type { Tx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import { sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import type { z } from 'zod';
@@ -37,6 +37,7 @@ import { tooLargeMessage } from './multipart';
 import { safeFetch, SafeFetchError, type SafeFetchOptions } from './safe-fetch';
 import { createS3Storage } from './s3';
 import { createScanTokenStore } from './scan-token';
+import { sealEvidence, grantEvidence, openEvidence } from './refund-media';
 import * as repo from './storage.repo';
 import { storageConfig } from './storage.config';
 
@@ -66,6 +67,7 @@ import { storageConfig } from './storage.config';
 // ---------------------------------------------------------------------------
 
 export interface ResolvedStorage {
+  origin: string;
   storage: Storage;
   driver: 'local' | 's3';
   bucket: string | null;
@@ -85,7 +87,7 @@ export interface ResolvedStorage {
  */
 let s3Cache: { signature: string; storage: Storage } | null = null;
 
-function withPublicPrefix(storage: Storage, rawPrefix: string): Storage {
+export function withPublicPrefix(storage: Storage, rawPrefix: string): Storage {
   const trimmed = rawPrefix.trim();
   if (trimmed === '') return storage;
   const prefix = trimmed === '/' ? '' : trimmed.replace(/\/+$/, '');
@@ -101,11 +103,13 @@ function withPublicPrefix(storage: Storage, rawPrefix: string): Storage {
   };
 }
 
-export async function resolveStorage(ctx: Ctx): Promise<ResolvedStorage> {
+type StorageCtx = Pick<Ctx, 'storage' | 'clock' | 'config'>;
+export async function resolveStorage(ctx: StorageCtx): Promise<ResolvedStorage> {
   const settings = await ctx.config.get(storageConfig);
   if (settings.driver === 'local') {
     return {
       storage: withPublicPrefix(ctx.storage, settings.localPublicPrefix),
+      origin: 'local',
       driver: 'local',
       bucket: null,
     };
@@ -127,7 +131,45 @@ export async function resolveStorage(ctx: Ctx): Promise<ResolvedStorage> {
   if (!s3Cache || s3Cache.signature !== signature) {
     s3Cache = { signature, storage: s3StorageFor(ctx, settings) };
   }
-  return { storage: s3Cache.storage, driver: 's3', bucket: settings.s3Bucket };
+  const origin = createHash('sha256')
+    .update(
+      JSON.stringify([
+        settings.s3Bucket,
+        settings.s3Region,
+        settings.s3Endpoint,
+        settings.s3Addressing,
+      ]),
+    )
+    .digest('hex');
+  return { storage: s3Cache.storage, driver: 's3', bucket: settings.s3Bucket, origin };
+}
+
+type StoredLocation = Pick<repo.AttachmentRow, 'driver' | 'bucket' | 'storageOrigin'>;
+
+/** A retired or ambiguous bucket is never silently replaced by a same-named one. */
+export function sameStorage(row: StoredLocation, current: ResolvedStorage): boolean {
+  return (
+    row.driver === current.driver &&
+    row.bucket === current.bucket &&
+    (row.storageOrigin === current.origin || (row.driver === 'local' && row.storageOrigin === null))
+  );
+}
+
+export async function storageForAttachment(ctx: StorageCtx, row: StoredLocation): Promise<Storage> {
+  if (row.driver === 'local') return ctx.storage;
+  const current = await resolveStorage(ctx);
+  if (!sameStorage(row, current)) throw new DomainError('STORAGE_ATTACHMENT_NOT_FOUND');
+  return current.storage;
+}
+
+export function downloadEvidence(
+  ctx: StorageCtx & Pick<Ctx, 'db'>,
+  handle: string,
+  query: URLSearchParams,
+) {
+  return openEvidence(ctx, handle, query, async (row) =>
+    (await storageForAttachment(ctx, row)).get(row.storageKey),
+  );
 }
 
 /**
@@ -241,11 +283,11 @@ async function requireCategory(ctx: Ctx, id: number): Promise<repo.CategoryRow> 
 
 /** Resolves and validates the optional parent of a category. */
 async function resolveParent(
-  ctx: Ctx,
+  db: DbOrTx,
   parentId: number | null,
 ): Promise<{ parentId: number | null; path: string }> {
   if (parentId === null) return { parentId: null, path: '/' };
-  const parent = await repo.findCategory(ctx.db, parentId);
+  const parent = await repo.findCategory(db, parentId);
   if (!parent) throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT');
   const path = `${parent.path}${parent.id}/`;
   if (depthOf(path) >= MAX_CATEGORY_DEPTH) {
@@ -256,15 +298,20 @@ async function resolveParent(
   return { parentId: parent.id, path };
 }
 
+/** Parent links and materialized paths must change under one tree-wide lock. */
+async function lockTree(tx: Tx): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('storage:category-tree', 0))`);
+}
+
 export async function categoryCreate(
   ctx: Ctx,
   form: AttachmentCategoryForm,
 ): Promise<AttachmentCategory> {
   const parentId =
     form.parentId === undefined || form.parentId === null ? null : fromId(form.parentId);
-  const parent = await resolveParent(ctx, parentId);
-
   return ctx.withTx(async (tx) => {
+    await lockTree(tx);
+    const parent = await resolveParent(tx, parentId);
     // A child is a thing filed into the parent, exactly like an attachment, and
     // the delete guard counts live children too. Same lock, same reason.
     if (parent.parentId !== null && !(await repo.lockCategoryAlive(tx, parent.parentId))) {
@@ -291,40 +338,44 @@ export async function categoryUpdate(
   form: AttachmentCategoryForm,
 ): Promise<AttachmentCategory> {
   const id = fromId(params.id);
-  const current = await requireCategory(ctx, id);
-  const nextParentId =
-    form.parentId === undefined || form.parentId === null ? null : fromId(form.parentId);
+  return ctx.withTx(async (tx) => {
+    await lockTree(tx);
+    const current = await repo.findCategory(tx, id);
+    if (!current) throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
 
-  // A category cannot become its own descendant, and cannot be its own parent.
-  if (nextParentId === id) throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT');
-  const subtree = await repo.descendantCategoryIds(ctx.db, current);
-  if (nextParentId !== null && subtree.includes(nextParentId)) {
-    throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT', { details: { reason: 'cycle' } });
-  }
+    const nextParentId =
+      form.parentId === undefined || form.parentId === null ? null : fromId(form.parentId);
 
-  const parent = await resolveParent(ctx, nextParentId);
-  if (await repo.categoryNameTaken(ctx.db, parent.parentId, form.name, id)) {
-    throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT', {
-      details: { reason: 'duplicate-name' },
-    });
-  }
-  // Moving a folder *down* takes its children with it, so the limit has to be
-  // checked against the deepest leaf, not against the folder being moved.
-  const shift = depthOf(parent.path) - depthOf(current.path);
-  if (shift > 0 && subtree.length > 0) {
-    const rows = await repo.listCategories(ctx.db);
-    const deepest = rows
-      .filter((row) => subtree.includes(row.id))
-      .reduce((max, row) => Math.max(max, depthOf(row.path)), depthOf(current.path));
-    if (deepest + shift >= MAX_CATEGORY_DEPTH) {
+    // A category cannot become its own descendant, and cannot be its own parent.
+    if (nextParentId === id) throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT');
+    const subtree = new Set(await repo.descendantCategoryIds(tx, current));
+    if (nextParentId !== null && subtree.has(nextParentId)) {
+      throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT', { details: { reason: 'cycle' } });
+    }
+
+    const parent = await resolveParent(tx, nextParentId);
+    if (await repo.categoryNameTaken(tx, parent.parentId, form.name, id)) {
       throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT', {
-        details: { maxDepth: MAX_CATEGORY_DEPTH },
+        details: { reason: 'duplicate-name' },
       });
     }
-  }
+    // Moving a folder *down* takes its children with it, so the limit has to be
+    // checked against the deepest leaf, not against the folder being moved.
+    const shift = depthOf(parent.path) - depthOf(current.path);
+    if (shift > 0 && subtree.size > 0) {
+      const rows = await repo.listCategories(tx);
+      const deepest = rows
+        .filter((row) => subtree.has(row.id))
+        .reduce((max, row) => Math.max(max, depthOf(row.path)), depthOf(current.path));
+      if (deepest + shift >= MAX_CATEGORY_DEPTH) {
+        throw new DomainError('STORAGE_CATEGORY_INVALID_PARENT', {
+          details: { maxDepth: MAX_CATEGORY_DEPTH },
+        });
+      }
+    }
 
-  const now = ctx.clock.now();
-  return ctx.withTx(async (tx) => {
+    const now = ctx.clock.now();
+
     // Re-parenting files this folder into another one; the destination must not
     // be deleted out from under it. (Moving to the root needs no lock.)
     if (parent.parentId !== null && !(await repo.lockCategoryAlive(tx, parent.parentId))) {
@@ -363,6 +414,7 @@ export async function categoryDelete(ctx: Ctx, params: { id: string }): Promise<
   // only then runs the guarded update, as a separate statement so that it reads
   // a snapshot taken after the lock was granted.
   await ctx.withTx(async (tx) => {
+    await lockTree(tx);
     if (!(await repo.lockCategoryForDelete(tx, id))) {
       throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
     }
@@ -411,34 +463,34 @@ export async function attachmentUpdate(
   body: AttachmentUpdateBody,
 ): Promise<AttachmentItem> {
   const id = fromId(params.id);
-  const categoryId =
-    body.categoryId === undefined || body.categoryId === null ? null : fromId(body.categoryId);
-  if (categoryId !== null) await requireCategory(ctx, categoryId);
+  const categoryId = body.categoryId == null ? body.categoryId : fromId(body.categoryId);
+  return ctx.withTx(async (tx) => {
+    if (categoryId != null && !(await repo.lockCategoryAlive(tx, categoryId)))
+      throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
+    const result = await repo.updateAttachment(
+      tx,
+      id,
+      { name: body.name, categoryId },
+      ctx.clock.now(),
+    );
+    if (!result.won) throw new DomainError('STORAGE_ATTACHMENT_NOT_FOUND');
+    const row = await repo.findAttachment(tx, id, true);
+    if (!row) throw new DomainError('STORAGE_ATTACHMENT_NOT_FOUND');
+    return toItem(row);
+  });
+}
 
-  const result = await repo.updateAttachment(
-    ctx.db,
-    id,
-    { name: body.name, categoryId },
-    ctx.clock.now(),
-  );
-  if (!result.won) throw new DomainError('STORAGE_ATTACHMENT_NOT_FOUND');
-  const row = await repo.findAttachment(ctx.db, id);
-  if (!row) throw new DomainError('STORAGE_ATTACHMENT_NOT_FOUND');
-  return toItem(row);
+function batchResult(ids: readonly number[], changed: Set<number>): AttachmentBatchResult {
+  return { affected: changed.size, skippedIds: ids.filter((id) => !changed.has(id)).map(toId) };
 }
 
 export async function attachmentDeleteMany(
   ctx: Ctx,
   body: AttachmentIdsBody,
 ): Promise<AttachmentBatchResult> {
-  const ids = body.ids.map(fromId);
-  const alive = await repo.aliveAttachmentIds(ctx.db, ids);
-  const affected = await repo.softDeleteAttachments(ctx.db, [...alive], ctx.clock.now());
-  return {
-    affected,
-    // Two operators, one list: an id that was already gone is reported, not an error.
-    skippedIds: ids.filter((id) => !alive.has(id)).map(toId),
-  };
+  const ids = [...new Set(body.ids.map(fromId))];
+  const now = ctx.clock.now();
+  return batchResult(ids, await repo.changeLibraryRows(ctx.db, ids, { deletedAt: now }, now));
 }
 
 export async function attachmentMoveMany(
@@ -447,7 +499,7 @@ export async function attachmentMoveMany(
 ): Promise<AttachmentBatchResult> {
   const categoryId = body.categoryId === null ? null : fromId(body.categoryId);
   if (categoryId !== null) await requireCategory(ctx, categoryId);
-  const ids = body.ids.map(fromId);
+  const ids = [...new Set(body.ids.map(fromId))];
   const now = ctx.clock.now();
 
   // Filing into a folder, so the same lock as an upload: a move and a delete of
@@ -456,9 +508,7 @@ export async function attachmentMoveMany(
     if (categoryId !== null && !(await repo.lockCategoryAlive(tx, categoryId))) {
       throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
     }
-    const alive = await repo.aliveAttachmentIds(tx, ids);
-    const affected = await repo.moveAttachments(tx, [...alive], categoryId, now);
-    return { affected, skippedIds: ids.filter((id) => !alive.has(id)).map(toId) };
+    return batchResult(ids, await repo.changeLibraryRows(tx, ids, { categoryId }, now));
   });
 }
 
@@ -485,6 +535,7 @@ const readSource = (file: FileSource, maxBytes: number): Promise<IncomingFile> =
   typeof file === 'function' ? file(maxBytes) : Promise.resolve(file);
 
 interface StoreArgs {
+  scanDigest?: string;
   file: IncomingFile;
   maxBytes: number;
   directory: string | undefined;
@@ -539,68 +590,118 @@ async function storeFile(ctx: Ctx, args: StoreArgs): Promise<UploadResult> {
   const digest = sha256Hex(bytes);
   const resolved = await resolveStorage(ctx);
   const dimensions = sniffed.kind === 'image' ? probeImageDimensions(bytes) : null;
-  const displayName = (args.name ?? args.file.filename ?? '未命名文件').slice(0, 255);
+  const displayName = [...(args.name ?? args.file.filename ?? '未命名文件')].slice(0, 255).join('');
+  const userId = args.uploadedByUserId;
+  const purpose = userId === null ? 'library' : (args.directory ?? 'review');
+  const privateMedia = purpose === 'refund';
+  if (
+    !privateMedia &&
+    resolved.driver === 's3' &&
+    !resolved.storage.url('probe').startsWith('https://')
+  ) {
+    throw new DomainError('STORAGE_WRITE_FAILED', {
+      message: '请先配置可用的对象存储公网访问地址',
+    });
+  }
+  const scope: repo.AttachmentScope = {
+    userId,
+    adminId: args.uploadedByAdminId,
+    categoryId: args.categoryId,
+    purpose,
+    origin: resolved.origin,
+  };
+  const find = async (db: Ctx['db'] | Tx) => {
+    const existing = await repo.findByDigest(db, digest, resolved.driver, resolved.bucket, scope);
+    if (!existing) return undefined;
+    if (!privateMedia && existing.url !== resolved.storage.url(existing.storageKey))
+      return undefined;
+    return existing;
+  };
 
-  const result = await ctx.withTx(async (tx: Tx): Promise<UploadResult> => {
-    // Before anything is written: hold the destination folder still. A folder
-    // delete takes `FOR UPDATE` on this row, so either it waits for us and then
-    // sees our attachment (and refuses as not-empty), or it committed first and
-    // this returns null (and the upload is refused). The check above in
-    // `attachmentUpload` is only there to answer quickly; this is the one that
-    // decides. See `repo.lockCategoryAlive`.
-    if (args.categoryId !== null && !(await repo.lockCategoryAlive(tx, args.categoryId))) {
-      throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
-    }
-    await lockDigest(tx, digest);
-
-    const existing = await repo.findByDigest(tx, digest, resolved.driver, resolved.bucket);
-    if (existing) return { attachment: toItem(existing), deduped: true };
-
-    let stored;
-    try {
-      stored = await resolved.storage.put(bytes, {
-        directory: args.directory ?? 'attachment',
-        filename: `x.${sniffed.extension}`,
-        contentType: sniffed.mime,
-      });
-    } catch (error) {
-      ctx.logger.error(
-        { requestId: ctx.requestId, err: error, driver: resolved.driver },
-        'storage: 写入失败',
+  // Revalidate folder and ownership under the lock, never hold a connection
+  // across a PUT. A durable intent covers lost replies and process exits.
+  const finish = async (
+    tx: Tx,
+    row: repo.AttachmentRow,
+    deduped: boolean,
+  ): Promise<UploadResult> => {
+    if (args.scanDigest && args.uploadedByAdminId !== null) {
+      const recorded = await repo.recordScan(
+        tx,
+        args.scanDigest,
+        args.uploadedByAdminId,
+        row.id,
+        new Date(ctx.clock.now().getTime() + 3600_000),
       );
-      throw new DomainError('STORAGE_WRITE_FAILED');
+      if (!recorded) throw new DomainError('STORAGE_SCAN_TOKEN_INVALID');
     }
-
-    try {
-      const row = await repo.insertAttachment(tx, {
-        categoryId: args.categoryId,
-        storageKey: stored.key,
-        driver: resolved.driver,
-        bucket: resolved.bucket,
-        url: resolved.storage.url(stored.key),
-        name: displayName,
-        originalName: args.file.filename ?? null,
-        kind: sniffed.kind,
-        mime: sniffed.mime,
-        size: stored.size,
-        sha256: digest,
-        width: dimensions?.width ?? null,
-        height: dimensions?.height ?? null,
-        durationMs: null,
-        uploadedByAdminId: args.uploadedByAdminId,
-        uploadedByUserId: args.uploadedByUserId,
-      });
-      return { attachment: toItem(row), deduped: false };
-    } catch (error) {
-      // The row is gone with the transaction; the object would not be. Best
-      // effort, because failing the compensation must not mask the real error.
-      await resolved.storage.delete(stored.key).catch(() => undefined);
-      throw error;
-    }
+    return { attachment: toItem(row), deduped };
+  };
+  const lock = async (tx: Tx) => {
+    if (args.categoryId !== null && !(await repo.lockCategoryAlive(tx, args.categoryId)))
+      throw new DomainError('STORAGE_CATEGORY_NOT_FOUND');
+    await lockDigest(tx, JSON.stringify([scope, digest]));
+    return find(tx);
+  };
+  const prior = await ctx.withTx(async (tx) => {
+    const existing = await lock(tx);
+    return existing ? finish(tx, existing, true) : null;
   });
+  if (prior) return prior;
 
-  // After commit: the job reads the row, so it must not be able to run first.
-  if (!result.deduped) await requestImageVariants(ctx, result.attachment);
+  const sealed = privateMedia ? sealEvidence(bytes) : null;
+  let stored;
+  try {
+    stored = await resolved.storage.put(sealed?.bytes ?? bytes, {
+      directory: sealed ? 'private-refund' : (args.directory ?? 'attachment'),
+      filename: sealed ? 'x.bin' : `x.${sniffed.extension}`,
+      contentType: sealed ? 'application/octet-stream' : sniffed.mime,
+      beforeWrite: (key) =>
+        repo.beginWrite(
+          ctx.db,
+          key,
+          resolved.origin,
+          new Date(ctx.clock.now().getTime() + 15 * 60_000),
+        ),
+    });
+  } catch {
+    ctx.logger.error({ requestId: ctx.requestId, driver: resolved.driver }, 'storage: 写入失败');
+    throw new DomainError('STORAGE_WRITE_FAILED');
+  }
+  const result = await ctx.withTx(async (tx) => {
+    const existing = await lock(tx);
+    if (existing) return finish(tx, existing, true);
+    if (!(await repo.commitWrite(tx, stored.key))) throw new DomainError('STORAGE_WRITE_FAILED');
+    const row = await repo.insertAttachment(tx, {
+      categoryId: args.categoryId,
+      storageKey: stored.key,
+      driver: resolved.driver,
+      bucket: resolved.bucket,
+      storageOrigin: resolved.origin,
+      purpose,
+      url: sealed?.url ?? resolved.storage.url(stored.key),
+      name: displayName,
+      originalName: args.file.filename ? [...args.file.filename].slice(0, 255).join('') : null,
+      kind: sniffed.kind,
+      mime: sniffed.mime,
+      size: bytes.byteLength,
+      sha256: digest,
+      width: dimensions?.width ?? null,
+      height: dimensions?.height ?? null,
+      durationMs: null,
+      uploadedByAdminId: args.uploadedByAdminId,
+      uploadedByUserId: userId,
+    });
+    if (sealed) await repo.addPrivateKey(tx, row.id, sealed.secret);
+    return finish(tx, row, false);
+  });
+  if (result.deduped) {
+    // Another writer won. Only this request's unreferenced key is removed.
+    await resolved.storage
+      .delete(stored.key)
+      .then(() => repo.commitWrite(ctx.db, stored.key))
+      .catch(() => undefined);
+  } else if (!privateMedia) await requestImageVariants(ctx, result.attachment);
   return result;
 }
 
@@ -784,8 +885,13 @@ export async function userUpload(
   });
 
   const { attachment } = result;
+  const [url] =
+    query.purpose === 'refund'
+      ? await grantEvidence(ctx, userId, [attachment.url])
+      : [attachment.url];
+  if (!url) throw new DomainError('STORAGE_WRITE_FAILED');
   return {
-    url: attachment.url,
+    url,
     name: attachment.name,
     mime: attachment.mime,
     size: attachment.size,
@@ -795,19 +901,24 @@ export async function userUpload(
 }
 
 /**
- * Whether `url` is exactly the URL of a live image in our own storage — what
- * `POST /api/v1/uploads` handed back, or any library image — or of one of its
- * thumbnails (`@shop/contracts/storage/image-variants`), which a client that
- * displayed the thumbnail may send back. For callers that must only accept a
- * picture we stored (the profile avatar, a review picture, after-sale
- * evidence), never one on somebody else's server.
+ * Public library or owned upload, never a refund. For user submissions, prove
+ * the uploader and purpose. Persist the original if a variant was displayed.
  */
+export async function storedImageReference(
+  ctx: Ctx,
+  url: string,
+  purpose?: 'avatar' | 'review',
+): Promise<string | null> {
+  if (!url || url.length > 2048) return null;
+  const owner = purpose ? { userId: requireUserId(ctx), purpose } : undefined;
+  const original = originalImageUrl(url) ?? url;
+  const row = await repo.storedImage(ctx.db, original, owner);
+  if (!row) return null;
+  return row.url;
+}
+
 export async function isStoredImageUrl(ctx: Ctx, url: string): Promise<boolean> {
-  if (url.length === 0 || url.length > 2048) return false;
-  if (await repo.liveImageUrlExists(ctx.db, url)) return true;
-  // A thumbnail (`….w480.jpg`) is ours exactly when its original is.
-  const original = originalImageUrl(url);
-  return original !== null && repo.liveImageUrlExists(ctx.db, original);
+  return (await storedImageReference(ctx, url)) !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -846,6 +957,19 @@ export async function scanTokenStatusGet(
 ): Promise<ScanTokenStatus> {
   const adminId = requireAdminId(ctx);
   const store = createScanTokenStore(ctx.redis, () => ctx.clock.now());
+  const receipt = await repo.scanReceipt(
+    ctx.db,
+    sha256Hex(Buffer.from(params.token)),
+    adminId,
+    ctx.clock.now(),
+  );
+  if (receipt) {
+    const row =
+      receipt.attachmentId === null
+        ? undefined
+        : await repo.findAttachment(ctx.db, receipt.attachmentId, true);
+    return { state: 'used', attachment: row ? toItem(row) : null };
+  }
   const record = await store.read(params.token);
 
   // A token minted by somebody else reads as expired: an admin has no business
@@ -856,7 +980,7 @@ export async function scanTokenStatusGet(
   const row =
     record.attachmentId === null
       ? undefined
-      : await repo.findAttachment(ctx.db, record.attachmentId);
+      : await repo.findAttachment(ctx.db, record.attachmentId, true);
   return { state: 'used', attachment: row ? toItem(row) : null };
 }
 
@@ -928,15 +1052,29 @@ export async function scanUpload(
     const result = await storeFile(ctx, {
       file: incoming,
       maxBytes: settings.maxUploadBytes,
+      scanDigest: sha256Hex(Buffer.from(params.token)),
       directory: claimed.directory ?? 'attachment',
       categoryId: claimed.categoryId,
       uploadedByAdminId: claimed.adminId,
       uploadedByUserId: null,
     });
-    await store.complete(params.token, fromId(result.attachment.id));
+    // The committed receipt wins even if Redis expired or its response was lost.
+    await store.complete(params.token, fromId(result.attachment.id)).catch(() => {
+      ctx.logger.warn({ requestId: ctx.requestId }, 'storage: 扫码结果已入库，缓存刷新失败');
+    });
     return result;
   } catch (error) {
-    await store.release(params.token);
+    const committed = await repo.scanReceipt(
+      ctx.db,
+      sha256Hex(Buffer.from(params.token)),
+      claimed.adminId,
+      ctx.clock.now(),
+    );
+    if (committed?.attachmentId != null) {
+      const row = await repo.findAttachment(ctx.db, committed.attachmentId, true);
+      if (row) return { attachment: toItem(row), deduped: false };
+    }
+    await store.release(params.token).catch(() => undefined);
     throw error;
   }
 }

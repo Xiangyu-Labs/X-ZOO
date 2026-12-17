@@ -524,20 +524,41 @@ export async function findAttachment(
   db: DbOrTx,
   id: number,
 ): Promise<
-  | { id: number; storageKey: string; url: string; mime: string; size: number; name: string }
+  | {
+      id: number;
+      storageKey: string;
+      url: string;
+      mime: string;
+      size: number;
+      name: string;
+      driver: 'local' | 's3';
+      bucket: string | null;
+      storageOrigin: string | null;
+    }
   | undefined
 > {
   const rows = await db
     .select({
       id: attachments.id,
       storageKey: attachments.storageKey,
+      driver: attachments.driver,
+      bucket: attachments.bucket,
+      storageOrigin: attachments.storageOrigin,
       url: attachments.url,
       mime: attachments.mime,
       size: attachments.size,
       name: attachments.name,
     })
     .from(attachments)
-    .where(and(eq(attachments.id, id), isNull(attachments.deletedAt)))
+    .where(
+      and(
+        eq(attachments.id, id),
+        isNull(attachments.deletedAt),
+        isNull(attachments.uploadedByUserId),
+        sql`(${attachments.purpose} = 'library' or
+        (${attachments.purpose} is null and ${attachments.storageKey} !~ '^(uploads/)?(avatar|review|refund|private-refund)/'))`,
+      ),
+    )
     .limit(1);
   return rows[0];
 }

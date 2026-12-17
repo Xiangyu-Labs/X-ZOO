@@ -238,6 +238,7 @@ export function createS3Storage(options: S3Options): Storage {
     async put(rawBody, putOptions: PutOptions = {}): Promise<StoredObject> {
       const body = rawBody instanceof Uint8Array ? rawBody : new Uint8Array(rawBody);
       const key = buildStorageKey(now(), putOptions);
+      await putOptions.beforeWrite?.(key);
       const contentType = putOptions.contentType ?? 'application/octet-stream';
       const response = await send('PUT', key, body, {
         'content-type': contentType,
@@ -269,7 +270,26 @@ export function createS3Storage(options: S3Options): Storage {
     async get(key) {
       const response = await send('GET', key);
       if (!response.ok) throw new S3Error(response.status, `S3 GET ${response.status}`);
-      return Buffer.from(await response.arrayBuffer());
+      const cap = 100 * 1024 * 1024;
+      const reader = response.body?.getReader();
+      if (!reader) return Buffer.alloc(0);
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > cap) {
+            await reader.cancel();
+            throw new S3Error(413, 'S3 object above read limit');
+          }
+          chunks.push(value);
+        }
+        return Buffer.concat(chunks, total);
+      } finally {
+        reader.releaseLock();
+      }
     },
 
     async delete(key) {
@@ -286,6 +306,8 @@ export function createS3Storage(options: S3Options): Storage {
 
     async exists(key) {
       const response = await send('HEAD', key);
+      if (!response.ok && response.status !== 404)
+        throw new S3Error(response.status, `S3 HEAD ${response.status}`);
       return response.ok;
     },
   };

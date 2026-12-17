@@ -12,7 +12,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 
-import { createdAt, deletedAt, fk, pk, updatedAt } from './_shared';
+import { createdAt, deletedAt, fk, instant, pk, updatedAt } from './_shared';
 import { admins } from './auth';
 import { users } from './user';
 
@@ -65,6 +65,11 @@ export const attachments = pgTable(
     driver: attachmentsDriver().notNull(),
     /** S3 bucket, or NULL for the local driver. */
     bucket: varchar({ length: 128 }),
+    /** Stable provider/bucket identity, never credentials. Unknown for pre-cutover objects. */
+    storageOrigin: varchar({ length: 64 }),
+    /** NULL on older rows; they are not assigned an inferred owner during migration. */
+    purpose: varchar({ length: 16 }),
+
     /** Renderable absolute or site-relative URL. */
     url: text().notNull(),
     /** Display name in the library. Editable. */
@@ -112,3 +117,40 @@ export const attachments = pgTable(
 
 export type Attachment = typeof attachments.$inferSelect;
 export type NewAttachment = typeof attachments.$inferInsert;
+
+/** Decryption material is never part of the library or a generic attachment read. */
+export const privateAttachmentKeys = pgTable('private_attachment_keys', {
+  attachmentId: fk()
+    .primaryKey()
+    .references(() => attachments.id, { onDelete: 'cascade' }),
+  encryptionKey: varchar({ length: 64 }).notNull(),
+  createdAt: createdAt(),
+});
+
+/** A transfer in progress or awaiting reconciliation after an ambiguous driver response. */
+export const attachmentWrites = pgTable(
+  'attachment_writes',
+  {
+    storageKey: varchar({ length: 512 }).primaryKey(),
+    storageOrigin: varchar({ length: 64 }).notNull(),
+    cleaningAt: instant(),
+    expiresAt: instant().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('attachment_writes_expiry_idx').on(t.storageOrigin, t.expiresAt)],
+);
+
+/** Committed with the attachment; Redis is the claim cache, not the receipt. */
+export const attachmentScanReceipts = pgTable(
+  'attachment_scan_receipts',
+  {
+    tokenDigest: varchar({ length: 64 }).primaryKey(),
+    adminId: fk()
+      .notNull()
+      .references(() => admins.id, { onDelete: 'cascade' }),
+    attachmentId: fk().references(() => attachments.id, { onDelete: 'set null' }),
+    expiresAt: instant().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('attachment_scan_receipts_expiry_idx').on(t.expiresAt)],
+);

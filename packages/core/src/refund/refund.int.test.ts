@@ -644,9 +644,10 @@ describe('a refund that goes the way it should', () => {
 describe('REFUND-014 — evidence photos come from our own storage', () => {
   const STORED = '/uploads/refund/2026/06/01/refund-014.png';
 
-  async function storeImage(url: string): Promise<void> {
+  async function storeImage(url: string, userId: number): Promise<void> {
     await harness.ctx.db.insert(attachments).values({
       storageKey: url.replace(/^\/uploads\//, ''),
+      uploadedByUserId: userId,
       driver: 'local',
       url,
       name: 'evidence.png',
@@ -658,8 +659,8 @@ describe('REFUND-014 — evidence photos come from our own storage', () => {
   }
 
   it('takes a photo our uploads stored', async () => {
-    await storeImage(STORED);
     const order = await paidOrder();
+    await storeImage(STORED, order.userId);
     const applied = await service.apply(racer(userActor(order.userId)), {
       ...applyBody(order, 1),
       images: [STORED],

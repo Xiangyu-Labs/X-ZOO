@@ -68,7 +68,8 @@ export const storageConfig = defineConfigGroup({
       .int()
       .min(64 * 1024)
       .max(500 * 1024 * 1024)
-      .default(10 * 1024 * 1024),
+      .default(10 * 1024 * 1024)
+      .transform((value) => Math.min(value, 99 * 1024 * 1024)),
     /** Storefront uploads, smaller: a review photo is not a video. */
     maxUserUploadBytes: z
       .number()
@@ -104,7 +105,10 @@ export const storageConfig = defineConfigGroup({
   }),
   status: (c) => {
     if (c.driver === 'local') return { tone: 'on', text: '本地存储' };
-    return c.s3Bucket === '' || c.s3AccessKeyId === '' || c.s3SecretAccessKey === ''
+    return c.s3Bucket === '' ||
+      c.s3AccessKeyId === '' ||
+      c.s3SecretAccessKey === '' ||
+      !c.s3PublicBaseUrl.startsWith('https://')
       ? { tone: 'incomplete', text: 'S3 · 未填完' }
       : { tone: 'on', text: `S3 · ${c.s3Bucket}` };
   },
@@ -182,6 +186,7 @@ export const storageConfig = defineConfigGroup({
 
     maxUploadBytes: {
       label: '后台上传大小上限',
+      help: '最多 99 MiB（103809024 字节），为上传表单保留空间，超出时按该上限保存。',
       type: 'number',
       unit: 'bytes',
       section: '限制',

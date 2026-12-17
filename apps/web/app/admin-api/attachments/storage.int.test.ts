@@ -486,6 +486,24 @@ describe('/api/v1/uploads', () => {
     expect(response.status).toBe(401);
   });
 
+  it('returns short-lived private evidence that is never publicly cacheable', async () => {
+    const headers = await userSession();
+    const { POST } = await import('../../api/v1/uploads/route');
+    const file = png();
+    const response = await POST(upload('/api/v1/uploads?purpose=refund', file, headers));
+    expect(response.status).toBe(201);
+    const { url } = await response.json();
+    const { GET } = await import('../../downloads/refunds/[handle]/route');
+    const handle = new URL(url, ORIGIN).pathname.split('/').at(-1)!;
+    const open = () => GET(get(url), { params: Promise.resolve({ handle }) });
+    const grant = await open();
+    expect(grant.status).toBe(200);
+    expect(grant.headers.get('cache-control')).toBe('private, no-store');
+    expect(new Uint8Array(await grant.arrayBuffer())).toEqual(file.bytes);
+    harness.clock.advance(11 * 60_000);
+    expect((await open()).status).toBe(404);
+  });
+
   it('accepts an avatar and answers with the file, not the library row', async () => {
     const headers = await userSession();
     const { POST } = await import('../../api/v1/uploads/route');

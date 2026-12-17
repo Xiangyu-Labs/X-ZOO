@@ -2,7 +2,7 @@ import { registerConfigTest, testSteps } from '../kernel/config-test';
 import type { Storage } from '../kernel/storage';
 import { storageConfig, uploadsCdnOriginOf } from './storage.config';
 import { safeFetch } from './safe-fetch';
-import { s3StorageFor } from './storage.service';
+import { s3StorageFor, withPublicPrefix } from './storage.service';
 
 /** How long the public-URL check waits before calling the object unreachable. */
 const PUBLIC_FETCH_TIMEOUT_MS = 5000;
@@ -30,7 +30,14 @@ export function registerStorageConfigTest(): void {
         t.fail('检查配置', 'Bucket、AccessKeyId、SecretAccessKey 都要填写');
         return t.result();
       }
-      const storage: Storage = config.driver === 's3' ? s3StorageFor(ctx, config) : ctx.storage;
+      if (config.driver === 's3' && !config.s3PublicBaseUrl.startsWith('https://')) {
+        t.fail('检查配置', '请填写 HTTPS 公网访问地址');
+        return t.result();
+      }
+      const storage: Storage =
+        config.driver === 's3'
+          ? s3StorageFor(ctx, config)
+          : withPublicPrefix(ctx.storage, config.localPublicPrefix);
       const body = Buffer.from(`x-zoo storage probe ${ctx.clock.now().toISOString()}\n`);
       let key: string | undefined;
 

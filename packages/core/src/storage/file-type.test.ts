@@ -1,3 +1,4 @@
+import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { isRejected, mimeAgrees, probeImageDimensions, sniffFileType } from './file-type';
 
@@ -98,11 +99,15 @@ describe('sniffFileType — the files a shop actually uploads', () => {
     expect(sniffFileType(mp4)).toMatchObject({ mime: 'video/mp4', kind: 'video' });
   });
 
-  it('tells the two OOXML formats apart only by the declared type', () => {
-    const zip = bytes(0x50, 0x4b, 0x03, 0x04, 0x14, 0x00);
-    expect(
-      sniffFileType(zip, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
-    ).toMatchObject({ extension: 'xlsx', kind: 'file' });
+  it('checks the OOXML manifest and package structure, not only the declaration', () => {
+    const sheet = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const doc = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const book = officePackage('xl/workbook.xml', sheet);
+    const letter = officePackage('word/document.xml', doc);
+    expect(sniffFileType(book, sheet)).toMatchObject({ extension: 'xlsx', kind: 'file' });
+    expect(sniffFileType(letter, doc)).toMatchObject({ extension: 'docx', kind: 'file' });
+    expect(isRejected(sniffFileType(book, doc))).toBeTruthy();
+    expect(isRejected(sniffFileType(letter.subarray(0, 20), doc))).toBeTruthy();
   });
 });
 
@@ -160,3 +165,39 @@ describe('probeImageDimensions', () => {
     expect(probeImageDimensions(malformed)).toBeNull();
   });
 });
+
+/** Three tiny uncompressed parts, a central directory and the standard end record. */
+function officePackage(part: string, mime: string) {
+  const records: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  const parts: Record<string, string> = {
+    '[Content_Types].xml': `<Types><Override PartName="/${part}" ContentType="${mime}.main+xml"/></Types>`,
+    '_rels/.rels': '<Relationships/>',
+    [part]: '<content/>',
+  };
+  for (const [path, content] of Object.entries(parts)) {
+    const name = Buffer.from(path);
+    const data = Buffer.from(content);
+    const entry = Buffer.alloc(30);
+    entry.writeUInt32LE(0x04034b50);
+    entry.writeUInt32LE(crc32(data), 14);
+    entry.writeUInt32LE(data.length, 18);
+    entry.writeUInt32LE(data.length, 22);
+    entry.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50);
+    entry.copy(central, 6, 4);
+    central.writeUInt32LE(offset, 42);
+    records.push(entry, name, data);
+    directory.push(central, name);
+    offset += entry.length + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(3, 8);
+  end.writeUInt16LE(3, 10);
+  end.writeUInt32LE(Buffer.concat(directory).length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...records, ...directory, end]);
+}

@@ -239,6 +239,13 @@
       "when": 1797471426275,
       "tag": "0033_durable_delivery_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797487591938,
+      "tag": "0034_private_attachments",
+      "breakpoints": true
     }
   ]
 }

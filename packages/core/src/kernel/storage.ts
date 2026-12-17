@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { imageVariantKey, type ImageVariantWidth } from '@shop/contracts/storage/image-variants';
 
@@ -24,6 +24,8 @@ export interface PutOptions {
   contentType?: string;
   /** Seconds. Local driver ignores it; S3 maps it to Cache-Control. */
   maxAge?: number;
+  /** Persist a recovery intent after the driver selects its key and before external I/O. */
+  beforeWrite?: (key: string) => Promise<void>;
 }
 
 export interface StoredObject {
@@ -73,6 +75,7 @@ const SAFE_EXTENSIONS = new Set([
   'wav',
   'pdf',
   'xlsx',
+  'docx',
   'xls',
   'csv',
   'zip',
@@ -93,6 +96,7 @@ const CONTENT_TYPES: Record<string, string> = {
   wav: 'audio/wav',
   pdf: 'application/pdf',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xls: 'application/vnd.ms-excel',
   csv: 'text/csv',
   zip: 'application/zip',
@@ -166,6 +170,7 @@ export function createLocalStorage(options: LocalStorageOptions): Storage {
   return {
     async put(body, putOptions = {}) {
       const key = buildStorageKey(now(), putOptions);
+      await putOptions.beforeWrite?.(key);
       const full = resolveKey(key);
       await mkdir(path.dirname(full), { recursive: true });
       const buffer = Buffer.from(body);
@@ -183,7 +188,13 @@ export function createLocalStorage(options: LocalStorageOptions): Storage {
       const variant = requireVariantKey(key, width);
       const full = resolveKey(variant);
       await mkdir(path.dirname(full), { recursive: true });
-      await writeFile(full, Buffer.from(body), { mode: 0o644 });
+      const pending = path.join(path.dirname(full), '.variant-' + randomUUID());
+      try {
+        await writeFile(pending, body, { mode: 0o644, flag: 'wx' });
+        await rename(pending, full);
+      } finally {
+        await rm(pending, { force: true });
+      }
       return variant;
     },
     async get(key) {
@@ -197,10 +208,11 @@ export function createLocalStorage(options: LocalStorageOptions): Storage {
     },
     async exists(key) {
       try {
-        await stat(resolveKey(key));
-        return true;
-      } catch {
-        return false;
+        const file = await stat(resolveKey(key));
+        return file.isFile() && file.size > 0;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
       }
     },
   };
@@ -224,6 +236,7 @@ export function memoryStorage(now: () => Date = () => new Date(0)): Storage & {
     files,
     async put(body, options = {}) {
       const key = buildStorageKey(now(), options);
+      await options.beforeWrite?.(key);
       const buffer = Buffer.from(body);
       files.set(key, buffer);
       const extension = key.split('.').pop() ?? 'bin';

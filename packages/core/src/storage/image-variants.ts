@@ -9,7 +9,7 @@ import type { Ctx } from '../kernel/context';
 import { fromId, toId } from '../kernel/ids';
 import type { Storage } from '../kernel/storage';
 import * as repo from './storage.repo';
-import { resolveStorage } from './storage.service';
+import { resolveStorage, sameStorage } from './storage.service';
 
 /**
  * Image variants: a 480 px and a 960 px wide copy of every uploaded JPEG, PNG
@@ -128,7 +128,11 @@ export function isAnimatedPng(bytes: Uint8Array): boolean {
 export async function renderImageVariants(
   bytes: Uint8Array,
   mime: string,
-  options: { maxInputPixels?: number; loadSharp?: () => Promise<Sharp | null> } = {},
+  options: {
+    widths?: readonly ImageVariantWidth[];
+    maxInputPixels?: number;
+    loadSharp?: () => Promise<Sharp | null>;
+  } = {},
 ): Promise<RenderOutcome> {
   const format = formatOf(mime);
   if (!format) return { ok: false, reason: 'unsupported' };
@@ -146,12 +150,13 @@ export async function renderImageVariants(
     const animated = (meta.pages ?? 1) > 1 || (format === 'png' && isAnimatedPng(bytes));
     const upright = meta.orientation === undefined || meta.orientation === 1;
     const displayWidth = meta.autoOrient.width;
-    const original = Uint8Array.from(bytes);
+    let copy: Uint8Array | undefined;
+    const original = () => (copy ??= Uint8Array.from(bytes));
 
     const variants: RenderedVariant[] = [];
-    for (const width of IMAGE_VARIANT_WIDTHS) {
+    for (const width of options.widths ?? IMAGE_VARIANT_WIDTHS) {
       if (animated || (upright && displayWidth <= width)) {
-        variants.push({ width, body: original, copied: true });
+        variants.push({ width, body: original(), copied: true });
         continue;
       }
       const pipeline = sharp(bytes, input)
@@ -168,7 +173,7 @@ export async function renderImageVariants(
       variants.push(
         body.byteLength < bytes.byteLength
           ? { width, body, copied: false }
-          : { width, body: original, copied: true },
+          : { width, body: original(), copied: true },
       );
     }
     return { ok: true, variants };
@@ -219,17 +224,17 @@ export async function generateImageVariants(
   const resolved = await resolveStorage(ctx);
   // Bytes under a driver the shop no longer uses live where this process
   // cannot write next to them.
-  if (row.driver !== resolved.driver) {
+  if (!sameStorage(row, resolved) && row.driver !== 'local') {
     return { attachmentId, written: [], skipped: 'other-driver' };
   }
-  const storage = resolved.storage;
+  const storage = row.driver === 'local' ? ctx.storage : resolved.storage;
   const wanted = input.force
     ? [...IMAGE_VARIANT_WIDTHS]
     : await missingWidths(storage, row.storageKey);
   if (wanted.length === 0) return { attachmentId, written: [], skipped: 'present' };
 
   const bytes = await storage.get(row.storageKey);
-  const outcome = await renderImageVariants(bytes, row.mime);
+  const outcome = await renderImageVariants(bytes, row.mime, { widths: wanted });
   if (!outcome.ok) {
     const log = outcome.reason === 'unsupported' ? ctx.logger.info : ctx.logger.warn;
     log.call(
@@ -284,6 +289,12 @@ export async function backfillImageVariants(
       if (report.skipped === 'failed') failed += 1;
     } catch (error) {
       failed += 1;
+      // The batch cursor may advance only after a transient failure has its own retry.
+      await ctx.queue.enqueue(
+        'storage.generateImageVariants',
+        { attachmentId: toId(id), ...(input.force ? { force: true } : {}) },
+        { dedupeKey: `storage-variants:retry:${id}`, attempts: 3 },
+      );
       ctx.logger.warn(
         { requestId: ctx.requestId, attachmentId: toId(id), err: error },
         'storage: 补生成缩略图失败，跳过',

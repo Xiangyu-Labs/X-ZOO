@@ -320,3 +320,17 @@ describe('safeFetch — the happy path', () => {
     ]);
   });
 });
+
+describe('attachment import deadline', () => {
+  it('ends a delayed resolver under the same transfer deadline', async () => {
+    const transport = vi.fn();
+    await expect(
+      safeFetch('https://shop.example/picture.jpg', {
+        resolve: () => new Promise((resolve) => setTimeout(() => resolve(['93.184.216.34']), 100)),
+        transport,
+        timeoutMs: 10,
+      }),
+    ).rejects.toBeInstanceOf(SafeFetchError);
+    expect(transport).not.toHaveBeenCalled();
+  });
+});
