@@ -488,30 +488,126 @@ describe('the OAuth flow an MCP client walks', () => {
     return ((await response.json()) as { client_id: string }).client_id;
   }
 
-  async function authorize(clientId: string, challenge: string, decision: 'allow' | 'deny') {
+  async function preview(clientId: string, challenge: string, state = 'xyz') {
+    const { getContainer } = await import('./container');
+    const { beginApproval } = await import('../../app/oauth/authorize/approval');
+    const headers = await consoleHeaders();
+    const cookie = headers.cookie!.slice(ADMIN_COOKIE.length + 1);
+    const container = getContainer();
+    const session = await container.adminAuth.peek(cookie);
+    if (!session) throw new Error('missing displayed session');
+    const nonce = await beginApproval(
+      container,
+      cookie,
+      session,
+      {
+        client_id: clientId,
+        redirect_uri: REDIRECT,
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state,
+      },
+      'Test Client',
+    );
+    return { nonce, headers };
+  }
+
+  async function decide(
+    nonce: string,
+    headers: Record<string, string>,
+    decision: 'allow' | 'deny',
+  ) {
     const { POST } = await import('../../app/oauth/authorize/decision/route');
-    const form = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: REDIRECT,
-      response_type: 'code',
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      state: 'xyz',
-      decision,
-    });
-    const response = await POST(
+    return POST(
       new Request(`${ORIGIN}/oauth/authorize/decision`, {
         method: 'POST',
         headers: {
           'content-type': 'application/x-www-form-urlencoded',
-          ...(await consoleHeaders()),
+          ...headers,
         },
-        body: form.toString(),
+        body: new URLSearchParams({ decision, approval: nonce }).toString(),
       }),
     );
+  }
+
+  async function authorize(
+    clientId: string,
+    challenge: string,
+    decision: 'allow' | 'deny',
+    state = 'xyz',
+  ) {
+    const { nonce, headers } = await preview(clientId, challenge, state);
+    const response = await decide(nonce, headers, decision);
     expect(response.status).toBe(303);
     return new URL(response.headers.get('location')!);
   }
+
+  it('shows a new confirmation when the displayed console session changed', async () => {
+    await seedAdmin();
+    await seedAdmin('operator');
+    const clientId = await register();
+    const { nonce } = await preview(clientId, pkce().challenge);
+    const switched = await consoleHeaders('operator');
+    const response = await decide(nonce, switched, 'allow');
+    expect(response.status).toBe(303);
+    const next = new URL(response.headers.get('location')!, ORIGIN);
+    expect(next.pathname).toBe('/oauth/authorize');
+    expect(next.searchParams.get('client_id')).toBe(clientId);
+    expect(next.searchParams.has('code')).toBe(false);
+    expect(
+      (await harness.ctx.db.select().from(auditLogs)).filter(
+        (row) => row.routeId === 'oauth.authorizeDecision',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('consumes the displayed approval once and expires it after five minutes', async () => {
+    await seedAdmin();
+    const clientId = await register();
+    const { nonce, headers } = await preview(clientId, pkce().challenge);
+    const responses = await Promise.all([
+      decide(nonce, headers, 'allow'),
+      decide(nonce, headers, 'allow'),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([303, 409]);
+    const stale = await preview(clientId, pkce().challenge);
+    const [id] = await harness.redis.keys('oauth:approval:*');
+    expect(await harness.redis.ttl(id!)).toBeLessThanOrEqual(300);
+    expect(await harness.redis.ttl(id!)).toBeGreaterThan(0);
+    await harness.redis.del(id!);
+    expect((await decide(stale.nonce, stale.headers, 'allow')).status).toBe(409);
+  });
+
+  it('keeps the accepted state exactly and rejects rather than shortening an invalid request', async () => {
+    const { authorizeParams, destination } = await import('../../app/oauth/authorize/params');
+    const state = 'x'.repeat(2044) + '%+&=';
+    expect(authorizeParams({ state })?.state).toBe(state);
+    expect(authorizeParams({ state: state + 'x' })).toBeNull();
+    expect(authorizeParams({ state: [state, state] })).toBeNull();
+    expect(destination(REDIRECT + '?lang=en')).toBe(REDIRECT);
+    await seedAdmin();
+    const clientId = await register();
+    for (const answer of ['allow', 'deny'] as const) {
+      const result = await authorize(clientId, pkce().challenge, answer, state);
+      expect(result.searchParams.get('state')).toBe(state);
+    }
+  });
+
+  it('rejects malformed registration and never registers a subset of the destinations', async () => {
+    const { POST } = await import('../../app/oauth/register/route');
+    for (const metadata of [
+      null,
+      [],
+      { redirect_uris: [REDIRECT, null] },
+      { redirect_uris: [''] },
+      { client_name: 123, redirect_uris: [REDIRECT] },
+    ]) {
+      const response = await POST(request('POST', '/oauth/register', metadata));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: expect.stringMatching(/^invalid_/u) });
+    }
+  });
 
   async function token(params: Record<string, string>): Promise<Response> {
     const { POST } = await import('../../app/oauth/token/route');

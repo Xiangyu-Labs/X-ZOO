@@ -43,9 +43,9 @@ export const GUIDE = `# 商城后台操作指南
 
 ### 改页面布局（装修）
 1. decor.adminDesignations 查看当前首页和个人中心分别是哪个页面；decor.adminDocumentList 列出所有页面。
-2. decor.adminDocumentGet 读取页面（含草稿），记下返回的 version。
-3. 修改 document 里的模块，调用 decor.adminDraftSave 保存草稿，body 为 { document, version }。
-4. 草稿确认无误后，调用 decor.adminPublish 发布，body 为 { version, expectedLiveId }，后者是确认时所见线上 published.id（尚未发布则传 null）。发布会直接上线。
+2. decor.adminDocumentGet 读取页面，记下 draft（内容）、draftVersion（草稿版本）和 published.id（未上线则为 null）。
+3. 修改草稿，用 decor.adminDraftSave 保存，body 为 { document: 修改后的草稿, version: 读取的 draftVersion }。保存成功后记下返回的新 version，处理 issues 并核实 warnings。
+4. 重新读取，确认 draftVersion 等于保存返回的 version，向用户核对内容和当前线上版本。只有确认无误后才能调用 decor.adminPublish，body 为 { version: 保存返回的新版本, expectedLiveId: 确认时的 published.id 或 null }。发布会直接上线；发生冲突就停止，不能自动套用最新版本重试。
 5. 改坏了可以用 decor.adminRevisionList 找到旧版本，再用 decor.adminRollback 回滚，必须传确认时的 expectedLiveId。线上已变化时先刷新，重新确认后再操作。
 
 ### 网站设置、备案号

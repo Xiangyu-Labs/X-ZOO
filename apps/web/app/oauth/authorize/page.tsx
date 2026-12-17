@@ -5,7 +5,8 @@ import { oauth } from '@shop/core/auth';
 import { ADMIN_COOKIE } from '../../../src/server';
 import { getContainer } from '../../../src/server/container';
 import { Consent, ConsentError } from './consent';
-import { asAuthorizeRequest, authorizeParams, errorRedirect } from './params';
+import { beginApproval } from './approval';
+import { asAuthorizeRequest, authorizeParams, destination, errorRedirect } from './params';
 
 export const metadata: Metadata = { title: '授权 AI 助手' };
 
@@ -24,6 +25,7 @@ export default async function AuthorizePage({
 }) {
   const raw = await searchParams;
   const params = authorizeParams(raw);
+  if (!params) return <ConsentError description="授权参数重复或过长，请重新发起授权" />;
   const container = getContainer();
 
   const checked = await oauth.validateAuthorizeRequest(container.db, asAuthorizeRequest(params));
@@ -33,7 +35,8 @@ export default async function AuthorizePage({
     return <ConsentError description={checked.description} />;
   }
 
-  const session = await container.adminAuth.peek((await cookies()).get(ADMIN_COOKIE)?.value ?? '');
+  const cookie = (await cookies()).get(ADMIN_COOKIE)?.value ?? '';
+  const session = await container.adminAuth.peek(cookie);
   if (!session) {
     const query = new URLSearchParams(
       Object.entries(raw).flatMap(([key, value]) =>
@@ -48,7 +51,9 @@ export default async function AuthorizePage({
       clientName={checked.clientName}
       adminName={session.name || session.account}
       account={session.account}
-      params={params}
+      clientId={params.client_id}
+      receiver={destination(params.redirect_uri)}
+      nonce={await beginApproval(container, cookie, session, params, checked.clientName)}
     />
   );
 }

@@ -12,15 +12,27 @@ export async function POST(request: Request): Promise<Response> {
   if (!(await withinBudget(container, request, 'register', 20, 60 * 60 * 1000))) {
     return oauthError(429, 'too_many_requests', '注册过于频繁，请稍后再试');
   }
-  let metadata: Record<string, unknown>;
+  let body: unknown;
   try {
-    metadata = (await request.json()) as Record<string, unknown>;
+    body = await request.json();
   } catch {
     return oauthError(400, 'invalid_client_metadata', 'body must be JSON');
   }
-  const redirectUris = Array.isArray(metadata.redirect_uris)
-    ? metadata.redirect_uris.filter((uri): uri is string => typeof uri === 'string')
-    : [];
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    return oauthError(400, 'invalid_client_metadata', 'expected a JSON object');
+  const metadata = body as Record<string, unknown>;
+  if (
+    metadata.client_name !== undefined &&
+    (typeof metadata.client_name !== 'string' || metadata.client_name.length > 128)
+  )
+    return oauthError(400, 'invalid_client_metadata', 'invalid client_name');
+  const redirectUris = metadata.redirect_uris;
+  if (
+    !Array.isArray(redirectUris) ||
+    redirectUris.length > 10 ||
+    !redirectUris.every((uri): uri is string => typeof uri === 'string')
+  )
+    return oauthError(400, 'invalid_redirect_uri', 'expected a list of redirect addresses');
   const authMethod = metadata.token_endpoint_auth_method;
   if (authMethod !== undefined && authMethod !== 'none') {
     return oauthError(

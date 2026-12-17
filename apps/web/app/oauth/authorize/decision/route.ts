@@ -3,7 +3,8 @@ import { insertAudit, oauth } from '@shop/core/auth';
 import { ADMIN_COOKIE, checkCsrf, readCookie } from '../../../../src/server';
 import { getContainer, type Container } from '../../../../src/server/container';
 import { clientIp } from '../../../../src/server/request-meta';
-import { asAuthorizeRequest, authorizeParams, errorRedirect } from '../params';
+import { takeApproval } from '../approval';
+import { asAuthorizeRequest, destination, errorRedirect } from '../params';
 
 /**
  * The consent screen's answer. A cookie-authenticated form post, so it passes
@@ -46,7 +47,7 @@ async function auditDecision(
       payload: {
         decision: entry.allowed ? 'allow' : 'deny',
         clientName: entry.clientName,
-        redirectUri: entry.redirectUri,
+        redirectUri: destination(entry.redirectUri),
       },
       requestId: requestTraceId(request.headers.get('x-request-id')),
       ip: clientIp(request),
@@ -67,7 +68,19 @@ export async function POST(request: Request): Promise<Response> {
   if (!csrf.ok) return refuse('请求来源不可信', 403);
 
   const form = new URLSearchParams(await request.text());
-  const params = authorizeParams(form);
+  const cookie = readCookie(request, ADMIN_COOKIE) ?? '';
+  const session = await container.adminAuth.peek(cookie);
+  if (!session) return refuse('登录已过期，请返回重新授权', 401);
+  const decision = form.get('decision');
+  if (
+    form.getAll('decision').length !== 1 ||
+    (decision !== 'allow' && decision !== 'deny') ||
+    form.getAll('approval').length !== 1
+  )
+    return refuse('请重新发起授权');
+  const approval = await takeApproval(container, form.get('approval') ?? '', cookie, session);
+  if (!approval) return refuse('确认已过期或已处理，请重新发起授权', 409);
+  const { params } = approval;
   const checked = await oauth.validateAuthorizeRequest(container.db, asAuthorizeRequest(params));
   if (!checked.ok) {
     return checked.redirectTrusted
@@ -75,10 +88,10 @@ export async function POST(request: Request): Promise<Response> {
       : refuse(checked.description);
   }
 
-  const session = await container.adminAuth.peek(readCookie(request, ADMIN_COOKIE) ?? '');
-  if (!session) return refuse('登录已过期，请返回重新授权', 401);
-
-  const allowed = form.get('decision') === 'allow';
+  if (!approval.current || approval.clientName !== checked.clientName) {
+    return seeOther(`/oauth/authorize?${new URLSearchParams({ ...params }).toString()}`);
+  }
+  const allowed = decision === 'allow';
   await auditDecision(container, request, session, {
     clientId: params.client_id,
     clientName: checked.clientName,

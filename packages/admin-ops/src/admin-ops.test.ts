@@ -10,6 +10,14 @@ import {
   toSearch,
 } from './index';
 
+import { GUIDE } from './guide';
+
+it('guides operators from the loaded draft token through the saved version to the reviewed live revision', () => {
+  expect(GUIDE).toContain('version: 读取的 draftVersion');
+  expect(GUIDE).toContain('draftVersion 等于保存返回的 version');
+  expect(GUIDE).toContain('expectedLiveId: 确认时的 published.id 或 null');
+});
+
 describe('the operation catalogue', () => {
   it('is every admin route but the ones an agent must not have', () => {
     const ids = new Set(listOperations().map((op) => op.id));

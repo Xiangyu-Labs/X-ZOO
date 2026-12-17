@@ -23,13 +23,27 @@ const KEYS: readonly (keyof AuthorizeParams)[] = [
 ];
 
 export function authorizeParams(
-  source: Record<string, string | string[] | undefined> | URLSearchParams,
-): AuthorizeParams {
-  const read = (key: string): string => {
-    const value = source instanceof URLSearchParams ? source.get(key) : source[key];
-    return typeof value === 'string' ? value.slice(0, 2048) : '';
-  };
-  return Object.fromEntries(KEYS.map((key) => [key, read(key)])) as unknown as AuthorizeParams;
+  source: Record<string, string | string[] | undefined>,
+): AuthorizeParams | null {
+  const params = {} as AuthorizeParams;
+  for (const key of KEYS) {
+    const value = source[key] ?? '';
+    // Never shorten state or collapse repeated values: a different state
+    // from the one received cannot identify the caller's transaction.
+    if (typeof value !== 'string' || value.length > 2048) return null;
+    params[key] = value;
+  }
+  return params;
+}
+
+/** Only after redirect registration succeeds; don't show or audit URL secrets. */
+export function destination(uri: string): string {
+  const url = new URL(uri);
+  url.username = '';
+  url.password = '';
+  url.search = '';
+  url.hash = '';
+  return url.toString();
 }
 
 export function asAuthorizeRequest(params: AuthorizeParams): oauth.AuthorizeRequest {
