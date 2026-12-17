@@ -70,13 +70,10 @@ export default function Home() {
   // sent a card titled 首页 learns nothing, so the shop's name stands in.
   const ownTitle = root?.title?.trim() && root.title.trim() !== '首页' ? root.title.trim() : null;
   const shopName = config?.name?.trim() || null;
-  useShare(
-    { route: 'home', params: {} },
-    {
-      title: root?.shareTitle || ownTitle || config?.share.title || shopName || undefined,
-      imageUrl: assetUrl(root?.shareImage) ?? undefined,
-    },
-  );
+  useShare(root?.shareEnabled === true ? { route: 'home', params: {} } : null, {
+    title: root?.shareTitle || ownTitle || config?.share.title || shopName || undefined,
+    imageUrl: assetUrl(root?.shareImage) ?? undefined,
+  });
 
   const title = ownTitle ?? shopName ?? '首页';
   const logo = root?.navStyle === 'logo' ? (root.navLogo ?? null) : null;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import Taro from '@tarojs/taro';
+import { describe, expect, it, vi } from 'vitest';
 import { taroFake } from '@/test/taro-fake/taro';
 import { applyTabBarLook, bundledTabIcon, type TabBarLook } from './tab-bar';
 import { TAB_PAGES } from './tab-pages';
@@ -24,6 +25,40 @@ describe('tab bar icons', () => {
         expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], file).toEqual([81, 81]);
         expect(bytes.length, file).toBeLessThanOrEqual(40 * 1024);
       }
+    }
+  });
+
+  it('retries failed icons and ignores stale styles even while sharing one pending download', async () => {
+    const url = 'https://cdn.example.com/retry.png';
+    const make = (label: string) =>
+      look([{ key: 'home', label, iconUrl: url, selectedIconUrl: null }]);
+    const original = Taro.downloadFile.bind(Taro);
+    const spy = vi.spyOn(Taro, 'downloadFile').mockRejectedValueOnce(new Error('offline'));
+    try {
+      await applyTabBarLook(make('离线'));
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const resumed = new Promise<void>((resolve) => {
+        spy.mockImplementationOnce((opts) => {
+          resolve();
+          return held.then(() => original(opts)) as ReturnType<typeof Taro.downloadFile>;
+        });
+      });
+      const slow = applyTabBarLook(make('旧配置'));
+      await resumed;
+      const latest = applyTabBarLook(make('新配置'));
+      release();
+      await Promise.all([slow, latest]);
+      expect(spy).toHaveBeenCalledTimes(2);
+      const items = taroFake.calls.filter((c) => c.api === 'setTabBarItem').map((c) => c.args);
+      expect(items).toEqual([
+        expect.objectContaining({ text: '离线', iconPath: '/assets/tab-bar/home.png' }),
+        expect.objectContaining({ text: '新配置', iconPath: 'wxfile://tmp/retry.png' }),
+      ]);
+    } finally {
+      spy.mockRestore();
     }
   });
 

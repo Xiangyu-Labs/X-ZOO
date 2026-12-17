@@ -40,6 +40,22 @@ describe('PosterSheet', () => {
     useAppConfigStore.setState({ config: appConfigFixture, source: 'network' });
   });
 
+  it.each(['code', 'size'] as const)(
+    'stops a poster with an unusable code (%s) and retries without product art',
+    async (failure) => {
+      taroFake.posterFailure = failure;
+      open();
+      const again = await screen.findByRole('button', { name: '重试' });
+      expect(called('canvasToTempFilePath')).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: '保存到相册' }));
+      expect(called('saveImageToPhotosAlbum')).toHaveLength(0);
+      taroFake.posterFailure = 'product';
+      fireEvent.click(again);
+      await screen.findByAltText('分享海报');
+      expect(called('canvasToTempFilePath')).toHaveLength(1);
+    },
+  );
+
   it('asks for the route’s 小程序码, draws the poster and shows it', async () => {
     const seen = open();
     expect((await screen.findByAltText('分享海报')).getAttribute('src')).toBe(

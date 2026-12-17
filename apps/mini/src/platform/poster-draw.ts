@@ -109,6 +109,16 @@ export function drawPoster(
   images: PosterImages,
   scale: number,
 ): void {
+  // Missing product art has a placeholder. Without a usable QR there is no poster.
+  const code = images.code;
+  if (
+    !code ||
+    !Number.isFinite(code.width) ||
+    !Number.isFinite(code.height) ||
+    code.width <= 0 ||
+    code.height <= 0
+  )
+    throw new Error('小程序码加载失败，请重试');
   ctx.save();
   ctx.scale(scale, scale);
   for (const op of layout.ops) drawOne(ctx, op, images);

@@ -2,14 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Text, View } from '@tarojs/components';
 import { useAppConfig } from '@/app-config';
 import { assetUrl } from '@/lib/asset-url';
-import {
-  goBack,
-  isPrivacyRefusal,
-  parseLoginRedirect,
-  platform,
-  returnFromLogin,
-  useRouteParams,
-} from '@/platform';
+import { goBack, parseLoginRedirect, platform, returnFromLogin, useRouteParams } from '@/platform';
 import {
   bindPhone,
   loginWithSms,
@@ -209,7 +202,7 @@ export default function LoginPage() {
                   onResult={(result) => {
                     if (!result.ok) {
                       if (result.reason === 'unavailable' && sms) setMode('sms');
-                      if (isPrivacyRefusal(result.message))
+                      if (result.reason === 'privacy')
                         toast.text(sms ? PRIVACY_REFUSED : '未同意隐私保护指引，可改用密码登录');
                       else if (result.reason !== 'denied') toast.text(result.message);
                       return;

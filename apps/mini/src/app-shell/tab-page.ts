@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { useDidHide, useDidShow } from '@tarojs/taro';
+import { useDidHide, useDidShow, useRouter } from '@tarojs/taro';
 import { useCartCount } from '@/data/cart';
 import { assetUrl } from '@/lib/asset-url';
 import {
   applyCartBadge,
   applyTabBarLook,
   takeTabParams,
+  readRouteParams,
   type RouteParamsOf,
   type TabKey,
   type TabBarLook,
@@ -37,7 +38,8 @@ export function useTabPage<K extends TabKey>(key: K): RouteParamsOf<K> {
   const revision = useThemeStore((state) => state.revision);
   const shown = useRef(false);
   const applied = useRef(-1);
-  const [params, setParams] = useState<RouteParamsOf<K>>(() => takeTabParams(key));
+  const router = useRouter();
+  const [params, setParams] = useState<RouteParamsOf<K>>(() => readRouteParams(key, router.params));
 
   useDidShow(() => {
     shown.current = true;

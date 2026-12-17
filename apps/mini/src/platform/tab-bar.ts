@@ -31,6 +31,9 @@ function localIcon(url: string | null): Promise<string | null> {
       () => null,
     );
     downloaded.set(url, pending);
+    void pending.then((path) => {
+      if (!path && downloaded.get(url) === pending) downloaded.delete(url);
+    });
   }
   return pending;
 }
@@ -44,9 +47,12 @@ export function bundledTabIcon(index: number, selected: boolean): string | null 
   return icon ? `/assets/tab-bar/${icon}${selected ? '-active' : ''}.png` : null;
 }
 
+let generation = 0;
+
 /** Colours, labels and icons; an icon not uploaded, or not downloaded, is the bundled one. */
 export async function applyTabBarLook(look: TabBarLook): Promise<void> {
   if (process.env.TARO_ENV !== 'weapp') return;
+  const stamp = ++generation;
   await Taro.setTabBarStyle({
     color: look.color,
     selectedColor: look.selectedColor,
@@ -55,6 +61,7 @@ export async function applyTabBarLook(look: TabBarLook): Promise<void> {
   }).catch(() => undefined);
   await Promise.all(
     look.items.map(async (item) => {
+      if (stamp !== generation) return;
       const index = tabIndex(item.key);
       if (index < 0) return;
       const [uploaded, uploadedSelected] = await Promise.all([
@@ -63,6 +70,7 @@ export async function applyTabBarLook(look: TabBarLook): Promise<void> {
       ]);
       const iconPath = uploaded ?? bundledTabIcon(index, false);
       const selectedIconPath = uploadedSelected ?? bundledTabIcon(index, true);
+      if (stamp !== generation) return;
       await Taro.setTabBarItem({
         index,
         text: item.label || (TAB_PAGES[index]?.text ?? ''),

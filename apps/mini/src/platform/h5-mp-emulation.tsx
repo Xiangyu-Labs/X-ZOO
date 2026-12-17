@@ -1,5 +1,6 @@
 import { Button } from '@tarojs/components';
 import { fetchTransport } from '@shop/api-client';
+import { AVATAR_PRIVACY, PHONE_PRIVACY } from './privacy';
 import { generatedAvatar, pickImages, uploadWithFetch } from './h5-files';
 import type {
   AvatarButtonProps,
@@ -161,7 +162,7 @@ function PhoneNumberButton({ children, className, disabled, onResult }: PhoneNum
       onClick={async () => {
         if (!(await privacyGate('getPhoneNumber'))) {
           // What the weapp button reports for this errMsg (runtime.tsx): not a denial.
-          onResult({ ok: false, reason: 'failed', message: privacyRefused('getPhoneNumber') });
+          onResult({ ok: false, reason: 'privacy', message: PHONE_PRIVACY });
           return;
         }
         const user = emulatedUser();
@@ -189,7 +190,7 @@ function AvatarButton({ children, disabled, className, onResult }: AvatarButtonP
       className={className ?? ''}
       onClick={async () => {
         if (!(await privacyGate('chooseAvatar'))) {
-          onResult({ ok: false, message: privacyRefused('chooseAvatar') });
+          onResult({ ok: false, message: AVATAR_PRIVACY });
           return;
         }
         onResult(await generatedAvatar());

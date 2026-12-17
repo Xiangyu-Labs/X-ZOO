@@ -49,6 +49,18 @@ describe('微页面', () => {
     });
   });
 
+  it('hides both menus until public data is available, then restores the correct timeline query', async () => {
+    taroFake.routerParams = { id: '9' };
+    serveApi({ 'GET /api/v1/pages/9': () => ({ body: microPage() }) });
+    await renderPage(<MicroPage />);
+    await waitFor(() =>
+      expect(taroFake.shareHandlers.timeline?.()).toMatchObject({ query: 'id=9' }),
+    );
+    expect(taroFake.calls.filter((c) => c.api.endsWith('ShareMenu')).map((c) => c.api)).toEqual(
+      expect.arrayContaining(['hideShareMenu', 'showShareMenu']),
+    );
+  });
+
   it('previews a draft: sends the token, shows the banner, never shares the draft', async () => {
     taroFake.routerParams = { id: '9', previewToken: TOKEN };
     const seen = serveApi({ 'GET /api/v1/pages/9': () => ({ body: microPage(true) }) });
@@ -61,6 +73,8 @@ describe('微页面', () => {
     const share = taroFake.shareHandlers.message?.() as { path?: string; title?: string };
     expect(share.path).toBe('/pages/index/index');
     expect(share.title).not.toBe('秋季好物');
+    expect(taroFake.shareHandlers.timeline?.()).toEqual({});
+    expect(taroFake.calls.some((c) => c.api === 'showShareMenu')).toBe(false);
   });
 
   it('ignores a malformed preview token', async () => {

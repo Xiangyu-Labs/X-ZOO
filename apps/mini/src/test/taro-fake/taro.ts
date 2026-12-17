@@ -86,6 +86,7 @@ export interface RecordedCall {
 
 /** The test-side controls. */
 export const taroFake = {
+  posterFailure: null as 'code' | 'size' | 'product' | null,
   calls: [] as RecordedCall[],
   /** `Taro.login()` answers `{ code: loginCode }`. */
   loginCode: DEFAULT_LOGIN_CODE,
@@ -192,6 +193,7 @@ export const taroFake = {
     this.subscribeAnswer = 'accept';
     this.address = null;
     this.invoiceTitle = null;
+    this.posterFailure = null;
     this.media = ['wxfile://tmp/1.jpg'];
     this.album = 'ok';
     this.albumSettingGranted = true;
@@ -246,8 +248,14 @@ function fakeCanvasNode() {
         height: 100,
         onload: null as (() => void) | null,
         onerror: null as (() => void) | null,
-        set src(_value: string) {
-          void Promise.resolve().then(() => image.onload?.());
+        set src(value: string) {
+          const code = value.endsWith('/a.png');
+          const fail = taroFake.posterFailure;
+          if (code && fail === 'size') image.width = 0;
+          void Promise.resolve().then(() => {
+            if (fail === (code ? 'code' : 'product')) image.onerror?.();
+            else image.onload?.();
+          });
         },
       };
       return image;
@@ -346,6 +354,8 @@ const Taro = {
   onNetworkStatusChange: network.on,
   offNetworkStatusChange: network.off,
   getNetworkType: () => record('getNetworkType', undefined, { networkType }),
+  showShareMenu: (args: unknown) => record('showShareMenu', args, {}),
+  hideShareMenu: (args: unknown) => record('hideShareMenu', args, {}),
   setTabBarStyle: (args: unknown) => record('setTabBarStyle', args, {}),
   setTabBarBadge: (args: unknown) => record('setTabBarBadge', args, {}),
   removeTabBarBadge: (args: unknown) => record('removeTabBarBadge', args, {}),

@@ -1,6 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { coverCrop, fontString } from './poster-draw';
 import { saveOutcomeOf } from './poster';
+
+import { renderPoster as renderH5 } from './poster.h5';
+
+describe('H5 poster preflight', () => {
+  it.each(['decode', 'empty'])('prevents export after %s failure', async (reason) => {
+    const ctx = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({} as CanvasRenderingContext2D);
+    const save = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL');
+    vi.stubGlobal(
+      'Image',
+      class {
+        naturalWidth = 0;
+        naturalHeight = 100;
+        onload = () => {};
+        onerror = () => {};
+        set src(_s: string) {
+          if (reason === 'empty') this.onload();
+          else this.onerror();
+        }
+      },
+    );
+    try {
+      await expect(
+        renderH5('poster', () => ({ width: 10, height: 10, ops: [] }), { code: 'mock-code' }),
+      ).rejects.toThrow('小程序码');
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      ctx.mockRestore();
+      save.mockRestore();
+    }
+  });
+});
 
 describe('fontString', () => {
   it('is a canvas font shorthand', () => {

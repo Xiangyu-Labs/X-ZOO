@@ -27,6 +27,21 @@ describe('app config', () => {
     expect(useThemeStore.getState().revision).toBeGreaterThan(0);
   });
 
+  it.each([
+    { webviewDomains: null },
+    { webviewDomains: [42] },
+    { share: null },
+    { appearance: { theme: {} } },
+    { subscribeScenes: { checkout: 't' } },
+  ])('ignores incomplete cache %j before asking for a fresh copy', async (data) => {
+    taroFake.storage.set(APP_CONFIG_KEY, JSON.stringify({ ...config, ...data }));
+    const seen = serveApi({ 'GET /api/v1/app/config': () => ({ status: 502, body: 'offline' }) });
+    await loadAppConfig();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.headers['If-None-Match']).toBeUndefined();
+    expect(useAppConfigStore.getState()).toMatchObject({ source: 'none', config: null });
+  });
+
   it('paints from the stored copy, then keeps it on a 304', async () => {
     taroFake.storage.set(APP_CONFIG_KEY, JSON.stringify(config));
     const seen = serveApi({ 'GET /api/v1/app/config': () => ({ status: 304, body: '' }) });

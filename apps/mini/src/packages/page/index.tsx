@@ -43,7 +43,7 @@ export default function MicroPage() {
   // A claim made on another page marks it stale: 已领取 shows once back here.
   useRefetchOnShow(routeKey('decor.pageResolve'), { when: 'invalidated' });
   usePullToRefresh(() => page.refetch());
-  const shareable = id !== '' && !previewToken && root?.shareEnabled !== false;
+  const shareable = id !== '' && !previewToken && root?.shareEnabled === true;
   useShare(
     shareable ? { route: 'page', params: { id } } : null,
     shareable

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { useRouteMutation, useRouteQuery } from '@shop/api-client/react';
 import { maskPhone } from '@/lib/format';
-import { goBack, isPrivacyRefusal, platform } from '@/platform';
+import { goBack, platform } from '@/platform';
 import { LoginGate } from '@/session/login-card';
 import { useSignedIn } from '@/session/session';
 import { Button, buttonClassName } from '@/ui/button';
@@ -98,7 +98,7 @@ function PhoneForm({ current }: { current: string | null }) {
               if (!result.ok) {
                 if (result.reason === 'unavailable') setMode('sms');
                 // WeChat's own errMsg is English; 使用其他手机号 (an SMS code) still works.
-                if (isPrivacyRefusal(result.message)) toast.text(PRIVACY_REFUSED);
+                if (result.reason === 'privacy') toast.text(PRIVACY_REFUSED);
                 else if (result.reason !== 'denied') toast.text(result.message);
                 return;
               }

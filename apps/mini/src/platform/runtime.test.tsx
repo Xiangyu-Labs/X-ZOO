@@ -66,6 +66,15 @@ describe('weapp platform', () => {
       message: '已取消授权',
     });
 
+    taroFake.phoneNumberDetail = { errMsg: 'getPhoneNumber:fail deny', errno: 104 };
+    fireEvent.click(screen.getByRole('button', { name: '手机号' }));
+    expect(onResult).toHaveBeenLastCalledWith({
+      ok: false,
+      reason: 'privacy',
+      message: '未同意隐私保护指引，无法获取手机号',
+    });
+    expect(isPrivacyRefusal({ errno: 104 })).toBe(true);
+
     // errno 112: the shop's 隐私保护指引 lacks 手机号 — not the shopper's refusal, and not English.
     taroFake.phoneNumberDetail = {
       errMsg: 'getPhoneNumber:fail api scope is not declared in the privacy agreement',

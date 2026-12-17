@@ -140,8 +140,12 @@ export const PRIVACY_UNDECLARED_PHONE = '小程序暂未开通一键获取手机
 /** Whether an API error is WeChat refusing for want of the shopper's privacy consent (`errno` 104). */
 export function isPrivacyRefusal(error: unknown): boolean {
   if (isPrivacyUndeclared(error)) return false;
-  return /privacy|errno.?104/i.test(errorText(error));
+  const errno = (error as { errno?: unknown } | null)?.errno;
+  return errno === 104 || /privacy|errno.?104/i.test(errorText(error));
 }
+
+export const AVATAR_PRIVACY = '未同意隐私保护指引，无法设置头像';
+export const PHONE_PRIVACY = '未同意隐私保护指引，无法获取手机号';
 
 /** Tests only. */
 export function resetPrivacyForTest(): void {

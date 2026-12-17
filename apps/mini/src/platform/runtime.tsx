@@ -11,7 +11,13 @@ import type {
   PhoneNumberButtonProps,
   SubscribeResult,
 } from './types';
-import { isPrivacyRefusal, isPrivacyUndeclared, PRIVACY_UNDECLARED_PHONE } from './privacy';
+import {
+  AVATAR_PRIVACY,
+  PHONE_PRIVACY,
+  isPrivacyRefusal,
+  isPrivacyUndeclared,
+  PRIVACY_UNDECLARED_PHONE,
+} from './privacy';
 
 /**
  * The WeChat mini-program: the real `wx.*` APIs through Taro. This is the default module for
@@ -43,7 +49,6 @@ const PAYMENT_FAILED = '支付没有完成，请稍后重试';
 const RECEIPT_FAILED = '确认收货失败，请稍后重试';
 const PHONE_FAILED = '暂时无法获取手机号，请使用短信验证码';
 const AVATAR_FAILED = '头像没有选好，请重试';
-const AVATAR_PRIVACY = '未同意隐私保护指引，无法设置头像';
 
 function PhoneNumberButton({ children, className, disabled, onResult }: PhoneNumberButtonProps) {
   return (
@@ -64,12 +69,10 @@ function PhoneNumberButton({ children, className, disabled, onResult }: PhoneNum
             reason: 'unavailable',
             message: '暂时无法获取手机号，请使用短信验证码登录',
           });
+        else if (isPrivacyRefusal(event.detail))
+          onResult({ ok: false, reason: 'privacy', message: PHONE_PRIVACY });
         else if (/deny|cancel/i.test(message))
           onResult({ ok: false, reason: 'denied', message: '已取消授权' });
-        // Left as WeChat worded it: each caller matches it with `isPrivacyRefusal` and says what
-        // else that page offers (SMS login, another number); it never reaches the screen as is.
-        else if (isPrivacyRefusal({ errno, errMsg: message }))
-          onResult({ ok: false, reason: 'failed', message });
         else
           onResult({
             ok: false,
@@ -96,9 +99,9 @@ function AvatarButton({ children, disabled, className, label, onResult }: Avatar
           errMsg?: string;
         };
         if (avatarUrl) onResult({ ok: true, tempPath: avatarUrl });
+        else if (isPrivacyRefusal(event.detail)) onResult({ ok: false, message: AVATAR_PRIVACY });
         // Closing the picker is not an error: an empty message shows no toast.
         else if (message && /cancel/i.test(message)) onResult({ ok: false, message: '' });
-        else if (isPrivacyRefusal(event.detail)) onResult({ ok: false, message: AVATAR_PRIVACY });
         else onResult({ ok: false, message: failedWith(AVATAR_FAILED, event.detail) });
       }}
     >

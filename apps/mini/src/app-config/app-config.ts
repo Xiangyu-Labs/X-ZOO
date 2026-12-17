@@ -5,6 +5,7 @@ import { assetUrl, setAssetOrigin } from '@/lib/asset-url';
 import { setServerTime } from '@/lib/server-clock';
 import { setShareDefaults, setSubscribeTemplates, setWebviewDomains, storage } from '@/platform';
 import { useThemeStore } from '@/theme/store';
+import { validLaunchCopy } from './public-copy';
 
 /**
  * `GET /api/v1/app/config`: the launch payload (theme, tab bar, sign-in options, share card,
@@ -61,24 +62,21 @@ export function applyAppConfig(config: AppConfig, source: 'cache' | 'network'): 
   // First: every picture URL built from here on, the share image below included, uses it. A copy
   // stored by an older build has no `assetOrigin`, which is the API origin.
   setAssetOrigin(config.assetOrigin);
-  useAppConfigStore.setState({ config, source });
   useThemeStore.getState().applyAppearance(config.appearance);
   setSubscribeTemplates(config.subscribeScenes);
   setWebviewDomains(config.webviewDomains);
   const title = config.share.title || config.name;
   const imageUrl = assetUrl(config.share.image);
   setShareDefaults({ ...(title ? { title } : {}), ...(imageUrl ? { imageUrl } : {}) });
+  useAppConfigStore.setState({ config, source });
 }
 
 function readCache(): AppConfig | null {
   const raw = storage.get(APP_CONFIG_KEY);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<AppConfig>;
-    // A copy from an older build that lacks what this one reads is no copy.
-    return typeof parsed.version === 'string' && parsed.appearance && parsed.subscribeScenes
-      ? (parsed as AppConfig)
-      : null;
+    const parsed: unknown = JSON.parse(raw);
+    return validLaunchCopy(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -104,6 +102,7 @@ async function load(): Promise<void> {
     });
     // Only a fresh answer's time counts: the stored copy's is as old as the copy. A 304 has no
     // body; its `X-Server-Time` header is read by the transport (lib/server-clock).
+    if (!validLaunchCopy(fresh)) return;
     setServerTime(Date.parse(fresh.serverTime));
     storage.set(APP_CONFIG_KEY, JSON.stringify(fresh));
     applyAppConfig(fresh, 'network');

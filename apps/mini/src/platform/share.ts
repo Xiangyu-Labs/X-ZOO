@@ -1,6 +1,7 @@
-import { useShareAppMessage, useShareTimeline } from '@tarojs/taro';
+import { useEffect, useRef } from 'react';
+import Taro, { useDidShow, useDidHide, useShareAppMessage, useShareTimeline } from '@tarojs/taro';
 import { storefrontRoutes, type StorefrontRoute } from '@shop/api-client/routes';
-import { toPath } from './nav';
+import { toLaunchPath } from './nav';
 
 /**
  * Sharing through the route catalogue (C10): a page names a `StorefrontRoute`, never a path.
@@ -31,27 +32,48 @@ function pick(content: ShareContent): { title?: string; imageUrl?: string } {
 
 /** `onShareAppMessage`'s answer for a route. */
 export function shareMessage(route: StorefrontRoute, content: ShareContent = {}) {
-  return { ...pick(content), path: toPath(route) };
+  return { ...pick(content), path: toLaunchPath(route) };
 }
 
 /** `onShareTimeline`'s answer: the timeline opens the current page with `query`. */
 export function shareTimeline(route: StorefrontRoute, content: ShareContent = {}) {
-  const path = toPath(route);
+  const path = toLaunchPath(route);
   const at = path.indexOf('?');
   return { ...pick(content), query: at < 0 ? '' : path.slice(at + 1) };
 }
 
-/**
- * Registers the page's share handlers. `route` may be `null` while the page's data loads: the
- * share then points at the home page, which is always a valid landing.
- */
+type Mode = 'none' | 'friend' | 'friend+timeline';
+
+function setMenus(mode: Mode) {
+  if (process.env.TARO_ENV !== 'weapp') return;
+  const both = ['shareAppMessage', 'shareTimeline'] as const;
+  const hide = mode === 'none' ? [...both] : mode === 'friend' ? [both[1]] : [];
+  const show = mode === 'none' ? [] : mode === 'friend' ? [both[0]] : [...both];
+  if (hide.length) void Taro.hideShareMenu({ menus: hide }).catch(() => undefined);
+  if (show.length) {
+    const options: Taro.showShareMenu.Option & { menus: string[] } = { menus: show };
+    void Taro.showShareMenu(options).catch(() => undefined);
+  }
+}
+
+/** Hide the menu while unresolved or private. A stale friend request may safely point home;
+ * a timeline has no path field and must never pretend it can switch pages. */
 export function useShare(route: StorefrontRoute | null, content: ShareContent = {}): void {
   const target: StorefrontRoute = route ?? { route: 'home', params: {} };
-  const mode = storefrontRoutes[target.route].share;
+  const mode = route ? storefrontRoutes[target.route].share : 'none';
+  const visible = useRef(true);
+  useDidShow(() => {
+    visible.current = true;
+    setMenus(mode);
+  });
+  useDidHide(() => {
+    visible.current = false;
+  });
+  useEffect(() => {
+    if (visible.current) setMenus(mode);
+  }, [mode]);
   useShareAppMessage(() =>
-    shareMessage(mode === 'none' ? { route: 'home', params: {} } : target, content),
+    mode === 'none' ? shareMessage({ route: 'home', params: {} }) : shareMessage(target, content),
   );
-  useShareTimeline(() =>
-    shareTimeline(mode === 'friend+timeline' ? target : { route: 'home', params: {} }, content),
-  );
+  useShareTimeline(() => (mode === 'friend+timeline' ? shareTimeline(target, content) : {}));
 }

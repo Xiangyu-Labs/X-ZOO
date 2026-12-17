@@ -94,6 +94,21 @@ describe('分类', () => {
     expect(list?.query.categoryIds).toBe('1,11,12,121');
   });
 
+  it('loads a shared category in a fresh tab and preserves the query for the next recipient', async () => {
+    taroFake.routerParams = { categoryId: '2' };
+    const seen = serveApi({ ...tree, ...products });
+    await renderPage(<Category />);
+    await waitFor(() =>
+      expect(seen.find((r) => r.key === 'GET /api/v1/catalog/products')?.query.categoryIds).toBe(
+        '2',
+      ),
+    );
+    expect(taroFake.shareHandlers.message?.()).toMatchObject({
+      path: '/pages/category/index?categoryId=2',
+      title: '新品',
+    });
+  });
+
   it('switches level-1 category from the rail', async () => {
     const seen = serveApi({ ...tree, ...products });
     await renderPage(<Category />);

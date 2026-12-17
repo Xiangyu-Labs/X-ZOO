@@ -46,7 +46,7 @@ export type PaymentOutcome =
  */
 export type PhoneCodeResult =
   | { ok: true; code: string }
-  | { ok: false; reason: 'denied' | 'unavailable' | 'failed'; message: string };
+  | { ok: false; reason: 'denied' | 'unavailable' | 'failed' | 'privacy'; message: string };
 
 export interface PhoneNumberButtonProps {
   children: ReactNode;

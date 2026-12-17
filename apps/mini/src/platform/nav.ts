@@ -54,6 +54,13 @@ export function toPath(route: StorefrontRoute | { route: string; params?: object
   const entry = entryOf(route.route);
   if (!entry) return `/${HOME}`;
   if (entry.tab) return `/${entry.path}`;
+  return toLaunchPath(route);
+}
+
+/** Friend share cards are launches, not switchTab: the catalogue query travels with them. */
+export function toLaunchPath(route: StorefrontRoute | { route: string; params?: object }): string {
+  const entry = entryOf(route.route);
+  if (!entry) return `/${HOME}`;
   const query = definedParams(route.route as StorefrontRouteKey, route.params ?? {})
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
