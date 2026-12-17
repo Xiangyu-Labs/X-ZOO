@@ -115,6 +115,10 @@ export const refunds = pgTable(
     refundedAmount: money().notNull().default('0.00'),
     /** Frozen payment context; filled on the first gateway submit and then immutable. */
     requestContext: jsonb().$type<RefundRequestContext>(),
+    /** An in-flight request is different from one merely waiting to be sent. */
+    submissionVersion: integer().notNull().default(0),
+    sendingUntil: instant(),
+
     /** The gateway's own refund id. */
     gatewayRefundId: varchar({ length: 64 }),
 

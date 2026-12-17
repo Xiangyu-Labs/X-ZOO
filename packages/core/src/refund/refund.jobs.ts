@@ -1,5 +1,5 @@
 import type { Ctx } from '../kernel/context';
-import { listExecutableRefunds } from './refund.repo';
+import { claimRefundCheck, listExecutableRefunds } from './refund.repo';
 import { reconcileRefund } from './refund.service';
 
 /**
@@ -53,6 +53,7 @@ export async function reconcileStaleRefunds(
   });
 
   for (const row of rows) {
+    if (!(await claimRefundCheck(ctx.db, row.id, olderThan, ctx.clock.now())).won) continue;
     report.examined += 1;
     try {
       const result = await reconcileRefund(ctx, row.id);

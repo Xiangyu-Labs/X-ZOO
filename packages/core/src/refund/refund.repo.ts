@@ -554,6 +554,9 @@ export interface TransitionPatch {
   /** The same failure in Chinese, what staff read. */
   lastErrorSummary?: string | null;
   requestContext?: RefundRequestContext;
+  sendingUntil?: Date | null;
+  submissionVersion?: number;
+  updatedAt?: Date;
 }
 
 /**
@@ -911,6 +914,17 @@ export async function findExpressCompany(
 }
 
 /** Refunds the sweep should push forward: approved-and-ready, or lost mid-flight. */
+export async function claimRefundCheck(db: DbOrTx, id: number, olderThan: Date, now: Date) {
+  return conditionalUpdate(db, refunds, {
+    where: and(
+      eq(refunds.id, id),
+      inArray(refunds.status, ['processing', 'unknown']),
+      lte(refunds.updatedAt, olderThan),
+    ),
+    set: { updatedAt: now },
+  });
+}
+
 export async function listExecutableRefunds(
   db: DbOrTx,
   args: { olderThan: Date; limit: number },
@@ -924,6 +938,6 @@ export async function listExecutableRefunds(
         lte(refunds.updatedAt, args.olderThan),
       ),
     )
-    .orderBy(asc(refunds.updatedAt))
+    .orderBy(asc(refunds.updatedAt), asc(refunds.id))
     .limit(args.limit);
 }

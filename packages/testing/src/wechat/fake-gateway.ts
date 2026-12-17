@@ -173,6 +173,9 @@ export interface FakeGatewayBehaviour {
    * failure an operator actually meets in production.
    */
   refundBalanceFen: number | null;
+  /** A one-shot amount for the returned receipt only, not the durable refund. */
+  nextRefundReceiptFen?: number;
+
   /** What `POST /v3/refund/domestic/refunds` reports. Real gateways say `PROCESSING`. */
   refundStatus: Extract<FakeRefundStatus, 'PROCESSING' | 'SUCCESS'>;
   /**
@@ -691,7 +694,12 @@ export async function startFakeWechatGateway(
       successTime: status === 'SUCCESS' ? createTime : null,
     };
     refunds.set(outRefundNo, refund);
-    reply(res, 200, refundBody(refund));
+    const receipt = refundBody(refund);
+    if (behaviour.nextRefundReceiptFen !== undefined) {
+      receipt.amount.refund = behaviour.nextRefundReceiptFen;
+      delete behaviour.nextRefundReceiptFen;
+    }
+    reply(res, 200, receipt);
   }
 
   /**

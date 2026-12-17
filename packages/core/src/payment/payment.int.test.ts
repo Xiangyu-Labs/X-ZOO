@@ -799,6 +799,30 @@ describe('PAY-014 — money for an attempt that was already closed', () => {
   });
 });
 
+describe('payment review and submission guards', () => {
+  it('holds a refunding trade for review rather than initiating fulfillment', async () => {
+    const started = await startedPayment();
+    gateway.markPaid(started.outTradeNo);
+    gateway.setTradeState(started.outTradeNo, 'REFUND');
+    const [attempt] = await attemptRows(started.orderId);
+    expect(await service.reconcileAttempt(racer(), attempt!.id)).toBe('unknown');
+    expect((await attemptRows(started.orderId))[0]).toMatchObject({
+      refundReviewRequired: true,
+      status: 'unknown',
+    });
+    expect((await orderRow(started.orderId)).status).toBe('pending_payment');
+  });
+  it('waits for an active submission before closing', async () => {
+    const started = await startedPayment();
+    await harness.ctx.db
+      .update(paymentAttempts)
+      .set({ sendingUntil: new Date(harness.clock.now().getTime() + 30_000) })
+      .where(eq(paymentAttempts.outTradeNo, started.outTradeNo));
+    expect(await service.closeOrderPayments(racer(), started.orderId)).toBe('unknown');
+    expect((await attemptRows(started.orderId))[0]!.status).toBe('submitted');
+  });
+});
+
 describe('PAY-010 — 支付失败 (PAYERROR) is closed at the gateway, like any close', () => {
   it('asks the gateway to close it, and answers closed only on its confirmation', async () => {
     const started = await startedPayment();

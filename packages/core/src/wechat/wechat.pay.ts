@@ -163,12 +163,8 @@ interface GatewayError {
 export const WECHAT_PAY_TIMEOUT_MS = 10_000;
 
 /** Business refusals the caller is expected to handle rather than retry blindly. */
-const NOT_FOUND_CODES = new Set([
-  'ORDER_NOT_EXIST', // v3: 查单、关单
-  'ORDERNOTEXIST', // v2 spelling, kept in case a gateway still answers with it
-  'RESOURCE_NOT_EXISTS', // v3: 退款查询
-  'REFUND_NOT_EXIST',
-]);
+const PAYMENT_MISSING = new Set(['ORDER_NOT_EXIST', 'ORDERNOTEXIST']);
+const REFUND_MISSING = new Set(['RESOURCE_NOT_EXISTS', 'REFUND_NOT_EXIST']);
 
 /** What staff must do about a refund the gateway refused, by its v3 code. */
 const REFUND_REFUSAL_MESSAGE: Record<string, string> = {
@@ -259,7 +255,8 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
     urlPath: string;
     body?: unknown;
     /** What to do with a verified business refusal. */
-    notFoundIsNull?: boolean;
+    missing?: 'payment' | 'refund';
+    close?: boolean;
   }): Promise<T | null> {
     requireConfigured(config);
     const body = args.body === undefined ? '' : JSON.stringify(args.body);
@@ -314,7 +311,10 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
 
     // 204 carries no body and therefore no signature to verify. Only `close`
     // answers this way, and a 204 *is* the gateway's confirmation.
-    if (response.status === 204) return null;
+    if (response.status === 204) {
+      if (args.close) return null;
+      throw new DomainError('PAYMENT_STATE_UNKNOWN', { details: { reason: 'unexpected-204' } });
+    }
 
     const verdict = verifySignedPayload({
       timestamp: response.headers.get('wechatpay-timestamp'),
@@ -344,10 +344,20 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
       throw new DomainError('PAYMENT_STATE_UNKNOWN', { details: { reason: 'malformed-json' } });
     }
 
-    if (response.status >= 200 && response.status < 300) return parsed as T;
+    if (response.status >= 200 && response.status < 300) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || args.close)
+        throw new DomainError('PAYMENT_STATE_UNKNOWN', { details: { reason: 'unexpected-reply' } });
+      return parsed as T;
+    }
 
     const error = (parsed ?? {}) as GatewayError;
-    if (args.notFoundIsNull && error.code && NOT_FOUND_CODES.has(error.code)) return null;
+    if (
+      response.status === 404 &&
+      args.missing &&
+      error.code &&
+      (args.missing === 'payment' ? PAYMENT_MISSING : REFUND_MISSING).has(error.code)
+    )
+      return null;
 
     // A 5xx leaves the state genuinely unknown; a 4xx is a decision the gateway
     // has made and stands by.
@@ -362,12 +372,22 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
   }
 
   function transactionOf(raw: Record<string, unknown>): GatewayTransaction {
+    if (
+      typeof raw.trade_state !== 'string' ||
+      !['SUCCESS', 'REFUND', 'NOTPAY', 'CLOSED', 'USERPAYING', 'PAYERROR'].includes(
+        raw.trade_state,
+      ) ||
+      ![raw.mchid, raw.appid, raw.out_trade_no].every((v) => typeof v === 'string' && v.length > 0)
+    )
+      throw new DomainError('PAYMENT_STATE_UNKNOWN', {
+        details: { reason: 'incomplete-transaction' },
+      });
     const amount = (raw.amount ?? {}) as { total?: number; payer_total?: number };
     const payer = (raw.payer ?? {}) as { openid?: string };
     return {
       outTradeNo: String(raw.out_trade_no ?? ''),
       transactionId: raw.transaction_id ? String(raw.transaction_id) : null,
-      tradeState: String(raw.trade_state ?? 'PAYERROR') as WechatTradeState,
+      tradeState: raw.trade_state as WechatTradeState,
       tradeStateDesc: String(raw.trade_state_desc ?? ''),
       totalFen: Number(amount.total ?? 0),
       payerTotalFen: Number(amount.payer_total ?? amount.total ?? 0),
@@ -379,6 +399,11 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
   }
 
   function refundOf(raw: Record<string, unknown>): GatewayRefund {
+    if (
+      typeof raw.status !== 'string' ||
+      !['SUCCESS', 'CLOSED', 'PROCESSING', 'ABNORMAL'].includes(raw.status)
+    )
+      throw new DomainError('PAYMENT_STATE_UNKNOWN', { details: { reason: 'incomplete-refund' } });
     const amount = (raw.amount ?? {}) as { refund?: number; total?: number };
     return {
       outRefundNo: String(raw.out_refund_no ?? ''),
@@ -458,7 +483,7 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
       const raw = await call<Record<string, unknown>>({
         method: 'GET',
         urlPath: `/v3/pay/transactions/out-trade-no/${encodeURIComponent(outTradeNo)}?mchid=${encodeURIComponent(config.mchId)}`,
-        notFoundIsNull: true,
+        missing: 'payment',
       });
       return raw ? transactionOf(raw) : null;
     },
@@ -467,6 +492,7 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
       // A 204 is the confirmation; anything else has already thrown. There is
       // no local "assume it closed" path — PAY-010 is exactly that defect.
       await call({
+        close: true,
         method: 'POST',
         urlPath: `/v3/pay/transactions/out-trade-no/${encodeURIComponent(outTradeNo)}/close`,
         body: { mchid: config.mchId },
@@ -502,7 +528,7 @@ export function createWechatPayClient(ctx: Ctx, config: WechatPayCredentials): W
       const raw = await call<Record<string, unknown>>({
         method: 'GET',
         urlPath: `/v3/refund/domestic/refunds/${encodeURIComponent(outRefundNo)}`,
-        notFoundIsNull: true,
+        missing: 'refund',
       });
       return raw ? refundOf(raw) : null;
     },

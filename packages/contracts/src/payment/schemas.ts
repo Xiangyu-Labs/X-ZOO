@@ -54,7 +54,12 @@ export const paymentExceptionStatus = z.enum([
 ]);
 export type PaymentExceptionStatus = z.infer<typeof paymentExceptionStatus>;
 
-export const capitalFlowKind = z.enum(['order_payment', 'order_refund', 'exception_refund']);
+export const capitalFlowKind = z.enum([
+  'order_payment',
+  'order_refund',
+  'exception_payment',
+  'exception_refund',
+]);
 export type CapitalFlowKind = z.infer<typeof capitalFlowKind>;
 
 export const capitalFlowDirection = z.enum(['in', 'out']);

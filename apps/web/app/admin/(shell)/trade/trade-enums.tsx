@@ -61,6 +61,7 @@ export const PAYMENT_EXCEPTION_STATUS: StatusMap<PaymentExceptionStatus> = {
 export const CAPITAL_FLOW_KIND: StatusMap<CapitalFlowKind> = {
   order_payment: { label: '订单收款', color: 'success' },
   order_refund: { label: '订单退款', color: 'orange' },
+  exception_payment: { label: '异常收款', color: 'orange' },
   exception_refund: { label: '异常退款', color: 'volcano' },
 };
 

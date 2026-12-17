@@ -171,6 +171,66 @@ export async function insertAttempt(tx: Tx, input: NewAttemptInput): Promise<Att
 }
 
 /** `creating|unknown → submitted`, recording what the gateway handed back. */
+/** Called with order and attempt locked; outlives the short claiming transaction. */
+export async function beginSubmission(tx: Tx, attempt: AttemptRow, now: Date): Promise<AttemptRow> {
+  const [row] = await tx
+    .update(paymentAttempts)
+    .set({
+      submissionVersion: attempt.submissionVersion + 1,
+      sendingUntil: new Date(now.getTime() + 60_000),
+      updatedAt: now,
+    })
+    .where(eq(paymentAttempts.id, attempt.id))
+    .returning();
+  return row!;
+}
+
+export async function releaseSubmission(tx: Tx, attempt: AttemptRow, now: Date) {
+  return conditionalUpdate(tx, paymentAttempts, {
+    where: and(
+      eq(paymentAttempts.id, attempt.id),
+      eq(paymentAttempts.submissionVersion, attempt.submissionVersion),
+    ),
+    set: { sendingUntil: null, updatedAt: now },
+  });
+}
+
+export async function claimAttemptCheck(db: DbOrTx, id: number, olderThan: Date, now: Date) {
+  return conditionalUpdate(db, paymentAttempts, {
+    where: and(
+      eq(paymentAttempts.id, id),
+      inArray(paymentAttempts.status, [...OPEN_ATTEMPT_STATUSES]),
+      lt(paymentAttempts.updatedAt, olderThan),
+    ),
+    set: { updatedAt: now },
+  });
+}
+
+export async function holdForRefundReview(tx: Tx, id: number) {
+  return conditionalUpdate(tx, paymentAttempts, {
+    where: and(
+      eq(paymentAttempts.id, id),
+      inArray(paymentAttempts.status, [...OPEN_ATTEMPT_STATUSES]),
+    ),
+    set: {
+      status: 'unknown',
+      refundReviewRequired: true,
+      lastResult: '微信订单转入退款，暂停履约并核对实际退款',
+    },
+  });
+}
+
+export async function claimExceptionCheck(db: DbOrTx, id: number, olderThan: Date, now: Date) {
+  return conditionalUpdate(db, paymentExceptions, {
+    where: and(
+      eq(paymentExceptions.id, id),
+      inArray(paymentExceptions.status, ['refunding', 'refund_unknown']),
+      lt(paymentExceptions.updatedAt, olderThan),
+    ),
+    set: { updatedAt: now },
+  });
+}
+
 export async function markAttemptSubmitted(
   tx: DbOrTx,
   id: number,
@@ -179,6 +239,7 @@ export async function markAttemptSubmitted(
   return conditionalUpdate(tx, paymentAttempts, {
     where: and(
       eq(paymentAttempts.id, id),
+      eq(paymentAttempts.refundReviewRequired, false),
       inArray(paymentAttempts.status, ['creating', 'submitted', 'unknown']),
     ),
     set: { status: 'submitted', prepayId: patch.prepayId, lastResult: patch.lastResult },
@@ -288,7 +349,7 @@ export async function listStaleAttempts(
         lt(paymentAttempts.updatedAt, args.olderThan),
       ),
     )
-    .orderBy(asc(paymentAttempts.updatedAt))
+    .orderBy(asc(paymentAttempts.updatedAt), asc(paymentAttempts.id))
     .limit(args.limit);
 }
 
@@ -562,7 +623,7 @@ export async function listUnsettledExceptions(
         lt(paymentExceptions.updatedAt, args.olderThan),
       ),
     )
-    .orderBy(asc(paymentExceptions.updatedAt))
+    .orderBy(asc(paymentExceptions.updatedAt), asc(paymentExceptions.id))
     .limit(args.limit);
 }
 
@@ -571,7 +632,7 @@ export async function listUnsettledExceptions(
 // ---------------------------------------------------------------------------
 
 export interface NewCapitalFlowInput {
-  kind: 'order_payment' | 'order_refund' | 'exception_refund';
+  kind: 'order_payment' | 'order_refund' | 'exception_payment' | 'exception_refund';
   reference: string;
   direction: 'in' | 'out';
   amount: string;

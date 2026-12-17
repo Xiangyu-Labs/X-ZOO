@@ -293,8 +293,9 @@ const callbackRows = () => harness.ctx.db.select().from(paymentCallbacks);
 const exceptionRows = () => harness.ctx.db.select().from(paymentExceptions);
 const effectRows = (eventType: string) =>
   harness.ctx.db.select().from(effectsTable).where(eq(effectsTable.eventType, eventType));
-const flowRows = (kind: 'order_payment' | 'exception_refund' | 'order_refund') =>
-  harness.ctx.db.select().from(capitalFlows).where(eq(capitalFlows.kind, kind));
+const flowRows = (
+  kind: 'order_payment' | 'exception_payment' | 'exception_refund' | 'order_refund',
+) => harness.ctx.db.select().from(capitalFlows).where(eq(capitalFlows.kind, kind));
 
 // ---------------------------------------------------------------------------
 // PAY-007 — the same notification, delivered many times
@@ -572,6 +573,9 @@ describe('PAY-011 — a late callback after the payment was closed', () => {
     expect(exceptions[0]!.reason).toBe('cancelled_order_payment');
     expect(exceptions[0]!.status).toBe('open');
     expect(exceptions[0]!.paidAmount).toBe(started.amount);
+    expect(await flowRows('exception_payment')).toMatchObject([
+      { direction: 'in', amount: started.amount },
+    ]);
 
     // The order is untouched and the money was never booked as a payment.
     const order = await orderRow(started.orderId);

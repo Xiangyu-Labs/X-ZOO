@@ -32,6 +32,7 @@ import { installFulfilmentHooks } from '../order';
 import { handleTransactionNotify, paymentConfig, startPayment } from '../payment';
 import { wechatConfig } from '../wechat';
 import { refundAftersalePolicy, refundConfig } from './refund.config';
+import { reconcileStaleRefunds } from './refund.jobs';
 import * as repo from './refund.repo';
 import * as admin from './refund.admin';
 import * as service from './refund.service';
@@ -716,6 +717,68 @@ describe('REFUND-001 — there is no original channel to send it back through', 
 // ---------------------------------------------------------------------------
 // REFUND-004 — the restock fails
 // ---------------------------------------------------------------------------
+
+describe('refund submission and reconciliation guards', () => {
+  it('checks a synchronous receipt before booking money and later reconciles the same number', async () => {
+    const order = await paidOrder();
+    const id = await approvedRefund(order, 1);
+    gateway.behaviour.refundStatus = 'SUCCESS';
+    gateway.behaviour.nextRefundReceiptFen = 1;
+    expect((await service.executeRefund(racer(), id)).status).toBe('unknown');
+    expect((await refundRow(id)).lastError).toContain('网关退款金额');
+    expect(await flowRows('order_refund')).toHaveLength(0);
+    expect(releases).toHaveLength(0);
+    harness.clock.set(new Date(Date.parse(NOW) + 120_000).toISOString());
+    expect((await service.reconcileRefund(racer(), id)).status).toBe('succeeded');
+    expect(await flowRows('order_refund')).toHaveLength(1);
+  });
+
+  it('retains the reservation when a gateway has not indexed the submission yet', async () => {
+    const order = await paidOrder();
+    const id = await approvedRefund(order, 1);
+    await service.executeRefund(racer(), id);
+    const number = (await refundRow(id)).outRefundNo;
+    const receipt = gateway.refunds.get(number)!;
+    gateway.refunds.delete(number);
+    expect((await service.reconcileRefund(racer(), id)).status).toBe('unknown');
+    expect((await refundRow(id)).status).toBe('unknown');
+    gateway.refunds.set(number, receipt);
+    gateway.markRefunded(number, 'SUCCESS');
+    expect((await service.reconcileRefund(racer(), id)).status).toBe('succeeded');
+    expect(await flowRows('order_refund')).toHaveLength(1);
+  });
+
+  it('holds requests under a different merchant without contacting the gateway', async () => {
+    const order = await paidOrder();
+    const id = await approvedRefund(order, 1);
+    await service.executeRefund(racer(), id);
+    const row = await refundRow(id);
+    await harness.ctx.db
+      .update(refunds)
+      .set({ requestContext: { ...row.requestContext!, mchId: 'previous-merchant' } })
+      .where(eq(refunds.id, id));
+    const calls = gateway.calls.length;
+    expect((await service.executeRefund(racer(), id)).status).toBe('unknown');
+    expect((await service.reconcileRefund(racer(), id)).status).toBe('unknown');
+    expect(gateway.calls).toHaveLength(calls);
+    expect((await refundRow(id)).lastError).toContain('商户');
+  });
+
+  it('moves the sweep past a processing page without querying a newly submitted refund', async () => {
+    const first = await approvedRefund(await paidOrder(), 1);
+    const second = await approvedRefund(await paidOrder(), 1);
+    harness.clock.set(new Date(Date.parse(NOW) + 30 * 60_000).toISOString());
+    await service.executeRefund(racer(), first);
+    await service.executeRefund(racer(), second);
+    gateway.markRefunded((await refundRow(second)).outRefundNo, 'SUCCESS');
+    const sweep = () => reconcileStaleRefunds(racer(), { limit: 1 });
+    expect((await sweep()).examined).toBe(0);
+    harness.clock.set(new Date(Date.parse(NOW) + 60 * 60_000).toISOString());
+    expect((await sweep()).processing).toBe(1);
+    expect((await sweep()).succeeded).toBe(1);
+    expect((await refundRow(first)).status).toBe('processing');
+  });
+});
 
 describe('REFUND-004 — a restock that fails never loses the money', () => {
   /**

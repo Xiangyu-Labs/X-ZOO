@@ -2,6 +2,8 @@ import type { Ctx } from '../kernel/context';
 import { closeOrderPayments, reconcileAttempt, recheckException } from './payment.service';
 import {
   listExpiredUnpaidOrders,
+  claimAttemptCheck,
+  claimExceptionCheck,
   listStaleAttempts,
   listUnsettledExceptions,
 } from './payment.repo';
@@ -67,6 +69,7 @@ export async function reconcileStalePayments(
   });
 
   for (const attempt of attempts) {
+    if (!(await claimAttemptCheck(ctx.db, attempt.id, olderThan, ctx.clock.now())).won) continue;
     report.examined += 1;
     try {
       const state = await reconcileAttempt(ctx, attempt.id);
@@ -131,6 +134,7 @@ export async function recheckExceptionRefunds(
   });
 
   for (const row of rows) {
+    if (!(await claimExceptionCheck(ctx.db, row.id, olderThan, ctx.clock.now())).won) continue;
     report.examined += 1;
     if (row.refundNo === null) continue;
     try {

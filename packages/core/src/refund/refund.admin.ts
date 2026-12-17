@@ -352,6 +352,7 @@ export async function adminReceiveReturn(
 
     const { won } = await repo.transitionRefund(tx, id, ['approved'], 'processing', {
       returnStage: 'received',
+      updatedAt: ctx.clock.now(),
       ...(input.remark === undefined ? {} : { adminRemark: input.remark }),
     });
     if (!won) throw new DomainError('REFUND_NOT_ACTIONABLE', { details: { status: row.status } });

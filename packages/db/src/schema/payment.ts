@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -100,6 +101,11 @@ export const paymentAttempts = pgTable(
     context: jsonb().$type<PaymentContext>().notNull().default(emptyJsonObject),
     // --- mutable state -----------------------------------------------------
     status: paymentAttemptsStatus().notNull().default('creating'),
+    /** A create can outlive its claiming transaction. Fence stale replies and negative queries. */
+    refundReviewRequired: boolean('refund_review_required').notNull().default(false),
+    submissionVersion: integer().notNull().default(0),
+    sendingUntil: instant(),
+
     /** The gateway's own transaction id. Set once, never overwritten. */
     transactionId: varchar({ length: 64 }),
     /** Prepay handle returned by the gateway; the client needs it to invoke the SDK. */
@@ -279,6 +285,7 @@ export type NewPaymentException = typeof paymentExceptions.$inferInsert;
 export const capitalFlowsKind = pgEnum('capital_flows_kind', [
   'order_payment',
   'order_refund',
+  'exception_payment',
   'exception_refund',
 ]);
 

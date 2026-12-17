@@ -154,65 +154,78 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
   const now = ctx.clock.now();
 
   // --- transaction 1: claim or replay the attempt --------------------------
-  const claim = await ctx.withTx(async (tx) => {
-    const order = await repo.lockOrderForPayment(tx, input.orderId);
-    if (!order || order.deletedAt !== null || order.userId !== userId) {
-      throw new DomainError('PAYMENT_ORDER_NOT_FOUND');
-    }
-    if (order.status === 'cancelled' || order.status === 'refunded') {
-      throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
-    }
-    if (order.status !== 'pending_payment') {
-      // Paid, shipped, received, completed: the money is already in.
-      return { alreadyPaid: true as const, order };
-    }
-    if (order.payExpiresAt !== null && order.payExpiresAt.getTime() <= now.getTime()) {
-      throw new DomainError('PAYMENT_ORDER_EXPIRED');
-    }
-    if (Money.parse(order.payableAmount).isZero()) {
-      // Checkout settles these itself; one placed before it did lands here.
-      // There is no attempt to hand back, so it answers like any paid order.
-      await settleZeroAmountOrder(tx, ctx, order.id);
-      return { alreadyPaid: true as const, order };
-    }
+  const tryClaim = () =>
+    ctx.withTx(async (tx) => {
+      const order = await repo.lockOrderForPayment(tx, input.orderId);
+      if (!order || order.deletedAt !== null || order.userId !== userId) {
+        throw new DomainError('PAYMENT_ORDER_NOT_FOUND');
+      }
+      if (order.status === 'cancelled' || order.status === 'refunded') {
+        throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
+      }
+      if (order.status !== 'pending_payment') {
+        // Paid, shipped, received, completed: the money is already in.
+        return { alreadyPaid: true as const, order };
+      }
+      if (order.payExpiresAt !== null && order.payExpiresAt.getTime() <= now.getTime()) {
+        throw new DomainError('PAYMENT_ORDER_EXPIRED');
+      }
+      if (Money.parse(order.payableAmount).isZero()) {
+        // Checkout settles these itself; one placed before it did lands here.
+        // There is no attempt to hand back, so it answers like any paid order.
+        await settleZeroAmountOrder(tx, ctx, order.id);
+        return { alreadyPaid: true as const, order };
+      }
 
-    const context: PaymentContext = {
-      tradeType: input.channel === 'wechat_h5' ? 'MWEB' : 'JSAPI',
-      notifyUrl: NOTIFY_PATHS.transaction,
-      description: describe(order.orderNo),
-      ...(openid === null ? {} : { openid }),
-      ...(input.returnUrl === undefined ? {} : { extra: { returnUrl: input.returnUrl } }),
-    };
+      const context: PaymentContext = {
+        tradeType: input.channel === 'wechat_h5' ? 'MWEB' : 'JSAPI',
+        notifyUrl: NOTIFY_PATHS.transaction,
+        description: describe(order.orderNo),
+        ...(openid === null ? {} : { openid }),
+        ...(input.returnUrl === undefined ? {} : { extra: { returnUrl: input.returnUrl } }),
+      };
 
-    const existing = await repo.lockOpenAttempt(tx, input.orderId);
-    if (existing)
+      const existing = await repo.lockOpenAttempt(tx, input.orderId);
+      const current =
+        existing ??
+        (await repo.insertAttempt(tx, {
+          orderId: order.id,
+          outTradeNo: generateOutTradeNo(ctx.clock),
+          channel: dbChannel(input.channel),
+          mchId: runtime.mchId,
+          appId,
+          amount: order.payableAmount,
+          payerUserId: userId,
+          context,
+        })) ??
+        (await repo.lockOpenAttempt(tx, input.orderId));
+      if (!current) throw new DomainError('PAYMENT_ATTEMPT_CONFLICT');
+      reuse(current, input, runtime, appId, userId, order.payableAmount, openid);
+      // Only replay already issued, still-valid credentials for this frozen payer.
+      if (
+        current.status === 'submitted' &&
+        current.prepayId &&
+        input.channel !== 'wechat_h5' &&
+        current.createdAt.getTime() + runtime.expiryMinutes * 60_000 > now.getTime()
+      ) {
+        return { alreadyPaid: false as const, order, attempt: current, cached: true };
+      }
+      if (inFlight(current, ctx.clock.now())) return null;
       return {
         alreadyPaid: false as const,
         order,
-        attempt: reuse(existing, input, runtime, appId, userId, order.payableAmount),
+        attempt: await repo.beginSubmission(tx, current, ctx.clock.now()),
+        cached: false,
       };
-
-    const inserted = await repo.insertAttempt(tx, {
-      orderId: order.id,
-      outTradeNo: generateOutTradeNo(ctx.clock),
-      channel: dbChannel(input.channel),
-      mchId: runtime.mchId,
-      appId,
-      amount: order.payableAmount,
-      payerUserId: userId,
-      context,
     });
-    if (inserted) return { alreadyPaid: false as const, order, attempt: inserted };
 
-    // Lost the insert race against another tap. The winner's row is the truth.
-    const winner = await repo.lockOpenAttempt(tx, input.orderId);
-    if (!winner) throw new DomainError('PAYMENT_ATTEMPT_CONFLICT');
-    return {
-      alreadyPaid: false as const,
-      order,
-      attempt: reuse(winner, input, runtime, appId, userId, order.payableAmount),
-    };
-  });
+  // A second tap may share a JSAPI prepay id. Never wait holding the order lock.
+  let claim = await tryClaim();
+  for (let waitMs = 25; !claim && waitMs <= 800; waitMs *= 2) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    claim = await tryClaim();
+  }
+  if (!claim) throw new DomainError('PAYMENT_ATTEMPT_CONFLICT');
 
   if (claim.alreadyPaid) {
     const paid = await repo.findPaidAttempt(ctx.db, input.orderId);
@@ -221,7 +234,24 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
   }
 
   const attempt = claim.attempt;
-  const expiresAt = expiryOf(claim.order.payExpiresAt, now, runtime.expiryMinutes);
+  const expiresAt = expiryOf(
+    claim.order.payExpiresAt,
+    claim.cached ? attempt.createdAt : now,
+    runtime.expiryMinutes,
+  );
+  if (claim.cached && attempt.prepayId) {
+    return intentOf(attempt, {
+      jsapi: runtime.client.jsapiPayParams({ appId: attempt.appId, prepayId: attempt.prepayId }),
+      h5Url: null,
+      alreadyPaid: false,
+      expiresAt,
+    });
+  }
+  const paidIntent = () =>
+    intentOf(
+      { ...attempt, status: 'paid' },
+      { jsapi: null, h5Url: null, alreadyPaid: true, expiresAt: null },
+    );
 
   // --- the gateway call, outside any transaction ---------------------------
   const create = {
@@ -236,11 +266,11 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
     if (input.channel === 'wechat_h5') {
       const { h5Url } = await runtime.client.createH5Transaction({
         ...create,
-        ...(input.returnUrl === undefined ? {} : { returnUrl: input.returnUrl }),
+        ...(typeof attempt.context.extra?.['returnUrl'] === 'string'
+          ? { returnUrl: attempt.context.extra['returnUrl'] }
+          : {}),
       });
-      await ctx.withTx((tx) =>
-        repo.markAttemptSubmitted(tx, attempt.id, { prepayId: null, lastResult: 'h5 created' }),
-      );
+      if (await finishSubmission(ctx, attempt, null)) return paidIntent();
       return intentOf(
         { ...attempt, status: 'submitted' },
         {
@@ -252,11 +282,10 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
       );
     }
 
-    if (openid === null) throw new DomainError('PAYMENT_OPENID_REQUIRED');
-    const { prepayId } = await runtime.client.createJsapiTransaction({ ...create, openid });
-    await ctx.withTx((tx) =>
-      repo.markAttemptSubmitted(tx, attempt.id, { prepayId, lastResult: 'jsapi created' }),
-    );
+    const payer = attempt.context.openid;
+    if (!payer) throw new DomainError('PAYMENT_OPENID_REQUIRED');
+    const { prepayId } = await runtime.client.createJsapiTransaction({ ...create, openid: payer });
+    if (await finishSubmission(ctx, attempt, prepayId)) return paidIntent();
     const jsapi = runtime.client.jsapiPayParams({ appId: attempt.appId, prepayId });
     return intentOf(
       { ...attempt, status: 'submitted' },
@@ -268,9 +297,45 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
       },
     );
   } catch (error) {
-    await recordCreateFailure(ctx, attempt.id, error);
+    await recordCreateFailure(ctx, attempt, error);
     throw error;
   }
+}
+
+function inFlight(row: repo.AttemptRow, now: Date): boolean {
+  return row.sendingUntil !== null && row.sendingUntil > now;
+}
+
+/** A late gateway reply never revives a closed attempt or replaces a newer send. */
+async function finishSubmission(
+  ctx: Ctx,
+  attempt: repo.AttemptRow,
+  prepayId: string | null,
+): Promise<boolean> {
+  return ctx.withTx(async (tx) => {
+    const current = await repo.lockAttemptByOutTradeNo(tx, attempt.outTradeNo);
+    if (current?.status === 'paid') return true;
+    if (
+      !current ||
+      current.refundReviewRequired ||
+      current.submissionVersion !== attempt.submissionVersion ||
+      !inFlight(current, ctx.clock.now())
+    ) {
+      throw new DomainError('PAYMENT_ATTEMPT_CONFLICT');
+    }
+    const order = await repo.findOrderForPayment(tx, attempt.orderId);
+    if (!order || order.status !== 'pending_payment' || order.deletedAt !== null)
+      throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
+    if (order.payExpiresAt !== null && order.payExpiresAt <= ctx.clock.now())
+      throw new DomainError('PAYMENT_ORDER_EXPIRED');
+    const result = await repo.markAttemptSubmitted(tx, attempt.id, {
+      prepayId,
+      lastResult: prepayId ? 'jsapi created' : 'h5 created',
+    });
+    if (!result.won) throw new DomainError('PAYMENT_ATTEMPT_CONFLICT');
+    await repo.releaseSubmission(tx, attempt, ctx.clock.now());
+    return false;
+  });
 }
 
 /**
@@ -286,8 +351,9 @@ function reuse(
   appId: string,
   userId: number,
   payableAmount: string,
+  openid: string | null,
 ): repo.AttemptRow {
-  if (existing.status === 'closing') {
+  if (existing.status === 'closing' || existing.refundReviewRequired) {
     throw new DomainError('PAYMENT_ATTEMPT_CONFLICT', {
       details: { outTradeNo: existing.outTradeNo, status: existing.status },
     });
@@ -297,6 +363,7 @@ function reuse(
     existing.mchId === runtime.mchId &&
     existing.appId === appId &&
     existing.payerUserId === userId &&
+    (existing.context.openid ?? null) === openid &&
     Money.parse(existing.amount).eq(Money.parse(payableAmount));
   if (!same) {
     throw new DomainError('PAYMENT_ATTEMPT_CONFLICT', {
@@ -315,14 +382,18 @@ function reuse(
  * to release is the *only* safe answer when the gateway may have accepted the
  * order we just sent it (PAYC-002).
  */
-async function recordCreateFailure(ctx: Ctx, attemptId: number, error: unknown): Promise<void> {
+async function recordCreateFailure(
+  ctx: Ctx,
+  attempt: repo.AttemptRow,
+  error: unknown,
+): Promise<void> {
   const refused = error instanceof DomainError && error.code === 'PAYMENT_GATEWAY_REFUSED';
   const message = error instanceof Error ? error.message : String(error);
-  await ctx.withTx((tx) =>
-    refused
-      ? repo.markAttemptFailed(tx, attemptId, `create refused: ${message}`)
-      : repo.markAttemptUnknown(tx, attemptId, `create unknown: ${message}`),
-  );
+  await ctx.withTx(async (tx) => {
+    if (!(await repo.releaseSubmission(tx, attempt, ctx.clock.now())).won) return;
+    if (refused) await repo.markAttemptFailed(tx, attempt.id, `create refused: ${message}`);
+    else await repo.markAttemptUnknown(tx, attempt.id, `create unknown: ${message}`);
+  });
 }
 
 async function resolveOpenid(
@@ -476,6 +547,8 @@ export async function settlePayment(
     });
   }
 
+  if (attempt.refundReviewRequired)
+    return { kind: 'exception', exceptionId: null, reason: 'refund_review_required' };
   if (attempt.status === 'paid') {
     // The same money twice is a replay; different money on a paid attempt is a
     // second real payment, which is a refund case, not a no-op.
@@ -730,6 +803,20 @@ async function exception(
     (await repo.findExceptionByTransaction(tx, input.facts.mchId, input.facts.transactionId));
 
   if (row) {
+    // Cash received is distinct from sales revenue; the refund is a separate movement.
+    await repo.insertCapitalFlow(tx, {
+      kind: 'exception_payment',
+      reference: String(row.id),
+      direction: 'in',
+      amount: row.paidAmount,
+      orderId: row.orderId,
+      userId: null,
+      mchId: row.mchId,
+      transactionId: row.transactionId,
+      note: '异常支付收款',
+      occurredAt: input.facts.successTime,
+    });
+
     ctx.logger.warn(
       {
         reason: input.reason,
@@ -1059,7 +1146,18 @@ async function closeAttempt(ctx: Ctx, attempt: repo.AttemptRow): Promise<Payment
     return 'unknown';
   }
 
-  await ctx.withTx((tx) => repo.markAttemptClosing(tx, attempt.id, 'closing requested'));
+  const canClose = await ctx.withTx(async (tx) => {
+    const locked = await repo.lockAttemptByOutTradeNo(tx, attempt.outTradeNo);
+    if (
+      !locked ||
+      locked.refundReviewRequired ||
+      locked.submissionVersion !== attempt.submissionVersion ||
+      inFlight(locked, ctx.clock.now())
+    )
+      return false;
+    return (await repo.markAttemptClosing(tx, attempt.id, 'closing requested')).won;
+  });
+  if (!canClose) return settledState(await repo.findAttempt(ctx.db, attempt.id));
 
   try {
     await runtime.client.closeTransaction(attempt.outTradeNo);
@@ -1076,13 +1174,29 @@ async function closeAttempt(ctx: Ctx, attempt: repo.AttemptRow): Promise<Payment
     return 'unknown';
   }
 
-  await ctx.withTx((tx) =>
-    repo.markAttemptClosed(tx, attempt.id, {
+  return confirmClosed(ctx, attempt, 'closed: gateway confirmed');
+}
+
+async function confirmClosed(
+  ctx: Ctx,
+  attempt: repo.AttemptRow,
+  lastResult: string,
+): Promise<PaymentState> {
+  return ctx.withTx(async (tx) => {
+    const locked = await repo.lockAttemptByOutTradeNo(tx, attempt.outTradeNo);
+    if (
+      !locked ||
+      locked.refundReviewRequired ||
+      locked.submissionVersion !== attempt.submissionVersion ||
+      inFlight(locked, ctx.clock.now())
+    )
+      return settledState(locked);
+    const result = await repo.markAttemptClosed(tx, attempt.id, {
       confirmedAt: ctx.clock.now(),
-      lastResult: 'closed: gateway confirmed',
-    }),
-  );
-  return 'closed';
+      lastResult,
+    });
+    return result.won ? 'closed' : settledState(locked);
+  });
 }
 
 function messageOf(error: unknown): string {
@@ -1172,6 +1286,7 @@ export async function reconcileAttempt(
   if (!attempt) throw new DomainError('PAYMENT_ATTEMPT_NOT_FOUND');
   if (attempt.status === 'paid') return 'paid';
   if (attempt.status === 'closed' || attempt.status === 'failed') return 'closed';
+  if (attempt.refundReviewRequired || inFlight(attempt, ctx.clock.now())) return 'unknown';
 
   const runtime = await paymentRuntime(ctx);
   if (!runtime.client.configured) return 'unknown';
@@ -1192,17 +1307,23 @@ export async function reconcileAttempt(
 
   // A confirmed "no such order" is a confirmed negative: the gateway never took
   // it, so nothing can arrive under this number ever again.
-  if (remote === null) {
+  if (remote === null) return confirmClosed(ctx, attempt, 'closed: gateway has no such order');
+  if (
+    remote.mchId !== attempt.mchId ||
+    remote.appId !== attempt.appId ||
+    remote.outTradeNo !== attempt.outTradeNo
+  ) {
     await ctx.withTx((tx) =>
-      repo.markAttemptClosed(tx, attempt.id, {
-        confirmedAt: ctx.clock.now(),
-        lastResult: 'closed: gateway has no such order',
-      }),
+      repo.markAttemptUnknown(tx, attempt.id, '查单对应的商户、应用或订单不符，请人工核对'),
     );
-    return 'closed';
+    return 'unknown';
   }
-
-  if (remote.tradeState === 'SUCCESS' || remote.tradeState === 'REFUND') {
+  if (remote.tradeState === 'REFUND') {
+    await ctx.withTx((tx) => repo.holdForRefundReview(tx, attempt.id));
+    ctx.logger.warn({ attemptId: attempt.id }, '微信订单转入退款，待人工核对');
+    return 'unknown';
+  }
+  if (remote.tradeState === 'SUCCESS') {
     const transactionId = stringOrNull(remote.transactionId);
     if (transactionId === null) {
       await ctx.withTx((tx) =>
@@ -1227,7 +1348,7 @@ export async function reconcileAttempt(
         payerTotalFen: wholeFen(remote.payerTotalFen),
         payerOpenid: remote.openid,
         successTime: parseInstant(remote.successTime, ctx.clock.now()),
-        mchId: remote.mchId || runtime.mchId,
+        mchId: remote.mchId,
         source: 'query',
       });
       const after = await repo.findAttempt(tx, attempt.id);
@@ -1255,15 +1376,8 @@ export async function reconcileAttempt(
     return 'unknown';
   }
 
-  if (remote.tradeState === 'CLOSED') {
-    await ctx.withTx((tx) =>
-      repo.markAttemptClosed(tx, attempt.id, {
-        confirmedAt: ctx.clock.now(),
-        lastResult: `closed: gateway says ${remote.tradeState}`,
-      }),
-    );
-    return 'closed';
-  }
+  if (remote.tradeState === 'CLOSED')
+    return confirmClosed(ctx, attempt, 'closed: gateway says CLOSED');
 
   // NOTPAY / USERPAYING, or a PAYERROR whose close was just refused: still
   // collectible. Nothing may be released.

@@ -34,7 +34,12 @@ import {
   recordCapitalFlow,
   type WebhookResult,
 } from '../payment';
-import { REFUND_NO_ANSWER, refundEndedMessage, refundRefusalMessage } from '../wechat';
+import {
+  REFUND_NO_ANSWER,
+  type GatewayRefund,
+  refundEndedMessage,
+  refundRefusalMessage,
+} from '../wechat';
 import { refundConfig } from './refund.config';
 import { REFUND_EXCEPTION_EVENT } from './refund.notifications';
 import * as repo from './refund.repo';
@@ -687,7 +692,15 @@ export interface ExecuteResult {
  * and the settlement is a conditional update that a racing refund notification
  * simply wins instead.
  */
+const processing: ExecuteResult = { status: 'processing', message: '退款处理中' };
+const merchantMismatch: RefundExceptionReason = {
+  code: 'merchant_mismatch',
+  message: '与原支付商户不符，暂停退款并等待人工核对',
+};
+
 export async function executeRefund(ctx: Ctx, refundId: number): Promise<ExecuteResult> {
+  const client = await payClient(ctx);
+
   const claim = await ctx.withTx(async (tx) => {
     const row = await repo.lockRefund(tx, refundId);
     if (!row) throw new DomainError('REFUND_NOT_FOUND');
@@ -722,6 +735,15 @@ export async function executeRefund(ctx: Ctx, refundId: number): Promise<Execute
     // or a second payment attempt cannot redirect a refund already in flight.
     const context = row.requestContext ?? (await freezeContext(tx, row));
     if (context === null) throw new DomainError('REFUND_NO_ORIGINAL_PAYMENT');
+    if (row.sendingUntil && row.sendingUntil > ctx.clock.now()) return { blocked: processing };
+    if (!client.configured) throw new DomainError('PAYMENT_NOT_CONFIGURED');
+    if (context.mchId !== client.mchId) {
+      await raiseRefundException(tx, ctx, row, merchantMismatch);
+      return { blocked: { status: 'unknown' as const, message: merchantMismatch.message } };
+    }
+    const submissionVersion = row.submissionVersion + 1;
+    const now = ctx.clock.now();
+
     if (!Money.parse(context.refundAmount).eq(Money.parse(row.amount))) {
       // A retry that disagrees with what was frozen is refused, not corrected:
       // the frozen amount is the one WeChat may already have seen (REFUND-005).
@@ -735,20 +757,24 @@ export async function executeRefund(ctx: Ctx, refundId: number): Promise<Execute
       refundId,
       ['approved', 'processing', 'unknown', 'failed'],
       'processing',
-      { requestContext: context, ...NO_PROBLEM },
+      {
+        requestContext: context,
+        submissionVersion,
+        sendingUntil: new Date(now.getTime() + 60_000),
+        updatedAt: now,
+        ...NO_PROBLEM,
+      },
       'retry',
     );
     if (!won) throw new DomainError('REFUND_NOT_ACTIONABLE', { details: { status: row.status } });
     refuseShippedLines(refusedLines);
-    return { ...row, requestContext: context };
+    return { ...row, requestContext: context, submissionVersion };
   });
 
   if (claim === null) return { status: 'succeeded', message: '已退款' };
+  if ('blocked' in claim) return claim.blocked;
   const context = claim.requestContext;
   if (context === null) throw new DomainError('REFUND_NO_ORIGINAL_PAYMENT');
-
-  const client = await payClient(ctx);
-  if (!client.configured) throw new DomainError('PAYMENT_NOT_CONFIGURED');
 
   try {
     const gateway = await client.createRefund({
@@ -760,40 +786,29 @@ export async function executeRefund(ctx: Ctx, refundId: number): Promise<Execute
       reason: claim.reason ?? '售后退款',
     });
 
-    if (gateway.status === 'SUCCESS') {
-      await ctx.withTx((tx) =>
-        settleRefundSucceeded(tx, ctx, refundId, {
-          gatewayRefundId: gateway.refundId,
-          source: 'refund api',
-        }),
-      );
-      return { status: 'succeeded', message: '退款成功' };
-    }
-
-    if (gateway.status === 'PROCESSING') {
-      // WeChat will tell us in a callback; the sweep asks if it never does.
-      await ctx.withTx((tx) =>
-        repo.transitionRefund(tx, refundId, ['processing'], 'processing', {
-          gatewayRefundId: gateway.refundId,
-        }),
-      );
-      return { status: 'processing', message: '退款处理中' };
-    }
-
-    const ended = gatewayStatusProblem(gateway.status);
-    await ctx.withTx((tx) => failRefund(tx, ctx, refundId, ended));
-    return { status: 'failed', message: ended.summary };
+    return await applyGatewayReply(ctx, claim, gateway, 'refund api');
   } catch (error) {
     // A refusal is an answer: the gateway did not take the money, so the request
     // becomes retryable. Anything else is silence, and silence restores nothing.
     const refused =
       error instanceof DomainError && error.code === 'PAYMENT_GATEWAY_REFUSED' ? error : null;
-    await ctx.withTx(async (tx) => {
+    const superseded = await ctx.withTx(async (tx) => {
+      const fresh = await repo.lockRefund(tx, refundId);
+      if (
+        !fresh ||
+        fresh.submissionVersion !== claim.submissionVersion ||
+        fresh.status !== 'processing'
+      )
+        return fresh?.status === 'succeeded'
+          ? { status: 'succeeded' as const, message: '已退款' }
+          : processing;
       if (refused) {
         await failRefund(tx, ctx, refundId, refusalProblem(refused));
         return;
       }
       const { won } = await repo.transitionRefund(tx, refundId, ['processing'], 'unknown', {
+        sendingUntil: null,
+        updatedAt: ctx.clock.now(),
         lastError: messageOf(error),
         lastErrorSummary: NO_ANSWER,
       });
@@ -808,6 +823,7 @@ export async function executeRefund(ctx: Ctx, refundId: number): Promise<Execute
         });
       }
     });
+    if (superseded) return superseded;
     ctx.logger.error({ err: error, refundId, refused: refused !== null }, 'refund submit failed');
     return refused
       ? { status: 'failed', message: refundRefusalMessage(refused) }
@@ -887,6 +903,8 @@ export async function settleRefundSucceeded(
     'succeeded',
     {
       succeededAt: now,
+      sendingUntil: null,
+      updatedAt: now,
       refundedAmount: row.amount,
       gatewayRefundId: facts.gatewayRefundId,
       ...NO_PROBLEM,
@@ -1052,6 +1070,8 @@ async function failRefund(
     'failed',
     {
       failedAt: ctx.clock.now(),
+      sendingUntil: null,
+      updatedAt: ctx.clock.now(),
       lastError: problem.raw.slice(0, 500),
       lastErrorSummary: problem.summary.slice(0, 500),
     },
@@ -1164,42 +1184,119 @@ export async function reconcileRefund(ctx: Ctx, refundId: number): Promise<Execu
   const client = await payClient(ctx);
   if (!client.configured) throw new DomainError('PAYMENT_NOT_CONFIGURED');
 
+  if (!row.requestContext || (row.sendingUntil && row.sendingUntil > ctx.clock.now()))
+    return processing;
+  if (client.mchId !== row.requestContext.mchId) {
+    await ctx.withTx(async (tx) => {
+      const current = await repo.lockRefund(tx, row.id);
+      if (
+        current &&
+        current.status !== 'succeeded' &&
+        current.submissionVersion === row.submissionVersion
+      )
+        await raiseRefundException(tx, ctx, current, merchantMismatch);
+    });
+    return { status: 'unknown', message: merchantMismatch.message };
+  }
   const gateway = await client.queryRefund(row.outRefundNo);
-  if (gateway === null) {
-    // The gateway never took it, so the request becomes executable again under
-    // the same number rather than sitting in `unknown` forever.
-    const missing = {
-      raw: 'gateway has no such refund',
-      summary: '微信支付查不到这笔退款，可以点「重试」重新发起',
-    };
-    await ctx.withTx((tx) => failRefund(tx, ctx, refundId, missing));
-    return { status: 'failed', message: missing.summary };
-  }
+  return applyGatewayReply(ctx, row, gateway, 'query');
+}
 
-  if (gateway.status === 'SUCCESS') {
-    // The query path reads the amount exactly as the webhook does.
-    const frozenFen = Money.parse(row.amount).fen;
-    if (gateway.refundFen !== frozenFen) {
-      await ctx.withTx(async (tx) => {
-        const locked = await repo.lockRefund(tx, refundId);
-        if (!locked || locked.status === 'succeeded') return;
-        await raiseRefundException(tx, ctx, locked, amountMismatch(gateway.refundFen, frozenFen));
-      });
-      return { status: 'unknown', message: '网关退款金额与退款单不符，待人工核对' };
+type Receipt = {
+  outRefundNo: string;
+  refundId: string | null;
+  transactionId: string | null;
+  outTradeNo: string | null;
+  refundFen: number | null;
+  totalFen: number | null;
+};
+
+function receiptProblem(row: repo.RefundRow, receipt: Receipt): RefundExceptionReason | null {
+  const frozenFen = Money.parse(row.amount).fen;
+  if (receipt.refundFen !== frozenFen) return amountMismatch(receipt.refundFen, frozenFen);
+  const context = row.requestContext;
+  if (
+    !context ||
+    !receipt.refundId ||
+    (row.gatewayRefundId !== null && row.gatewayRefundId !== receipt.refundId) ||
+    row.outRefundNo !== receipt.outRefundNo ||
+    context.outTradeNo !== receipt.outTradeNo ||
+    context.transactionId !== receipt.transactionId ||
+    Money.parse(context.totalAmount).fen !== receipt.totalFen ||
+    Money.parse(context.refundAmount).fen !== frozenFen
+  ) {
+    return { code: 'identity_mismatch', message: '网关退款凭证和冻结交易不一致，待人工核对' };
+  }
+  return null;
+}
+
+async function settleReceipt(
+  tx: Tx,
+  ctx: Ctx,
+  row: repo.RefundRow,
+  receipt: Receipt,
+  source: string,
+): Promise<RefundExceptionReason | null> {
+  const problem = receiptProblem(row, receipt);
+  if (
+    !problem &&
+    (await settleRefundSucceeded(tx, ctx, row.id, { gatewayRefundId: receipt.refundId, source }))
+  )
+    return null;
+  const unresolved = problem ?? {
+    code: 'status_conflict' as const,
+    message: '网关退款成功，退款单状态冲突，待人工核对',
+  };
+  await raiseRefundException(tx, ctx, row, unresolved);
+  return unresolved;
+}
+
+/** The same receipt checks apply to submit replies, queries and callbacks. */
+async function applyGatewayReply(
+  ctx: Ctx,
+  snapshot: repo.RefundRow,
+  gateway: GatewayRefund | null,
+  source: 'refund api' | 'query',
+): Promise<ExecuteResult> {
+  return ctx.withTx(async (tx) => {
+    const row = await repo.lockRefund(tx, snapshot.id);
+    if (!row) throw new DomainError('REFUND_NOT_FOUND');
+    if (row.status === 'succeeded') return { status: 'succeeded', message: '已退款' };
+    if (gateway?.status === 'SUCCESS') {
+      const problem = await settleReceipt(tx, ctx, row, gateway, source);
+      return problem
+        ? { status: 'unknown', message: problem.message }
+        : { status: 'succeeded', message: '退款成功' };
     }
-    await ctx.withTx((tx) =>
-      settleRefundSucceeded(tx, ctx, refundId, {
-        gatewayRefundId: gateway.refundId,
-        source: 'query',
-      }),
-    );
-    return { status: 'succeeded', message: '退款成功' };
-  }
-  if (gateway.status === 'PROCESSING') return { status: 'processing', message: '退款处理中' };
-
-  const ended = gatewayStatusProblem(gateway.status);
-  await ctx.withTx((tx) => failRefund(tx, ctx, refundId, ended));
-  return { status: 'failed', message: ended.summary };
+    if (row.submissionVersion !== snapshot.submissionVersion) return processing;
+    if (!gateway) {
+      // Missing is not proof of failure. Keep both the reservation and the number.
+      await repo.transitionRefund(tx, row.id, ['processing', 'unknown'], 'unknown', {
+        updatedAt: ctx.clock.now(),
+        sendingUntil: null,
+        lastError: 'gateway has no such refund',
+        lastErrorSummary: NO_ANSWER,
+      });
+      return { status: 'unknown', message: NO_ANSWER };
+    }
+    const problem = receiptProblem(row, gateway);
+    if (problem) {
+      await raiseRefundException(tx, ctx, row, problem);
+      return { status: 'unknown', message: problem.message };
+    }
+    if (gateway.status === 'PROCESSING') {
+      if (source === 'refund api')
+        await repo.transitionRefund(tx, row.id, ['processing'], 'processing', {
+          gatewayRefundId: gateway.refundId,
+          updatedAt: ctx.clock.now(),
+          sendingUntil: null,
+        });
+      return processing;
+    }
+    const ended = gatewayStatusProblem(gateway.status);
+    await failRefund(tx, ctx, row.id, ended);
+    return { status: 'failed', message: ended.summary };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,6 +1392,10 @@ export async function handleRefundNotify(
               gatewayRefundId,
               namedMchId,
               configuredMchId: client.mchId,
+              outTradeNo: stringOrNull(resource.out_trade_no),
+              transactionId: stringOrNull(resource.transaction_id),
+              totalFen: notifiedRefundFen(resource.amount, 'total'),
+
               refundFen,
             });
 
@@ -1329,6 +1430,10 @@ async function applyRefundNotification(
     /** `mchid` as the body stated it; `null` when absent. */
     namedMchId: string | null;
     configuredMchId: string;
+    outTradeNo: string | null;
+    transactionId: string | null;
+    totalFen: number | null;
+
     /** `amount.refund` in 分, or `null` when absent or not a positive integer. */
     refundFen: number | null;
   },
@@ -1366,20 +1471,20 @@ async function applyRefundNotification(
     return `exception: merchant_mismatch (named ${args.namedMchId ?? 'none'}, expected ${expectedMchId})`;
   }
 
+  if (row.status === 'succeeded') return 'ignored: already settled';
+  const receipt = { ...args, refundId: args.gatewayRefundId };
   if (args.status === 'SUCCESS') {
-    const frozenFen = Money.parse(row.amount).fen;
-    if (args.refundFen !== frozenFen && row.status !== 'succeeded') {
-      await raiseRefundException(tx, ctx, row, amountMismatch(args.refundFen, frozenFen));
-      return `exception: amount_mismatch (notified ${args.refundFen ?? 'none'} fen, frozen ${frozenFen} fen)`;
-    }
-    const settled = await settleRefundSucceeded(tx, ctx, row.id, {
-      gatewayRefundId: args.gatewayRefundId,
-      source: 'notify',
-    });
-    return settled ? `refund ${row.id}: succeeded` : 'ignored: already settled';
+    const problem = await settleReceipt(tx, ctx, row, receipt, 'notify');
+    return problem ? 'exception: ' + problem.code : 'refund ' + row.id + ': succeeded';
   }
 
   if (args.status === 'ABNORMAL' || args.status === 'CLOSED') {
+    const problem = receiptProblem(row, receipt);
+    if (problem) {
+      await raiseRefundException(tx, ctx, row, problem);
+      return 'exception: ' + problem.code;
+    }
+
     await failRefund(tx, ctx, row.id, gatewayStatusProblem(args.status, 'notify'));
     return `refund ${row.id}: ${args.status.toLowerCase()}`;
   }
@@ -1392,8 +1497,8 @@ function stringOrNull(value: unknown): string | null {
 }
 
 /** `amount.refund` as WeChat states it: a positive whole number of 分, or nothing. */
-function notifiedRefundFen(amount: unknown): number | null {
-  const value = (amount as { refund?: unknown } | null | undefined)?.refund;
+function notifiedRefundFen(amount: unknown, field: 'total' | 'refund' = 'refund'): number | null {
+  const value = (amount as { refund?: unknown; total?: unknown } | null | undefined)?.[field];
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
@@ -1402,7 +1507,7 @@ function notifiedRefundFen(amount: unknown): number | null {
 // ---------------------------------------------------------------------------
 
 interface RefundExceptionReason {
-  code: 'merchant_mismatch' | 'amount_mismatch';
+  code: 'merchant_mismatch' | 'amount_mismatch' | 'identity_mismatch' | 'status_conflict';
   /** Shown on the refund (`last_error`), in its log and in the notification. */
   message: string;
 }
