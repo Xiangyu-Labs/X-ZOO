@@ -8,6 +8,7 @@ import type { ProductRankingRow, ProductRankingSort } from '@shop/contracts/stat
 import { useRouteQuery } from '@/admin/api/hooks';
 
 import { formatFigure } from './format';
+import { shownWindow } from './use-stats-range';
 
 const SORTS: { value: ProductRankingSort; label: string; money?: boolean }[] = [
   { value: 'paidAmount', label: '支付金额', money: true },
@@ -16,7 +17,7 @@ const SORTS: { value: ProductRankingSort; label: string; money?: boolean }[] = [
   { value: 'cartQuantity', label: '加购件数' },
   { value: 'views', label: '浏览量' },
   { value: 'visitors', label: '访客数' },
-  { value: 'favorites', label: '收藏数' },
+  { value: 'favorites', label: '新增且仍保留的收藏数' },
 ];
 
 /**
@@ -30,6 +31,7 @@ const SORTS: { value: ProductRankingSort; label: string; money?: boolean }[] = [
 export interface ProductRankingState {
   sortBy: ProductRankingSort;
   limit: number;
+  period: ReturnType<typeof shownWindow>;
 }
 
 export function ProductRankingTable({
@@ -81,10 +83,17 @@ export function ProductRankingTable({
               />
             </>
           ) : null}
-          {typeof extra === 'function' ? extra({ sortBy, limit }) : extra}
+          {typeof extra === 'function'
+            ? extra({ sortBy, limit, period: shownWindow(data) })
+            : extra}
         </Space>
       }
     >
+      {data?.coverage?.currentCovered === false ? (
+        <Typography.Text type="warning">
+          浏览、访客和转化数据不足；按流量排序不能代表完整区间。
+        </Typography.Text>
+      ) : null}
       <Table<ProductRankingRow>
         size="small"
         rowKey="productId"
@@ -120,7 +129,11 @@ export function ProductRankingTable({
             key: sort.value,
             align: 'right' as const,
             width: 110,
-            render: (value: number) => formatFigure(value, sort.money ? 'money' : 'count'),
+            render: (value: number) =>
+              data?.coverage?.currentCovered === false &&
+              (sort.value === 'views' || sort.value === 'visitors')
+                ? '数据不足'
+                : formatFigure(value, sort.money ? 'money' : 'count'),
           })),
           {
             title: (
@@ -132,7 +145,10 @@ export function ProductRankingTable({
             key: 'conversion',
             align: 'right' as const,
             width: 140,
-            render: (value: number) => formatFigure(value, 'percent'),
+            render: (value: number) =>
+              data?.coverage?.currentCovered === false
+                ? '数据不足'
+                : formatFigure(value, 'percent'),
           },
         ]}
       />

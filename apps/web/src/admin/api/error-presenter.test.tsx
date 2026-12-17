@@ -71,7 +71,12 @@ describe('<StatsExportButton>', () => {
       ),
     ]);
     renderAdmin(
-      <StatsExportButton route={exportRoute} query={{}} permission="test:stats:export" />,
+      <StatsExportButton
+        period={{ from: '2026-02-01T00:00:00Z', to: '2026-02-02T00:00:00Z' }}
+        route={exportRoute}
+        query={{}}
+        permission="test:stats:export"
+      />,
       { identity: { ...testIdentity, permissions: ['test:stats:export'] } },
     );
 

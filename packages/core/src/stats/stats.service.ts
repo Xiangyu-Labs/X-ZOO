@@ -8,6 +8,7 @@ import type {
   SalesStats,
   StatsBreakdown,
   StatsChart,
+  StatsCoverage,
   StatsExportResult,
   StatsFormat,
   StatsMetric,
@@ -130,6 +131,50 @@ function envelope(ctx: Ctx, range: ResolvedRange) {
   };
 }
 
+async function retention(ctx: Ctx, range: ResolvedRange, source: StatsCoverage['source']) {
+  // Catalog's user dependencies register this dashboard when loaded. Resolve
+  // the public configuration lazily so importing stats has no bootstrap cycle.
+  const days =
+    source === 'visits'
+      ? (await ctx.config.get(statsConfig)).visitRetentionDays
+      : (await ctx.config.get((await import('../catalog')).catalogConfig)).browseHistoryDays;
+  const boundary = new Date(ctx.clock.now().getTime() - days * 86_400_000);
+  const coverage: StatsCoverage = {
+    source,
+    retainedFrom: boundary.toISOString(),
+    currentCovered: range.from >= boundary,
+    previousCovered: range.previous.from >= boundary,
+  };
+  // Do not reuse an old success after a retention change or a window ages out.
+  return { coverage, suffix: [days, coverage.currentCovered, coverage.previousCovered].join(':') };
+}
+
+function markCoverage<T extends UserStats | ProductStats>(
+  page: T,
+  coverage: StatsCoverage,
+  affected: string[],
+) {
+  const hiddenSeries = new Set<string>();
+  const metrics = page.metrics.map((metric) => {
+    if (!affected.includes(metric.key)) return metric;
+    if (!coverage.currentCovered) hiddenSeries.add(metric.label);
+    return {
+      ...metric,
+      ...(!coverage.currentCovered ? { insufficient: true } : {}),
+      previous: coverage.previousCovered ? metric.previous : null,
+    };
+  });
+  return {
+    ...page,
+    metrics,
+    coverage,
+    chart: {
+      ...page.chart,
+      series: page.chart.series.filter((line) => !hiddenSeries.has(line.name)),
+    },
+  };
+}
+
 const PLATFORM_LABELS: Record<string, string> = {
   h5: 'H5',
   wechat_oa: '公众号',
@@ -193,11 +238,11 @@ interface TradeFigures {
   refundOrderCount: number;
 }
 
-async function tradeFigures(ctx: Ctx, window: Window): Promise<TradeFigures> {
+async function tradeFigures(read: repo.Report, window: Window): Promise<TradeFigures> {
   const [paid, goods, refunded] = await Promise.all([
-    repo.paidOrderAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.paidGoodsAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.refundAggregate(ctx.db, { ...window, bucket: 'window' }),
+    repo.paidOrderAggregate(read, { ...window, bucket: 'window' }),
+    repo.paidGoodsAggregate(read, { ...window, bucket: 'window' }),
+    repo.refundAggregate(read, { ...window, bucket: 'window' }),
   ]);
   const orders = only(paid, ZERO_ORDERS);
   const lines = only(goods, ZERO_GOODS);
@@ -251,13 +296,17 @@ function orderBreakdowns(platforms: repo.PlatformRow[], kinds: repo.KindRow[]): 
 export async function tradeStats(ctx: Ctx, input: StatsRangeQuery): Promise<TradeStats> {
   const range = resolveRange(input, ctx.clock);
   return cached(ctx, `trade:${rangeKey(range)}`, async () => {
-    const [current, previous, paidSeries, goodsSeries, refundSeries] = await Promise.all([
-      tradeFigures(ctx, range),
-      tradeFigures(ctx, range.previous),
-      repo.paidOrderAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.paidGoodsAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.refundAggregate(ctx.db, { ...range, bucket: range.bucket }),
-    ]);
+    const [current, previous, paidSeries, goodsSeries, refundSeries] = await repo.snapshot(
+      ctx.db,
+      (read) =>
+        Promise.all([
+          tradeFigures(read, range),
+          tradeFigures(read, range.previous),
+          repo.paidOrderAggregate(read, { ...range, bucket: range.bucket }),
+          repo.paidGoodsAggregate(read, { ...range, bucket: range.bucket }),
+          repo.refundAggregate(read, { ...range, bucket: range.bucket }),
+        ]),
+    );
 
     const paidByBucket = align(range, paidSeries, (row) => row.paidAmount);
     const refundByBucket = align(range, refundSeries, (row) => row.refundAmount);
@@ -316,14 +365,18 @@ export async function tradeStats(ctx: Ctx, input: StatsRangeQuery): Promise<Trad
 export async function orderStats(ctx: Ctx, input: StatsRangeQuery): Promise<OrderStats> {
   const range = resolveRange(input, ctx.clock);
   return cached(ctx, `orders:${rangeKey(range)}`, async () => {
-    const [current, previous, paidSeries, refundSeries, platforms, kinds] = await Promise.all([
-      tradeFigures(ctx, range),
-      tradeFigures(ctx, range.previous),
-      repo.paidOrderAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.refundAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.platformBreakdown(ctx.db, range),
-      repo.kindBreakdown(ctx.db, range),
-    ]);
+    const [current, previous, paidSeries, refundSeries, platforms, kinds] = await repo.snapshot(
+      ctx.db,
+      (read) =>
+        Promise.all([
+          tradeFigures(read, range),
+          tradeFigures(read, range.previous),
+          repo.paidOrderAggregate(read, { ...range, bucket: range.bucket }),
+          repo.refundAggregate(read, { ...range, bucket: range.bucket }),
+          repo.platformBreakdown(read, range),
+          repo.kindBreakdown(read, range),
+        ]),
+    );
 
     return {
       ...envelope(ctx, range),
@@ -431,17 +484,19 @@ export async function salesStats(ctx: Ctx, input: StatsRangeQuery): Promise<Sale
       categories,
       platforms,
       kinds,
-    ] = await Promise.all([
-      tradeFigures(ctx, range),
-      tradeFigures(ctx, range.previous),
-      tradeFigures(ctx, yearAgoRange(range)),
-      repo.paidOrderAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.refundAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.paidByHourOfDay(ctx.db, range),
-      repo.paidByTopCategory(ctx.db, range),
-      repo.platformBreakdown(ctx.db, range),
-      repo.kindBreakdown(ctx.db, range),
-    ]);
+    ] = await repo.snapshot(ctx.db, (read) =>
+      Promise.all([
+        tradeFigures(read, range),
+        tradeFigures(read, range.previous),
+        tradeFigures(read, yearAgoRange(range)),
+        repo.paidOrderAggregate(read, { ...range, bucket: range.bucket }),
+        repo.refundAggregate(read, { ...range, bucket: range.bucket }),
+        repo.paidByHourOfDay(read, range),
+        repo.paidByTopCategory(read, range),
+        repo.platformBreakdown(read, range),
+        repo.kindBreakdown(read, range),
+      ]),
+    );
     const figures = { current, previous, yearAgo };
 
     const paidByBucket = align(range, paidSeries, (row) => row.paidAmount);
@@ -512,12 +567,12 @@ interface UserFigures {
   cartUsers: number;
 }
 
-async function userFigures(ctx: Ctx, window: Window): Promise<UserFigures> {
+async function userFigures(read: repo.Report, window: Window): Promise<UserFigures> {
   const [visits, registrations, paid, events] = await Promise.all([
-    repo.visitAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.registrationAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.paidOrderAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.productEventAggregate(ctx.db, { ...window, bucket: 'window' }),
+    repo.visitAggregate(read, { ...window, bucket: 'window' }),
+    repo.registrationAggregate(read, { ...window, bucket: 'window' }),
+    repo.paidOrderAggregate(read, { ...window, bucket: 'window' }),
+    repo.productEventAggregate(read, { ...window, bucket: 'window' }),
   ]);
   return {
     visitors: only(visits, ZERO_VISITS).visitors,
@@ -531,79 +586,87 @@ async function userFigures(ctx: Ctx, window: Window): Promise<UserFigures> {
 
 export async function userStats(ctx: Ctx, input: StatsRangeQuery): Promise<UserStats> {
   const range = resolveRange(input, ctx.clock);
-  return cached(ctx, `users:${rangeKey(range)}`, async () => {
+  const { coverage, suffix } = await retention(ctx, range, 'visits');
+  return cached(ctx, `users:${suffix}:${rangeKey(range)}`, async () => {
     const [current, previous, totalUsers, visitSeries, registrationSeries, paidSeries, platforms] =
-      await Promise.all([
-        userFigures(ctx, range),
-        userFigures(ctx, range.previous),
-        repo.totalUsersAt(ctx.db, range.to),
-        repo.visitAggregate(ctx.db, { ...range, bucket: range.bucket }),
-        repo.registrationAggregate(ctx.db, { ...range, bucket: range.bucket }),
-        repo.paidOrderAggregate(ctx.db, { ...range, bucket: range.bucket }),
-        repo.platformBreakdown(ctx.db, range),
-      ]);
+      await repo.snapshot(ctx.db, (read) =>
+        Promise.all([
+          userFigures(read, range),
+          userFigures(read, range.previous),
+          repo.totalUsersAt(read, range.to),
+          repo.visitAggregate(read, { ...range, bucket: range.bucket }),
+          repo.registrationAggregate(read, { ...range, bucket: range.bucket }),
+          repo.paidOrderAggregate(read, { ...range, bucket: range.bucket }),
+          repo.platformBreakdown(read, range),
+        ]),
+      );
 
-    return {
-      ...envelope(ctx, range),
-      metrics: [
-        metric('visitors', '访客数', 'count', current.visitors, previous.visitors),
-        metric('pageViews', '浏览量', 'count', current.pageViews, previous.pageViews),
-        metric(
-          'avgStay',
-          '平均停留时长',
-          'duration',
-          current.avgStaySeconds,
-          previous.avgStaySeconds,
-        ),
-        metric('newUsers', '新增用户', 'count', current.newUsers, previous.newUsers),
-        metric('payingUsers', '成交用户数', 'count', current.payingUsers, previous.payingUsers),
-        metric('cartUsers', '加购人数', 'count', current.cartUsers, previous.cartUsers),
-        // A running total has nothing to compare against: "累计用户 vs the
-        // previous window" would be the same number minus the new users.
-        metric('totalUsers', '累计用户', 'count', totalUsers, null),
-      ],
-      chart: chart(range, [
-        series(
-          '新增用户',
-          'count',
-          'line',
-          align(range, registrationSeries, (row) => row.newUsers),
-        ),
-        series(
-          '访客数',
-          'count',
-          'line',
-          align(range, visitSeries, (row) => row.visitors),
-        ),
-        series(
-          '浏览量',
-          'count',
-          'line',
-          align(range, visitSeries, (row) => row.pageViews),
-        ),
-        series(
-          '成交用户数',
-          'count',
-          'line',
-          align(range, paidSeries, (row) => row.payingUsers),
-        ),
-      ]),
-      breakdowns: [
-        breakdown(
-          'platform',
-          '下单来源',
-          'count',
-          PLATFORM_LABELS,
-          platforms.map((row) => ({ key: row.platform, value: row.orderCount })),
-        ),
-      ],
-    };
+    return markCoverage(
+      {
+        ...envelope(ctx, range),
+        metrics: [
+          metric('visitors', '访客数', 'count', current.visitors, previous.visitors),
+          metric('pageViews', '浏览量', 'count', current.pageViews, previous.pageViews),
+          metric(
+            'avgStay',
+            '平均停留时长',
+            'duration',
+            current.avgStaySeconds,
+            previous.avgStaySeconds,
+          ),
+          metric('newUsers', '新增用户', 'count', current.newUsers, previous.newUsers),
+          metric('payingUsers', '成交用户数', 'count', current.payingUsers, previous.payingUsers),
+          metric('cartUsers', '加购人数', 'count', current.cartUsers, previous.cartUsers),
+          // A running total has nothing to compare against: "累计用户 vs the
+          // previous window" would be the same number minus the new users.
+          metric('totalUsers', '期末前注册、当前有效', 'count', totalUsers, null),
+        ],
+        chart: chart(range, [
+          series(
+            '新增用户',
+            'count',
+            'line',
+            align(range, registrationSeries, (row) => row.newUsers),
+          ),
+          series(
+            '访客数',
+            'count',
+            'line',
+            align(range, visitSeries, (row) => row.visitors),
+          ),
+          series(
+            '浏览量',
+            'count',
+            'line',
+            align(range, visitSeries, (row) => row.pageViews),
+          ),
+          series(
+            '成交用户数',
+            'count',
+            'line',
+            align(range, paidSeries, (row) => row.payingUsers),
+          ),
+        ]),
+        breakdowns: [
+          breakdown(
+            'platform',
+            '下单来源',
+            'count',
+            PLATFORM_LABELS,
+            platforms.map((row) => ({ key: row.platform, value: row.orderCount })),
+          ),
+        ],
+      },
+      coverage,
+      ['visitors', 'pageViews', 'avgStay'],
+    );
   });
 }
 
 export async function userRegions(ctx: Ctx, input: UserRegionQuery): Promise<UserRegionStats> {
   const range = resolveRange(input, ctx.clock);
-  const key = `regions:${rangeKey(range)}:${input.sortBy}:${input.limit}`;
+  const { coverage, suffix } = await retention(ctx, range, 'visits');
+  const key = `regions:${suffix}:${rangeKey(range)}:${input.sortBy}:${input.limit}`;
   return cached(ctx, key, async () => {
     const rows = await repo.regionRows(ctx.db, {
       from: range.from,
@@ -619,7 +682,8 @@ export async function userRegions(ctx: Ctx, input: UserRegionQuery): Promise<Use
         visitors: row.visitors,
         paidAmount: round2(row.paidAmount),
       })),
-      generatedAt: ctx.clock.now().toISOString(),
+      ...envelope(ctx, range),
+      coverage,
     };
   });
 }
@@ -640,14 +704,14 @@ interface ProductFigures {
   refundAmount: number;
 }
 
-async function productFigures(ctx: Ctx, window: Window): Promise<ProductFigures> {
-  const [events, placed, paidLines, paidOrders, refunded, refundLines] = await Promise.all([
-    repo.productEventAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.placedGoodsAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.paidGoodsAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.paidOrderAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.refundAggregate(ctx.db, { ...window, bucket: 'window' }),
-    repo.refundQuantityAggregate(ctx.db, { ...window, bucket: 'window' }),
+async function productFigures(read: repo.Report, window: Window): Promise<ProductFigures> {
+  const [events, placed, paidLines, converted, refunded, refundLines] = await Promise.all([
+    repo.productEventAggregate(read, { ...window, bucket: 'window' }),
+    repo.placedGoodsAggregate(read, { ...window, bucket: 'window' }),
+    repo.paidGoodsAggregate(read, { ...window, bucket: 'window' }),
+    repo.convertedVisitors(read, window),
+    repo.refundAggregate(read, { ...window, bucket: 'window' }),
+    repo.refundQuantityAggregate(read, { ...window, bucket: 'window' }),
   ]);
   const traffic = only(events, ZERO_EVENTS);
   return {
@@ -657,79 +721,94 @@ async function productFigures(ctx: Ctx, window: Window): Promise<ProductFigures>
     orderQuantity: only(placed, ZERO_PLACED).quantity,
     paidQuantity: only(paidLines, ZERO_GOODS).quantity,
     goodsAmount: only(paidLines, ZERO_GOODS).goodsAmount,
-    payingUsers: only(paidOrders, ZERO_ORDERS).payingUsers,
+    payingUsers: converted,
     refundQuantity: only(refundLines, ZERO_QUANTITY).quantity,
     refundAmount: only(refunded, ZERO_REFUNDS).refundAmount,
   };
 }
 
-/** 访问-支付转化率: paying users over product visitors, both distinct counts. */
+/** 访问-支付转化率: matched paying viewers over product visitors, both distinct counts. */
 const conversionOf = (figures: { payingUsers: number; viewers: number }): number =>
   figures.viewers === 0 ? 0 : percent(figures.payingUsers, figures.viewers);
 
 export async function productStats(ctx: Ctx, input: StatsRangeQuery): Promise<ProductStats> {
   const range = resolveRange(input, ctx.clock);
-  return cached(ctx, `products:${rangeKey(range)}`, async () => {
-    const [current, previous, eventSeries, goodsSeries, refundSeries] = await Promise.all([
-      productFigures(ctx, range),
-      productFigures(ctx, range.previous),
-      repo.productEventAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.paidGoodsAggregate(ctx.db, { ...range, bucket: range.bucket }),
-      repo.refundAggregate(ctx.db, { ...range, bucket: range.bucket }),
-    ]);
+  const { coverage, suffix } = await retention(ctx, range, 'views');
+  return cached(ctx, `products:${suffix}:${rangeKey(range)}`, async () => {
+    const [current, previous, eventSeries, goodsSeries, refundSeries] = await repo.snapshot(
+      ctx.db,
+      (read) =>
+        Promise.all([
+          productFigures(read, range),
+          productFigures(read, range.previous),
+          repo.productEventAggregate(read, { ...range, bucket: range.bucket }),
+          repo.paidGoodsAggregate(read, { ...range, bucket: range.bucket }),
+          repo.refundAggregate(read, { ...range, bucket: range.bucket }),
+        ]),
+    );
 
-    return {
-      ...envelope(ctx, range),
-      metrics: [
-        metric('productViews', '商品浏览量', 'count', current.views, previous.views),
-        metric('productVisitors', '商品访客数', 'count', current.viewers, previous.viewers),
-        metric('cartQuantity', '加购件数', 'count', current.cartQuantity, previous.cartQuantity),
-        metric('orderQuantity', '下单件数', 'count', current.orderQuantity, previous.orderQuantity),
-        metric('paidQuantity', '支付件数', 'count', current.paidQuantity, previous.paidQuantity),
-        metric('paidAmount', '支付金额', 'money', current.goodsAmount, previous.goodsAmount),
-        metric(
-          'refundQuantity',
-          '退款件数',
-          'count',
-          current.refundQuantity,
-          previous.refundQuantity,
-        ),
-        metric('refundAmount', '退款金额', 'money', current.refundAmount, previous.refundAmount),
-        metric(
-          'payConversion',
-          '访问-支付转化率',
-          'percent',
-          conversionOf(current),
-          conversionOf(previous),
-        ),
-      ],
-      chart: chart(range, [
-        series(
-          '商品浏览量',
-          'count',
-          'line',
-          align(range, eventSeries, (row) => row.views),
-        ),
-        series(
-          '商品访客数',
-          'count',
-          'line',
-          align(range, eventSeries, (row) => row.viewers),
-        ),
-        series(
-          '支付金额',
-          'money',
-          'bar',
-          align(range, goodsSeries, (row) => row.goodsAmount),
-        ),
-        series(
-          '退款金额',
-          'money',
-          'bar',
-          align(range, refundSeries, (row) => row.refundAmount),
-        ),
-      ]),
-    };
+    return markCoverage(
+      {
+        ...envelope(ctx, range),
+        metrics: [
+          metric('productViews', '商品浏览量', 'count', current.views, previous.views),
+          metric('productVisitors', '商品访客数', 'count', current.viewers, previous.viewers),
+          metric('cartQuantity', '加购件数', 'count', current.cartQuantity, previous.cartQuantity),
+          metric(
+            'orderQuantity',
+            '下单件数',
+            'count',
+            current.orderQuantity,
+            previous.orderQuantity,
+          ),
+          metric('paidQuantity', '支付件数', 'count', current.paidQuantity, previous.paidQuantity),
+          metric('paidAmount', '支付金额', 'money', current.goodsAmount, previous.goodsAmount),
+          metric(
+            'refundQuantity',
+            '退款件数',
+            'count',
+            current.refundQuantity,
+            previous.refundQuantity,
+          ),
+          metric('refundAmount', '退款金额', 'money', current.refundAmount, previous.refundAmount),
+          metric(
+            'payConversion',
+            '访问-支付转化率',
+            'percent',
+            conversionOf(current),
+            conversionOf(previous),
+          ),
+        ],
+        chart: chart(range, [
+          series(
+            '商品浏览量',
+            'count',
+            'line',
+            align(range, eventSeries, (row) => row.views),
+          ),
+          series(
+            '商品访客数',
+            'count',
+            'line',
+            align(range, eventSeries, (row) => row.viewers),
+          ),
+          series(
+            '支付金额',
+            'money',
+            'bar',
+            align(range, goodsSeries, (row) => row.goodsAmount),
+          ),
+          series(
+            '退款金额',
+            'money',
+            'bar',
+            align(range, refundSeries, (row) => row.refundAmount),
+          ),
+        ]),
+      },
+      coverage,
+      ['productViews', 'productVisitors', 'payConversion'],
+    );
   });
 }
 
@@ -738,10 +817,11 @@ export async function productRanking(
   input: ProductRankingQuery,
 ): Promise<ProductRanking> {
   const range = resolveRange(input, ctx.clock);
-  const key = `ranking:${rangeKey(range)}:${input.sortBy}:${input.limit}`;
+  const { coverage, suffix } = await retention(ctx, range, 'views');
+  const key = `ranking:${suffix}:${rangeKey(range)}:${input.sortBy}:${input.limit}`;
   return cached(ctx, key, async () => {
     const rows = await rankingRows(ctx, range, input.sortBy, input.limit);
-    return { rows, generatedAt: ctx.clock.now().toISOString() };
+    return { rows, ...envelope(ctx, range), coverage };
   });
 }
 
@@ -813,11 +893,13 @@ export async function tradeExport(ctx: Ctx, input: StatsRangeQuery): Promise<Sta
     });
   }
 
-  const [paidSeries, goodsSeries, refundSeries] = await Promise.all([
-    repo.paidOrderAggregate(ctx.db, { ...range, bucket: range.bucket }),
-    repo.paidGoodsAggregate(ctx.db, { ...range, bucket: range.bucket }),
-    repo.refundAggregate(ctx.db, { ...range, bucket: range.bucket }),
-  ]);
+  const [paidSeries, goodsSeries, refundSeries] = await repo.snapshot(ctx.db, (read) =>
+    Promise.all([
+      repo.paidOrderAggregate(read, { ...range, bucket: range.bucket }),
+      repo.paidGoodsAggregate(read, { ...range, bucket: range.bucket }),
+      repo.refundAggregate(read, { ...range, bucket: range.bucket }),
+    ]),
+  );
 
   const paid = align(range, paidSeries, (row) => row.paidAmount);
   const counts = align(range, paidSeries, (row) => row.orderCount);
@@ -860,16 +942,15 @@ export async function productExport(
   const range = resolveRange(input, ctx.clock);
   const { exportMaxRows } = await ctx.config.get(statsConfig);
 
-  const [rows, matched] = await Promise.all([
-    rankingRows(ctx, range, input.sortBy, exportMaxRows),
-    repo.productRankingCount(ctx.db, { from: range.from, to: range.to }),
-  ]);
-
+  const { coverage } = await retention(ctx, range, 'views');
+  const traffic = (value: number) => (coverage.currentCovered ? String(value) : '数据不足');
+  const page = await rankingRows(ctx, range, input.sortBy, exportMaxRows + 1);
+  const rows = page.slice(0, exportMaxRows);
   return {
     filename: statsExportFilename('商品统计', range),
     contentType: 'text/csv',
     rowCount: rows.length,
-    truncated: matched > rows.length,
+    truncated: page.length > exportMaxRows,
     content: csv(
       [
         '商品ID',
@@ -880,20 +961,20 @@ export async function productExport(
         '下单件数',
         '支付件数',
         '支付金额',
-        '收藏数',
+        '期间新增且仍保留的收藏数',
         '访问-支付转化率',
       ],
       rows.map((row) => [
         row.productId,
         row.name,
-        String(row.views),
-        String(row.visitors),
+        traffic(row.views),
+        traffic(row.visitors),
         String(row.cartQuantity),
         String(row.orderQuantity),
         String(row.paidQuantity),
         row.paidAmount,
         String(row.favorites),
-        row.conversion,
+        coverage.currentCovered ? row.conversion : '数据不足',
       ]),
     ),
   };
@@ -909,10 +990,9 @@ export async function salesExport(ctx: Ctx, input: StatsRangeQuery): Promise<Sta
   const range = resolveRange(input, ctx.clock);
   const { exportMaxRows } = await ctx.config.get(statsConfig);
 
-  const [current, categories] = await Promise.all([
-    tradeFigures(ctx, range),
-    repo.paidByTopCategory(ctx.db, range),
-  ]);
+  const [current, categories] = await repo.snapshot(ctx.db, (read) =>
+    Promise.all([tradeFigures(read, range), repo.paidByTopCategory(read, range)]),
+  );
   if (categories.length > exportMaxRows) {
     throw new DomainError('STATS_EXPORT_TOO_LARGE', {
       details: { maxRows: exportMaxRows, matched: categories.length },
@@ -1000,12 +1080,14 @@ export async function todayFigures(
   const today = { from: new Date(range.to.getTime() - 86_400_000), to: range.to };
   const yesterday = { from: new Date(today.from.getTime() - 86_400_000), to: today.from };
 
-  const [trade, tradeBefore, users, usersBefore] = await Promise.all([
-    want.trade ? tradeFigures(ctx, today) : null,
-    want.trade ? tradeFigures(ctx, yesterday) : null,
-    want.users ? userFigures(ctx, today) : null,
-    want.users ? userFigures(ctx, yesterday) : null,
-  ]);
+  const [trade, tradeBefore, users, usersBefore] = await repo.snapshot(ctx.db, (read) =>
+    Promise.all([
+      want.trade ? tradeFigures(read, today) : null,
+      want.trade ? tradeFigures(read, yesterday) : null,
+      want.users ? userFigures(read, today) : null,
+      want.users ? userFigures(read, yesterday) : null,
+    ]),
+  );
 
   return {
     day: today.from,

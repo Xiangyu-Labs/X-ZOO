@@ -32,7 +32,11 @@ import { DashboardPage } from './dashboard';
 function stubApi(header: DashboardHeader = dashboardHeaderExample): StubCall[] {
   return stubRoutes([
     on(systemDashboardHeader, header),
-    on(statsProductRanking, productRankingExample),
+    on(statsProductRanking, {
+      ...productRankingExample,
+      from: '2026-01-01T00:00:00+08:00',
+      to: '2026-02-01T00:00:00+08:00',
+    }),
     on(statsTrade, tradeStatsExample),
     on(statsOrders, orderStatsExample),
   ]);
@@ -134,6 +138,10 @@ describe('工作台', () => {
     await waitFor(() => {
       const ranking = calls.find((call) => call.url.includes('/stats/products/ranking'));
       expect(ranking?.url).toContain('sortBy=paidQuantity');
+      const href = screen.getByRole('link', { name: '查看全部' }).getAttribute('href') ?? '';
+      const params = new URLSearchParams(href.split('?')[1]);
+      expect(params.get('sortBy')).toBe('paidQuantity');
+      expect(params.get('to')).toBe('2026-01-31T15:59:59.999Z');
     });
   });
 

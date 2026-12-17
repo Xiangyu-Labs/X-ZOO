@@ -56,7 +56,7 @@ export const statsConfig = defineConfigGroup({
       label: '访问记录保留天数',
       type: 'number',
       unit: 'days',
-      help: '每天凌晨删除更早的页面访问记录；超出范围的访客数、浏览量显示为 0。同比需要至少 366 天',
+      help: '每天凌晨删除更早的页面访问记录；超出范围的访客数、浏览量标为数据不足。同比需要至少 366 天',
       order: 3,
     },
   },

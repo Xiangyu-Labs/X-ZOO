@@ -142,7 +142,16 @@ export function DashboardPage() {
             defaultSort="paidQuantity"
             controls={false}
             title="商品销量排行（前 10）"
-            extra={<Link href="/admin/stats/products">查看全部</Link>}
+            extra={({ period, sortBy }) => (
+              <Link
+                href={
+                  '/admin/stats/products?' +
+                  new URLSearchParams({ ...(period ?? range.query), sortBy }).toString()
+                }
+              >
+                查看全部
+              </Link>
+            )}
           />
         ) : null}
 

@@ -125,6 +125,11 @@ describe('交易统计', () => {
       expect(createObjectURL).toHaveBeenCalled();
     });
     expect(click).toHaveBeenCalled();
+    const request = calls.find((call) => call.url.includes('/stats/trade/exports'));
+    const params = new URLSearchParams(request?.url.split('?')[1]);
+    expect(params.get('from')).toBe(tradeStatsExample.from);
+    expect(params.get('to')).toBe(new Date(Date.parse(tradeStatsExample.to) - 1).toISOString());
+
     // The server's CSV, byte for byte, under the server's filename; only the
     // BOM is added here, so Excel reads it as UTF-8.
     expect(saved).toEqual([statsExportExample.filename]);

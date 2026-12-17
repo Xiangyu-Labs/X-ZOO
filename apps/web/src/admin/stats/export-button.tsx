@@ -10,6 +10,7 @@ import { presentApiError } from '@/admin/api/error-presenter';
 import type { AnyRouteDef } from '@/admin/api/contracts';
 import { downloadCsv } from '@/admin/kit/csv';
 import { Can } from '@/admin/session/can';
+import { shownWindow } from './use-stats-range';
 
 /**
  * 导出 CSV.
@@ -29,21 +30,27 @@ import { Can } from '@/admin/session/can';
 export function StatsExportButton({
   route,
   query,
+  period,
   permission,
   label = '导出 CSV',
 }: {
   route: AnyRouteDef;
   query: Record<string, unknown>;
+  period: { from: string; to: string } | undefined;
   permission: string;
   label?: string;
 }) {
   const { message } = App.useApp();
   const [busy, setBusy] = useState(false);
+  const snapshot = shownWindow(period);
 
   const download = async () => {
+    if (!snapshot || busy) return;
     setBusy(true);
     try {
-      const result = (await callRoute(route, { query } as never)) as StatsExportResult;
+      const result = (await callRoute(route, {
+        query: { ...query, ...snapshot },
+      } as never)) as StatsExportResult;
       downloadCsv(result.filename, result.content);
       if (result.truncated) {
         message.warning(`导出已截断到 ${result.rowCount} 行，请缩小时间范围`);
@@ -59,7 +66,7 @@ export function StatsExportButton({
 
   return (
     <Can permission={permission}>
-      <Button icon={<DownloadOutlined />} loading={busy} onClick={download}>
+      <Button disabled={!snapshot} icon={<DownloadOutlined />} loading={busy} onClick={download}>
         {label}
       </Button>
     </Can>

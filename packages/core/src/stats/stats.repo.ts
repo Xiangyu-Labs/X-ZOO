@@ -47,6 +47,67 @@ import { userAddresses } from '@shop/db/schema/user';
  * note in `contracts/src/stats/schemas.ts`).
  */
 
+/**
+ * The report's independent scalar subqueries share one PostgreSQL statement
+ * snapshot. Aggregates run before JSON packing: no joined fan-out, no summing
+ * distinct users across days, no write-capable transaction in this domain.
+ * The column names come only from the repository's flat Drizzle projections.
+ */
+export class Report {
+  private readonly parts: SQL[] = [];
+  private resolve!: (rows: Record<string, string>) => void;
+  private reject!: (error: unknown) => void;
+  private readonly result = new Promise<Record<string, string>>((resolve, reject) => {
+    this.resolve = resolve;
+    this.reject = reject;
+  });
+  private sealed = false;
+  constructor(readonly db: DbOrTx) {}
+
+  async raw(query: SQL, fields?: object): Promise<Record<string, unknown>[]> {
+    if (this.sealed) throw new Error('Register every report query before awaiting results');
+    const key = 's' + this.parts.length;
+    const names = fields
+      ? sql`(${sql.join(
+          Object.keys(fields).map((name) => sql.identifier(name)),
+          sql`,`,
+        )})`
+      : sql``;
+    this.parts.push(
+      sql`(select coalesce(json_agg(r),'[]'::json)::text from (${query}) as r${names}) as ${sql.identifier(key)}`,
+    );
+    const packed = (await this.result)[key];
+    if (!packed) throw new Error('Missing report section');
+    const rows = JSON.parse(packed) as Record<string, unknown>[];
+    if (!Array.isArray(rows)) throw new Error('Invalid report section');
+    for (const row of rows)
+      if (typeof row['bucket'] === 'string') row['bucket'] = new Date(row['bucket']);
+    return rows;
+  }
+  select<T>(query: PromiseLike<T[]> & { getSQL(): SQL }, fields: object): Promise<T[]> {
+    return this.raw(query.getSQL(), fields) as Promise<T[]>;
+  }
+  async run() {
+    this.sealed = true;
+    if (!this.parts.length) return;
+    try {
+      const result = await this.db.execute(sql`select ${sql.join(this.parts, sql`,`)}`);
+      const row = result.rows[0];
+      if (!row) throw new Error('Missing report');
+      this.resolve(row as Record<string, string>);
+    } catch (error) {
+      this.reject(error);
+    }
+  }
+}
+
+export function snapshot<T>(db: DbOrTx, collect: (read: Report) => Promise<T>): Promise<T> {
+  const report = new Report(db);
+  const output = collect(report);
+  void report.run();
+  return output;
+}
+
 export type Bucketing = StatsBucket | 'window';
 
 export interface WindowArgs {
@@ -131,21 +192,22 @@ export interface PaidOrderRow {
 
 /** 支付订单数 / 订单销售额 / 运费收入 / 成交用户数, over paid orders. */
 export async function paidOrderAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<PaidOrderRow>>> {
   const bucket = grouping(orders.paidAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      orderCount: sql<number>`count(*)::int`,
-      paidAmount: amount(orders.paidAmount),
-      freightAmount: amount(orders.freightAmount),
-      payingUsers: sql<number>`count(distinct ${orders.userId})::int`,
-    })
-    .from(orders)
-    .where(paidOrdersIn(args.from, args.to));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  const projection = {
+    bucket,
+    orderCount: sql<number>`count(*)::int`,
+    paidAmount: amount(orders.paidAmount),
+    freightAmount: amount(orders.freightAmount),
+    payingUsers: sql<number>`count(distinct ${orders.userId})::int`,
+  };
+  const query = read.db.select(projection).from(orders).where(paidOrdersIn(args.from, args.to));
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 export interface GoodsRow {
@@ -155,38 +217,46 @@ export interface GoodsRow {
 
 /** 支付件数 / 商品支付金额: the lines of the paid orders of each bucket. */
 export async function paidGoodsAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<GoodsRow>>> {
   const bucket = grouping(orders.paidAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      quantity: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int`,
-      goodsAmount: amount(orderItems.totalAmount),
-    })
+  const projection = {
+    bucket,
+    quantity: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int`,
+    goodsAmount: amount(orderItems.totalAmount),
+  };
+  const query = read.db
+    .select(projection)
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(paidOrdersIn(args.from, args.to));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 /** 下单件数: the lines of the orders *submitted* in each bucket, paid or not. */
 export async function placedGoodsAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<{ quantity: number; orderCount: number }>>> {
   const bucket = grouping(orders.createdAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      quantity: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int`,
-      orderCount: sql<number>`count(distinct ${orders.id})::int`,
-    })
+  const projection = {
+    bucket,
+    quantity: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int`,
+    orderCount: sql<number>`count(distinct ${orders.id})::int`,
+  };
+  const query = read.db
+    .select(projection)
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(placedOrdersIn(args.from, args.to));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 export interface RefundRow {
@@ -196,36 +266,44 @@ export interface RefundRow {
 
 /** 退款金额 / 退款订单数, bucketed by the day the money went back. */
 export async function refundAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<RefundRow>>> {
   const bucket = grouping(refunds.succeededAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      refundAmount: amount(refunds.refundedAmount),
-      refundOrderCount: sql<number>`count(distinct ${refunds.orderId})::int`,
-    })
+  const projection = {
+    bucket,
+    refundAmount: amount(refunds.refundedAmount),
+    refundOrderCount: sql<number>`count(distinct ${refunds.orderId})::int`,
+  };
+  const query = read.db
+    .select(projection)
     .from(refunds)
     .where(succeededRefundsIn(args.from, args.to));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 /** 退款件数. */
 export async function refundQuantityAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<{ quantity: number }>>> {
   const bucket = grouping(refunds.succeededAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      quantity: sql<number>`coalesce(sum(${refundItems.quantity}), 0)::int`,
-    })
+  const projection = {
+    bucket,
+    quantity: sql<number>`coalesce(sum(${refundItems.quantity}), 0)::int`,
+  };
+  const query = read.db
+    .select(projection)
     .from(refundItems)
     .innerJoin(refunds, eq(refunds.id, refundItems.refundId))
     .where(succeededRefundsIn(args.from, args.to));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -240,18 +318,20 @@ export interface PlatformRow {
 
 /** 订单来源 / 下单来源, over the paid orders of the window. */
 export async function platformBreakdown(
-  db: DbOrTx,
+  read: Report,
   args: { from: Date; to: Date },
 ): Promise<PlatformRow[]> {
-  return db
-    .select({
-      platform: orders.platform,
-      orderCount: sql<number>`count(*)::int`,
-      paidAmount: amount(orders.paidAmount),
-    })
+  const projection = {
+    platform: orders.platform,
+    orderCount: sql<number>`count(*)::int`,
+    paidAmount: amount(orders.paidAmount),
+  };
+  const query = read.db
+    .select(projection)
     .from(orders)
     .where(paidOrdersIn(args.from, args.to))
     .groupBy(orders.platform);
+  return read.select(query, projection);
 }
 
 export interface KindRow {
@@ -262,18 +342,20 @@ export interface KindRow {
 
 /** 订单类型. */
 export async function kindBreakdown(
-  db: DbOrTx,
+  read: Report,
   args: { from: Date; to: Date },
 ): Promise<KindRow[]> {
-  return db
-    .select({
-      kind: orders.kind,
-      orderCount: sql<number>`count(*)::int`,
-      paidAmount: amount(orders.paidAmount),
-    })
+  const projection = {
+    kind: orders.kind,
+    orderCount: sql<number>`count(*)::int`,
+    paidAmount: amount(orders.paidAmount),
+  };
+  const query = read.db
+    .select(projection)
     .from(orders)
     .where(paidOrdersIn(args.from, args.to))
     .groupBy(orders.kind);
+  return read.select(query, projection);
 }
 
 export interface HourOfDayRow {
@@ -289,20 +371,22 @@ export interface HourOfDayRow {
  * service fills them with zeros.
  */
 export async function paidByHourOfDay(
-  db: DbOrTx,
+  read: Report,
   args: { from: Date; to: Date },
 ): Promise<HourOfDayRow[]> {
   const hour = sql<number>`extract(hour from ${orders.paidAt} at time zone ${ZONE})::int`;
-  return db
-    .select({
-      hour,
-      orderCount: sql<number>`count(*)::int`,
-      paidAmount: amount(orders.paidAmount),
-    })
+  const projection = {
+    hour,
+    orderCount: sql<number>`count(*)::int`,
+    paidAmount: amount(orders.paidAmount),
+  };
+  const query = read.db
+    .select(projection)
     .from(orders)
     .where(paidOrdersIn(args.from, args.to))
     .groupBy(hour)
     .orderBy(hour);
+  return read.select(query, projection);
 }
 
 export interface TopCategoryRow {
@@ -326,10 +410,10 @@ export interface TopCategoryRow {
  * in both, which is why the rows can add up to more than 商品支付金额.
  */
 export async function paidByTopCategory(
-  db: DbOrTx,
+  read: Report,
   args: { from: Date; to: Date },
 ): Promise<TopCategoryRow[]> {
-  const result = await db.execute(sql`
+  const rows = await read.raw(sql`
     with lines as (
       select ${orderItems.orderId} as order_id,
              ${orderItems.productId} as product_id,
@@ -355,7 +439,6 @@ export async function paidByTopCategory(
       left join ${productCategories} rc on rc.id = r.root_id
      group by r.root_id, rc.name
   `);
-  const rows = (result as { rows: Record<string, unknown>[] }).rows;
   return rows.map((row) => ({
     categoryId: row.category_id === null ? null : Number(row.category_id),
     name: row.name === null ? null : String(row.name),
@@ -371,23 +454,29 @@ export async function paidByTopCategory(
 
 /** 新增用户. Cancelled accounts are included: the registration did happen. */
 export async function registrationAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<{ newUsers: number }>>> {
   const bucket = grouping(users.createdAt, args.bucket);
-  const query = db
-    .select({ bucket, newUsers: sql<number>`count(*)::int` })
+  const projection = { bucket, newUsers: sql<number>`count(*)::int` };
+  const query = read.db
+    .select(projection)
     .from(users)
     .where(and(gte(users.createdAt, args.from), lt(users.createdAt, args.to)));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 /** 累计用户: live accounts that existed at `at`. A running total, so no window. */
-export async function totalUsersAt(db: DbOrTx, at: Date): Promise<number> {
-  const rows = await db
-    .select({ total: sql<number>`count(*)::int` })
+export async function totalUsersAt(read: Report, at: Date): Promise<number> {
+  const projection = { total: sql<number>`count(*)::int` };
+  const query = read.db
+    .select(projection)
     .from(users)
     .where(and(lt(users.createdAt, at), isNull(users.deletedAt)));
+  const rows = await read.select(query, projection);
   return rows[0]?.total ?? 0;
 }
 
@@ -404,20 +493,24 @@ export async function totalUsersAt(db: DbOrTx, at: Date): Promise<number> {
  * however many reports went missing. `0` when no view in the bucket has one.
  */
 export async function visitAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<Array<Bucketed<{ pageViews: number; visitors: number; avgStayMs: number }>>> {
   const bucket = grouping(userVisits.createdAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      pageViews: sql<number>`count(*)::int`,
-      visitors: sql<number>`count(distinct coalesce(${userVisits.userId}::text, 'ip:' || coalesce(${userVisits.ip}, '?')))::int`,
-      avgStayMs: sql<number>`coalesce(avg(${userVisits.stayMs}), 0)::float8`,
-    })
+  const projection = {
+    bucket,
+    pageViews: sql<number>`count(*)::int`,
+    visitors: sql<number>`count(distinct coalesce(${userVisits.userId}::text, 'ip:' || coalesce(${userVisits.ip}, '?')))::int`,
+    avgStayMs: sql<number>`coalesce(avg(${userVisits.stayMs}), 0)::float8`,
+  };
+  const query = read.db
+    .select(projection)
     .from(userVisits)
     .where(and(gte(userVisits.createdAt, args.from), lt(userVisits.createdAt, args.to)));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 /**
@@ -432,23 +525,27 @@ export async function visitAggregate(
  * conversion rate a fiction.
  */
 export async function productEventAggregate(
-  db: DbOrTx,
+  read: Report,
   args: WindowArgs,
 ): Promise<
   Array<Bucketed<{ views: number; viewers: number; cartQuantity: number; cartUsers: number }>>
 > {
   const bucket = grouping(productEvents.createdAt, args.bucket);
-  const query = db
-    .select({
-      bucket,
-      views: sql<number>`count(*) filter (where ${productEvents.kind} = 'view')::int`,
-      viewers: sql<number>`count(distinct ${productEvents.userId}) filter (where ${productEvents.kind} = 'view')::int`,
-      cartQuantity: sql<number>`coalesce(sum(${productEvents.quantity}) filter (where ${productEvents.kind} = 'cart'), 0)::int`,
-      cartUsers: sql<number>`count(distinct ${productEvents.userId}) filter (where ${productEvents.kind} = 'cart')::int`,
-    })
+  const projection = {
+    bucket,
+    views: sql<number>`count(*) filter (where ${productEvents.kind} = 'view')::int`,
+    viewers: sql<number>`count(distinct ${productEvents.userId}) filter (where ${productEvents.kind} = 'view')::int`,
+    cartQuantity: sql<number>`coalesce(sum(${productEvents.quantity}) filter (where ${productEvents.kind} = 'cart'), 0)::int`,
+    cartUsers: sql<number>`count(distinct ${productEvents.userId}) filter (where ${productEvents.kind} = 'cart')::int`,
+  };
+  const query = read.db
+    .select(projection)
     .from(productEvents)
     .where(and(gte(productEvents.createdAt, args.from), lt(productEvents.createdAt, args.to)));
-  return args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket);
+  return read.select(
+    args.bucket === 'window' ? query : query.groupBy(bucket).orderBy(bucket),
+    projection,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -495,6 +592,23 @@ export type RankingSortKey = keyof typeof RANKING_SORTS;
  * sorting those in Node after fetching every product with any activity is how
  * a statistics page takes a server down.
  */
+function viewedPairs(from: Date, to: Date) {
+  return sql`select distinct ${productEvents.userId} as uid, ${productEvents.productId} as pid
+    from ${productEvents} where ${productEvents.kind}='view' and ${productEvents.userId} is not null
+    and ${productEvents.createdAt}>=${from} and ${productEvents.createdAt}<${to}`;
+}
+
+/** Never multiply order lines by pageviews or count a buyer visiting another product. */
+export async function convertedVisitors(read: Report, window: { from: Date; to: Date }) {
+  const rows = await read.raw(sql`
+    select count(distinct ${orders.userId})::int as converted
+    from ${orderItems}
+    join ${orders} on ${orders.id}=${orderItems.orderId}
+    join (${viewedPairs(window.from, window.to)}) as visits on visits.uid=${orders.userId} and visits.pid=${orderItems.productId}
+    where ${paidOrdersIn(window.from, window.to)}`);
+  return Number(rows[0]?.['converted'] ?? 0);
+}
+
 export async function productRankingRows(
   db: DbOrTx,
   args: { from: Date; to: Date; sortBy: RankingSortKey; limit: number },
@@ -530,11 +644,11 @@ export async function productRankingRows(
       select ${orderItems.productId} as product_id,
              coalesce(sum(${orderItems.quantity}), 0)::int as quantity,
              coalesce(sum(${orderItems.totalAmount}), 0)::float8 as amount,
-             count(distinct ${orders.userId})::int as paying_visitors
+             count(distinct visits.uid)::int as paying_visitors
         from ${orderItems}
         join ${orders} on ${orders.id} = ${orderItems.orderId}
-       where ${orders.paidAt} is not null and ${orders.deletedAt} is null
-         and ${orders.paidAt} >= ${from} and ${orders.paidAt} < ${to}
+        left join (${viewedPairs(from, to)}) visits on visits.uid=${orders.userId} and visits.pid=${orderItems.productId}
+       where ${paidOrdersIn(from, to)}
        group by 1
     ), f as (
       select ${productFavorites.productId} as product_id, count(*)::int as favorites
@@ -584,35 +698,6 @@ export async function productRankingRows(
     favorites: Number(row.favorites),
     payingVisitors: Number(row.paying_visitors),
   }));
-}
-
-/** How many products the ranking would return without the limit, for the export's `truncated`. */
-export async function productRankingCount(
-  db: DbOrTx,
-  args: { from: Date; to: Date },
-): Promise<number> {
-  const { from, to } = args;
-  const result = await db.execute(sql`
-    select count(*)::int as total from (
-      select ${productEvents.productId} as product_id
-        from ${productEvents}
-       where ${productEvents.createdAt} >= ${from} and ${productEvents.createdAt} < ${to}
-         and ${productEvents.kind} in ('view', 'cart')
-      union
-      select ${orderItems.productId}
-        from ${orderItems}
-        join ${orders} on ${orders.id} = ${orderItems.orderId}
-       where ${orders.deletedAt} is null
-         and ((${orders.createdAt} >= ${from} and ${orders.createdAt} < ${to})
-              or (${orders.paidAt} >= ${from} and ${orders.paidAt} < ${to}))
-      union
-      select ${productFavorites.productId}
-        from ${productFavorites}
-       where ${productFavorites.createdAt} >= ${from} and ${productFavorites.createdAt} < ${to}
-    ) as k
-  `);
-  const rows = (result as { rows: Record<string, unknown>[] }).rows;
-  return Number(rows[0]?.total ?? 0);
 }
 
 // ---------------------------------------------------------------------------

@@ -263,10 +263,8 @@ async function skuOrRefuse(ctx: Ctx, db: DbOrTx, skuId: number): Promise<SkuForS
  * what the button means, and it is one `INSERT … ON CONFLICT DO UPDATE`, so two
  * devices tapping at once end at the sum rather than at two rows.
  *
- * The limit check reads the current quantity first, which is a read-then-write
- * and is deliberately only advisory: the hard cap rides along in the same
- * statement as `least(quantity + n, cap)`, so the worst a lost race can do is
- * report success at the cap instead of a refusal.
+ * lockCart serializes writers for this user. The SQL cap still protects the
+ * row; analytics records only the actual positive change.
  */
 export async function addItem(ctx: Ctx, body: CartAddBody): Promise<CartMutationResult> {
   const userId = requireUserId(ctx);
@@ -285,7 +283,7 @@ export async function addItem(ctx: Ctx, body: CartAddBody): Promise<CartMutation
     const refusal = refuseQuantity(sku, wanted);
     if (refusal) refuse(refusal);
 
-    await repo.addUnits(tx, {
+    const saved = await repo.addUnits(tx, {
       userId,
       productId: sku.productId,
       skuId,
@@ -299,7 +297,7 @@ export async function addItem(ctx: Ctx, body: CartAddBody): Promise<CartMutation
       productId: sku.productId,
       skuId,
       userId,
-      quantity: body.quantity,
+      quantity: saved.quantity - (existing?.quantity ?? 0),
     });
     return loadCart(ctx, tx, userId);
   });
@@ -607,10 +605,26 @@ export async function rebuy(ctx: Ctx, body: CartRebuyBody): Promise<CartRebuyRes
       additions.push({ userId, productId: sku.productId, skuId: line.skuId, quantity, cap });
     }
     await repo.addRebuyUnits(tx, additions);
+    const refreshed = await loadCart(ctx, tx, userId);
+    const before = new Map(rows.map((row) => [row.skuId, row.quantity]));
+    const sources = new Set(additions.map((item) => item.skuId));
+    await recordCartAdd(
+      tx,
+      ctx,
+      refreshed
+        .filter((item) => sources.has(item.row.skuId))
+        .map(({ row }) => ({
+          userId,
+          skuId: row.skuId,
+          productId: row.productId,
+          quantity: row.quantity - (before.get(row.skuId) ?? 0),
+          orderId: fromId(body.orderId),
+        })),
+    );
     return {
       added: additions.length,
       skippedSkuIds: skipped,
-      cart: countOf(await loadCart(ctx, tx, userId)),
+      cart: countOf(refreshed),
     };
   });
 }

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { cartItems } from '@shop/db/schema/cart';
+import { productEvents } from '@shop/db/schema/stats';
 import { orders } from '@shop/db/schema/order';
 import { productSkus, products } from '@shop/db/schema/catalog';
 import { userAddresses, users } from '@shop/db/schema/user';
@@ -497,6 +498,13 @@ describe('再次购买', () => {
       .where(eq(products.id, gone.productId));
 
     const result = await cart.rebuy(as(userId), { orderId: detail.id });
+    const events = await harness.ctx.db
+      .select()
+      .from(productEvents)
+      .where(eq(productEvents.orderId, Number(detail.id)));
+    expect(events.filter((event) => event.kind === 'cart')).toMatchObject([
+      { userId, skuId: live.skuId, quantity: 2 },
+    ]);
 
     expect(result.added).toBe(1);
     expect(result.skippedSkuIds).toEqual([String(gone.skuId)]);
@@ -583,6 +591,12 @@ describe('加入购物车 from several devices at once', () => {
     expect(rows).toHaveLength(1);
     // The advisory check may lose its race; `least(quantity + n, cap)` may not.
     expect(rows[0]!.quantity).toBeLessThanOrEqual(3);
+    const events = await harness.ctx.db
+      .select()
+      .from(productEvents)
+      .where(eq(productEvents.kind, 'cart'));
+    expect(events.reduce((n, event) => n + event.quantity, 0)).toBe(rows[0]!.quantity);
+    expect(new Set(events.map((event) => event.userId))).toEqual(new Set([userId]));
   });
 
   it('removes a row exactly once when two devices delete it together', async () => {

@@ -207,10 +207,11 @@ window (it is a running total); the other three are inside it.
 | `refundQuantity`  | 退款件数        | `Σ refund_items.quantity` over succeeded refunds                          |
 | `refundAmount`    | 退款金额        | same figure as 商品退款金额                                               |
 | `payConversion`   | 访问-支付转化率 | `payingViewers ÷ productVisitors × 100`, two decimals, `0` when no viewer |
-| `favorites`       | 收藏数          | favourites added in the bucket (ranking rows only)                        |
+| `favorites`       | 收藏数          | favourites added in the bucket and still retained (ranking rows only)     |
 
-`payingViewers` is `count(distinct user_id)` over the paid orders of the
-window; on a ranking row it is that count for the one product. A signed-out
+`payingViewers` counts distinct visitors with a paid line for the **same product**
+in the same window; one user converts at most once overall. It does not imply
+the view happened first. A signed-out
 visitor can be counted in 浏览量 but never in 访客数 — `product_events` has no
 session identity, only `user_id`, and inventing one would make the conversion
 rate a fiction.
@@ -239,7 +240,7 @@ one non-zero figure in the window appear.
   the nightly `user.pruneVisits` job deletes older rows. A window reaching
   past it reads 0 for the traffic figures.
 - **加购件数 / 加购人数** come from `product_events` rows of `kind = 'cart'`, written
-  inside the cart's add transaction. `cart_items` is not a substitute, because
+  inside the cart's add or rebuy transaction. Only the actual positive increment is recorded; a rebuy carries the source order ID. `cart_items` is not a substitute, because
   a row is deleted when the order is placed, so yesterday's additions would
   disappear from history exactly when they start to matter.
 
@@ -270,7 +271,22 @@ definitions as the pages, not a fourth copy. The same holds for 销售看板:
   the system allowed to read another domain's tables. No `insert`, no `update`,
   no `delete`, no transaction: a statistics page that can write is a statistics
   page that can corrupt.
-- **Every block is cached in Redis for 60 seconds**, keyed by the block, the
+- Each report packs its independent aggregates into a single SELECT with one
+  statement snapshot; equal in-process misses share only their in-flight read.
+  Totals and distinct visitors are computed separately from chart buckets.
+
+- **Each block is cached according to the configured TTL (zero disables it)**, keyed by the block, the
   resolved window and the query's own arguments. `generatedAt` is the clock
   reading of the computation, so a cached block visibly lags — which is the
   honest thing to show.
+
+### Traffic coverage and report consistency
+
+Product traffic uses browse-history retention. Site traffic uses visit retention.
+A range starting before its policy boundary is insufficient: report tiles,
+rankings and exports must not present missing traffic as zero or infer a trend
+from an incomplete comparison. The boundary describes the current policy, not
+a promise that personal erasures or shorter earlier retention can be undone.
+Favourites count additions in the selected period still retained when read.
+Each page's comparison, totals and series share a single PostgreSQL statement
+snapshot. Separate rankings and exports pin the same dates, not a frozen ledger.

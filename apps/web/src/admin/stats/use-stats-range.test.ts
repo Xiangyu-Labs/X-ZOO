@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { dayjs } from '@/admin/kit/instant';
 import type { TableUrlState } from '@/admin/kit/table/url-state';
 
-import { useStatsRange } from './use-stats-range';
+import { shownWindow, useStatsRange } from './use-stats-range';
 
 function createMemoryUrlState(): {
   state: TableUrlState;
@@ -24,6 +24,16 @@ function createMemoryUrlState(): {
   };
   return { state, written };
 }
+
+it('pins the server window to the last millisecond of the same Shanghai dates', () => {
+  const from = '2026-02-01T00:00:00+08:00';
+  expect(shownWindow({ from, to: '2026-02-04T00:00:00+08:00' })).toEqual({
+    from,
+    to: '2026-02-03T15:59:59.999Z',
+  });
+  expect(shownWindow(undefined)).toBeUndefined();
+  expect(shownWindow({ from, to: from })).toBeUndefined();
+});
 
 describe('useStatsRange', () => {
   it('keeps the picked calendar day in Asia/Shanghai even when the picker dayjs is in UTC+10', () => {

@@ -2,9 +2,11 @@
 
 import { statsProductExport, statsProducts } from '@shop/contracts/stats/stats.admin.contract';
 
+import { useNextUrlState } from '@/admin/kit/table/url-state';
 import { useRouteQuery } from '@/admin/api/hooks';
 import {
   ProductRankingTable,
+  shownWindow,
   StatsExportButton,
   StatsPageFrame,
   useStatsRange,
@@ -18,29 +20,36 @@ import {
  * when the order is placed.
  */
 export function ProductStatsPage() {
-  const range = useStatsRange();
+  const url = useNextUrlState();
+  const range = useStatsRange(url);
+  const sort = url.read('sortBy') === 'paidQuantity' ? 'paidQuantity' : 'paidAmount';
   const { data, isPending } = useRouteQuery(statsProducts, { query: range.query });
 
   return (
     <StatsPageFrame
-      subTitle="浏览、收藏与加购来自商品行为事件，下单与支付来自订单明细"
+      subTitle="收藏只统计期间新增且仍保留的记录；转化须在本期浏览并购买同一商品。已清除的浏览记录不计入。"
       range={range}
       data={data}
       loading={isPending}
       metricColumns={4}
       chartTitle="商品趋势"
     >
-      <ProductRankingTable
-        query={range.query}
-        extra={({ sortBy, limit }) => (
-          <StatsExportButton
-            route={statsProductExport}
-            query={{ ...range.query, sortBy, limit }}
-            permission="stats:product:export"
-            label="导出商品统计"
-          />
-        )}
-      />
+      {data ? (
+        <ProductRankingTable
+          key={sort}
+          defaultSort={sort}
+          query={shownWindow(data) ?? range.query}
+          extra={({ sortBy, limit }) => (
+            <StatsExportButton
+              period={data}
+              route={statsProductExport}
+              query={{ ...range.query, sortBy, limit }}
+              permission="stats:product:export"
+              label="导出商品统计"
+            />
+          )}
+        />
+      ) : null}
     </StatsPageFrame>
   );
 }

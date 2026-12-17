@@ -956,18 +956,25 @@ export async function checkPurchaseAllowance(
  * (`docs/conventions.md`: a repo is private to its domain), and this is the
  * whole of the seam: no read, no verdict, one insert.
  */
+interface CartAddition {
+  productId: number;
+  skuId: number;
+  userId: number;
+  quantity: number;
+  orderId?: number;
+}
 export async function recordCartAdd(
   tx: Tx,
   ctx: Ctx,
-  input: { productId: number; skuId: number; userId: number; quantity: number },
+  input: CartAddition | readonly CartAddition[],
 ): Promise<void> {
-  await repo.recordCartEvent(tx, {
-    productId: input.productId,
-    skuId: input.skuId,
-    userId: input.userId,
-    quantity: input.quantity,
-    platform: platformOf(ctx),
-  });
+  const rows: readonly CartAddition[] = Array.isArray(input) ? input : [input as CartAddition];
+  await repo.recordCartEvents(
+    tx,
+    rows.filter((row) => row.quantity > 0),
+    platformOf(ctx),
+    ctx.clock.now(),
+  );
 }
 
 function checkLimit(

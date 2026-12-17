@@ -15,6 +15,7 @@ import { Can } from '@/admin/session/can';
 import {
   formatFigure,
   ProductRankingTable,
+  shownWindow,
   StatsChart,
   StatsExportButton,
   StatsPageFrame,
@@ -45,6 +46,7 @@ export function SalesStatsPage() {
       chartTitle="销售趋势"
       actions={
         <StatsExportButton
+          period={data}
           route={statsSalesExport}
           query={range.query}
           permission="stats:sales:export"
@@ -61,20 +63,23 @@ export function SalesStatsPage() {
         </Col>
       </Row>
       <Can permission="stats:product:read">
-        <ProductRankingTable
-          query={range.query}
-          defaultSort="paidAmount"
-          defaultLimit={10}
-          title="商品销售排行"
-          extra={({ sortBy, limit }) => (
-            <StatsExportButton
-              route={statsProductExport}
-              query={{ ...range.query, sortBy, limit }}
-              permission="stats:product:export"
-              label="导出商品排行"
-            />
-          )}
-        />
+        {data ? (
+          <ProductRankingTable
+            query={shownWindow(data) ?? range.query}
+            defaultSort="paidAmount"
+            defaultLimit={10}
+            title="商品销售排行"
+            extra={({ sortBy, limit }) => (
+              <StatsExportButton
+                period={data}
+                route={statsProductExport}
+                query={{ ...range.query, sortBy, limit }}
+                permission="stats:product:export"
+                label="导出商品排行"
+              />
+            )}
+          />
+        ) : null}
       </Can>
     </StatsPageFrame>
   );

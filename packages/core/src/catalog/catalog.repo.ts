@@ -2689,24 +2689,31 @@ export async function recordProductView(
  * Append-only and never retracted: emptying the cart afterwards does not
  * un-add it, because the metric is interest, not inventory.
  */
-export async function recordCartEvent(
+export async function recordCartEvents(
   tx: Tx,
-  args: {
+  rows: readonly {
     productId: number;
     skuId: number;
     userId: number;
     quantity: number;
-    platform: ProductEventPlatform;
-  },
+    orderId?: number;
+  }[],
+  platform: ProductEventPlatform,
+  now: Date,
 ): Promise<void> {
-  await tx.insert(productEvents).values({
-    productId: args.productId,
-    skuId: args.skuId,
-    userId: args.userId,
-    kind: 'cart',
-    quantity: args.quantity,
-    platform: args.platform,
-  });
+  if (!rows.length) return;
+  await tx.insert(productEvents).values(
+    rows.map((row) => ({
+      productId: row.productId,
+      skuId: row.skuId,
+      userId: row.userId,
+      quantity: row.quantity,
+      orderId: row.orderId ?? null,
+      platform,
+      kind: 'cart' as const,
+      createdAt: now,
+    })),
+  );
 }
 
 /**

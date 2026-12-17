@@ -2,7 +2,11 @@
 
 import { Space, Typography } from 'antd';
 import type { ReactNode } from 'react';
-import type { StatsBreakdown, StatsChart as StatsChartData } from '@shop/contracts/stats/schemas';
+import type {
+  StatsBreakdown,
+  StatsCoverage,
+  StatsChart as StatsChartData,
+} from '@shop/contracts/stats/schemas';
 
 import { formatInstant } from '@/admin/kit/instant';
 import { PageContainer } from '@/admin/kit/page-container';
@@ -19,6 +23,7 @@ export interface StatsPageData {
   metrics: HeadlineMetric[];
   chart: StatsChartData;
   generatedAt: string;
+  coverage?: StatsCoverage | undefined;
   breakdowns?: StatsBreakdown[];
 }
 
@@ -79,7 +84,18 @@ export function StatsPageFrame({
               : data.chart.bucket === 'day'
                 ? '按天'
                 : '按月'}
-            ），数据生成于 {formatInstant(data.generatedAt, 'minute')}，最多缓存 60 秒
+            ），数据生成于 {formatInstant(data.generatedAt, 'minute')}。
+            {data.coverage ? (
+              <>
+                按当前保留设置，{data.coverage.source === 'views' ? '商品足迹' : '站点访问'}自{' '}
+                {formatInstant(data.coverage.retainedFrom, 'minute')} 起保留。已清除的记录不补算。
+                {!data.coverage.currentCovered
+                  ? '所选区间流量数据不足。'
+                  : !data.coverage.previousCovered
+                    ? '流量环比数据不足。'
+                    : null}
+              </>
+            ) : null}
           </Typography.Text>
         ) : null}
       </Space>

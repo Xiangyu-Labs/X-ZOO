@@ -28,6 +28,7 @@ export function TradeStatsPage() {
       chartTitle="交易趋势"
       actions={
         <StatsExportButton
+          period={data}
           route={statsTradeExport}
           query={range.query}
           permission="stats:trade:export"

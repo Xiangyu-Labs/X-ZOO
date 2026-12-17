@@ -48,6 +48,7 @@ export const statsMetric = z.object({
   value: z.number(),
   format: statsFormat,
   previous: z.number().nullable(),
+  insufficient: z.boolean().optional(),
 });
 export type StatsMetric = z.infer<typeof statsMetric>;
 
@@ -103,15 +104,26 @@ export const statsRangeQuery = z.object({
 });
 export type StatsRangeQuery = z.infer<typeof statsRangeQuery>;
 
+// Bounds refer to the current retention policy, not a guarantee against
+// earlier erasure requests or a shorter historical retention setting.
+export const statsCoverage = z.object({
+  source: z.enum(['visits', 'views']),
+  retainedFrom: instant,
+  currentCovered: z.boolean(),
+  previousCovered: z.boolean(),
+});
+export type StatsCoverage = z.infer<typeof statsCoverage>;
+
 /** What every page answers with: the window it actually used, plus tiles and a chart. */
 const statsPage = z.object({
+  coverage: statsCoverage.optional(),
   /** Start of the first Shanghai day in the window. */
   from: instant,
   /** End of the last Shanghai day in the window, exclusive. */
   to: instant,
   metrics: z.array(statsMetric),
   chart: statsChart,
-  /** From `ctx.clock`. The block is cached for 60 seconds, so this may lag. */
+  /** From `ctx.clock`. Cache lifetime is configurable, so this may lag. */
   generatedAt: instant,
 });
 
@@ -143,6 +155,9 @@ export const userRegionRow = z.object({
   paidAmount: z.number(),
 });
 export const userRegionStats = z.object({
+  coverage: statsCoverage.optional(),
+  from: instant.optional(),
+  to: instant.optional(),
   rows: z.array(userRegionRow),
   generatedAt: instant,
 });
@@ -182,13 +197,17 @@ export const productRankingRow = z.object({
   orderQuantity: z.number().int().min(0),
   paidQuantity: z.number().int().min(0),
   paidAmount: z.number(),
+  /** Added during the period and still retained. */
   favorites: z.number().int().min(0),
   /** Paying visitors ÷ visitors, 0–100 with two decimals. `0` when nobody visited. */
-  conversion: z.number(),
+  conversion: z.number().min(0).max(100),
 });
 export type ProductRankingRow = z.infer<typeof productRankingRow>;
 
 export const productRanking = z.object({
+  coverage: statsCoverage.optional(),
+  from: instant.optional(),
+  to: instant.optional(),
   rows: z.array(productRankingRow),
   generatedAt: instant,
 });

@@ -6,6 +6,17 @@ import { useCallback, useMemo } from 'react';
 import { DISPLAY_TZ, pickerToInstant } from '@/admin/kit/instant';
 import { useNextUrlState, type TableUrlState } from '@/admin/kit/table/url-state';
 
+// API responses end at the next Shanghai midnight (exclusive), while a query
+// includes the date of its "to" instant. Never recalculate from the wall clock.
+export function shownWindow(
+  period: { from?: string | undefined; to?: string | undefined } | undefined,
+) {
+  if (!period?.from || !period.to) return undefined;
+  const start = Date.parse(period.from),
+    end = Date.parse(period.to);
+  return start < end ? { from: period.from, to: new Date(end - 1).toISOString() } : undefined;
+}
+
 export interface StatsRange {
   /** What goes in the query. `undefined` on both ends means "the server's default". */
   query: { from?: string; to?: string };

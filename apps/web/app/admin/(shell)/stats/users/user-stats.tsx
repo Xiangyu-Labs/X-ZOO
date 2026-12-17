@@ -6,7 +6,7 @@ import { statsUserRegions, statsUsers } from '@shop/contracts/stats/stats.admin.
 import type { UserRegionQuery, UserRegionStats } from '@shop/contracts/stats/schemas';
 
 import { useRouteQuery } from '@/admin/api/hooks';
-import { formatFigure, StatsPageFrame, useStatsRange } from '@/admin/stats';
+import { formatFigure, shownWindow, StatsPageFrame, useStatsRange } from '@/admin/stats';
 
 type RegionSort = UserRegionQuery['sortBy'];
 // The contract exports the row *schema* but not its type; deriving it here
@@ -14,7 +14,7 @@ type RegionSort = UserRegionQuery['sortBy'];
 type UserRegionRow = UserRegionStats['rows'][number];
 
 const SORTS: { value: RegionSort; label: string }[] = [
-  { value: 'totalUsers', label: '累计用户' },
+  { value: 'totalUsers', label: '当前有效用户' },
   { value: 'newUsers', label: '新增用户' },
   { value: 'visitors', label: '访客数' },
   { value: 'paidAmount', label: '支付金额' },
@@ -36,13 +36,17 @@ export function UserStatsPage() {
   const [limit, setLimit] = useState(10);
 
   const { data, isPending } = useRouteQuery(statsUsers, { query: range.query });
-  const regions = useRouteQuery(statsUserRegions, {
-    query: { ...range.query, sortBy, limit },
-  });
+  const regions = useRouteQuery(
+    statsUserRegions,
+    {
+      query: { ...(shownWindow(data) ?? range.query), sortBy, limit },
+    },
+    { enabled: !!data },
+  );
 
   return (
     <StatsPageFrame
-      subTitle="新增用户按注册时间，成交用户按支付时间，加购人数是加过购物车的人数（按人去重），累计用户是区间结束时的总数；停留时长只计已上报的访问"
+      subTitle="新增用户按注册时间，成交用户按支付时间，加购人数是加过购物车的人数（按人去重），用户卡片统计期末前注册且目前有效的用户；地区表的当前有效用户不受日期筛选；停留时长只计已上报的访问"
       range={range}
       data={data}
       loading={isPending}
@@ -94,7 +98,9 @@ export function UserStatsPage() {
               key: sort.value,
               align: 'right' as const,
               render: (value: number) =>
-                formatFigure(value, sort.value === 'paidAmount' ? 'money' : 'count'),
+                sort.value === 'visitors' && regions.data?.coverage?.currentCovered === false
+                  ? '数据不足'
+                  : formatFigure(value, sort.value === 'paidAmount' ? 'money' : 'count'),
             })),
           ]}
         />

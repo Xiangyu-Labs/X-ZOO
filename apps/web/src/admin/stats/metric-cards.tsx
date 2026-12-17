@@ -58,7 +58,7 @@ export function MetricCards({
           <Card size="small">
             <Typography.Text type="secondary">{metric.label}</Typography.Text>
             <div style={{ fontSize: 24, lineHeight: '32px', fontVariantNumeric: 'tabular-nums' }}>
-              {formatFigure(metric.value, metric.format)}
+              {metric.insufficient ? '数据不足' : formatFigure(metric.value, metric.format)}
             </div>
             <MetricDelta metric={metric} />
             {metric.yearAgo === undefined ? null : (

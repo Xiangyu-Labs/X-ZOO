@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   productCategories,
   productCategoriesMap,
@@ -430,7 +430,14 @@ async function refund(
 
 /** The tile of a page, by key. */
 function tile(
-  page: { metrics: Array<{ key: string; value: number; previous: number | null }> },
+  page: {
+    metrics: Array<{
+      key: string;
+      value: number;
+      previous: number | null;
+      insufficient?: boolean | undefined;
+    }>;
+  },
   key: string,
 ) {
   const found = page.metrics.find((metric) => metric.key === key);
@@ -795,6 +802,33 @@ describe('users', () => {
 // ---------------------------------------------------------------------------
 
 describe('products', () => {
+  it('distinguishes missing comparison traffic from true zero, independently per source', async () => {
+    harness.clock.set('2026-05-01T10:00:00+08:00');
+    const baseline = await stats.productStats(harness.ctx, WINDOW);
+    expect(baseline.coverage).toMatchObject({
+      source: 'views',
+      currentCovered: true,
+      previousCovered: false,
+    });
+    expect(tile(baseline, 'productViews')).toMatchObject({ value: 6, previous: null });
+    expect(tile(baseline, 'cartQuantity').previous).not.toBeNull();
+    harness.clock.set('2026-05-10T10:00:00+08:00');
+    const page = await stats.productStats(harness.ctx, WINDOW);
+    expect(tile(page, 'payConversion').insufficient).toBe(true);
+    expect(page.chart.series.map((line) => line.name)).toEqual(['支付金额', '退款金额']);
+    const input = { ...WINDOW, sortBy: 'paidAmount' as const, limit: 10 };
+    expect((await stats.productRanking(harness.ctx, input)).coverage?.currentCovered).toBe(false);
+    expect((await stats.productExport(harness.ctx, input)).content).toContain('数据不足');
+    expect((await stats.userStats(harness.ctx, WINDOW)).coverage).toMatchObject({
+      source: 'visits',
+      currentCovered: true,
+      previousCovered: true,
+    });
+    harness.clock.set('2027-05-10T10:00:00+08:00');
+    expect(tile(await stats.userStats(harness.ctx, WINDOW), 'visitors').insufficient).toBe(true);
+    expect((await stats.userRegions(harness.ctx, input)).coverage?.currentCovered).toBe(false);
+  });
+
   it('separates placed from paid quantities and counts anonymous views once', async () => {
     const page = await stats.productStats(harness.ctx, WINDOW);
 
@@ -807,8 +841,8 @@ describe('products', () => {
     expect(tile(page, 'paidAmount').value).toBe(635);
     expect(tile(page, 'refundQuantity').value).toBe(2);
     expect(tile(page, 'refundAmount').value).toBe(145);
-    // 3 buyers ÷ 4 product visitors.
-    expect(tile(page, 'payConversion').value).toBe(75);
+    // U2 viewed P1 but bought only P2. U1 and U3 match both product and user.
+    expect(tile(page, 'payConversion').value).toBe(50);
   });
 
   it('ranks products by the asked-for figure, with every column per product', async () => {
@@ -830,7 +864,7 @@ describe('products', () => {
         paidQuantity: 4,
         paidAmount: 500,
         favorites: 1,
-        conversion: 100,
+        conversion: 50,
       },
       {
         productId: String(productIds.p1),
@@ -916,7 +950,7 @@ describe('exports', () => {
     // `limit: 1` sizes the table on screen; the file has both products.
     expect(file.rowCount).toBe(2);
     expect(file.truncated).toBe(false);
-    expect(file.content.split('\n')[1]).toBe(`${productIds.p2},手冲壶,2,2,0,4,4,500.00,1,100.00`);
+    expect(file.content.split('\n')[1]).toBe(`${productIds.p2},手冲壶,2,2,0,4,4,500.00,1,50.00`);
   });
 
   it('flags a ranking cut short by the cap', async () => {
@@ -991,6 +1025,24 @@ describe('window handling', () => {
 });
 
 describe('cache', () => {
+  it('folds simultaneous cold reports into one statement with a coherent total and chart', async () => {
+    await clearStatsCache(harness.ctx);
+    const execute = vi.spyOn(harness.ctx.db, 'execute');
+    try {
+      const reports = await Promise.all(
+        Array.from({ length: 4 }, () => stats.tradeStats(harness.ctx, WINDOW)),
+      );
+      expect(execute).toHaveBeenCalledTimes(1);
+      for (const report of reports) {
+        expect(report).toEqual(reports[0]);
+        const paid = report.chart.series.find((series) => series.name === '营业额');
+        expect(paid?.values.reduce((n, v) => n + v, 0)).toBe(tile(report, 'revenue').value);
+      }
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
   it('serves a block from Redis for its window and lets it be cleared', async () => {
     const first = await stats.tradeStats(harness.ctx, WINDOW);
     expect(tile(first, 'paidOrderCount').value).toBe(4);

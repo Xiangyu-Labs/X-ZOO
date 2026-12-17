@@ -2,7 +2,7 @@ import type { Ctx } from '../kernel/context';
 import { statsConfig } from './stats.config';
 
 /**
- * The 60-second block cache.
+ * Configurable block cache. Concurrent misses share one in-process read.
  *
  * Every statistics block is a handful of aggregate scans over the order
  * tables, and the pages poll: the dashboard is left open on a wall screen, and
@@ -26,9 +26,26 @@ import { statsConfig } from './stats.config';
  * domains and a minute of lag is the documented contract of the screen.
  */
 
-const PREFIX = 'stats:';
+const PREFIX = 'stats:reports-v2:';
+const flights = new WeakMap<object, Map<string, Promise<unknown>>>();
 
 export async function cached<T>(ctx: Ctx, key: string, load: () => Promise<T>): Promise<T> {
+  let group = flights.get(ctx.db);
+  if (!group) {
+    group = new Map();
+    flights.set(ctx.db, group);
+  }
+  const existing = group.get(key);
+  if (existing) return existing as Promise<T>;
+  const request = readBlock(ctx, key, load);
+  group.set(key, request);
+  try {
+    return await request;
+  } finally {
+    group.delete(key);
+  }
+}
+async function readBlock<T>(ctx: Ctx, key: string, load: () => Promise<T>): Promise<T> {
   const { cacheSeconds } = await ctx.config.get(statsConfig);
   if (cacheSeconds <= 0) return load();
 
