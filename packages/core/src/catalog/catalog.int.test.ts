@@ -2690,6 +2690,33 @@ describe('成本价', () => {
 });
 
 describe('export', () => {
+  it('checks the actual projected SKU row count at the SQL boundary', async () => {
+    await harness.ctx.config.set(catalogConfig, { exportRowLimit: 100 });
+    const values = Array.from({ length: 10 }, (_, i) => ({ value: 'M' + i }));
+    const colors = Array.from({ length: 11 }, (_, i) => ({ value: 'C' + i }));
+    const product = await makeProduct(asAdmin(), {
+      specMode: true,
+      specs: [
+        { name: '尺码', values },
+        { name: '颜色', values: colors },
+      ],
+      skus: values.flatMap(({ value }, i) =>
+        colors.map((color, j) => ({
+          specValues: { 尺码: value, 颜色: color.value },
+          price: '15.00',
+          stock: 1,
+          isDefault: i === 0 && j === 0,
+          isVisible: true,
+          sortOrder: i * 11 + j,
+        })),
+      ),
+    });
+    expect(await repo.skusForExport(harness.ctx.db, [Number(product.id)], 3)).toHaveLength(4);
+    await expect(
+      service.adminProductExport(asAdmin(), { tab: 'all', limit: 1 }),
+    ).rejects.toMatchObject({ code: 'CATALOG_EXPORT_TOO_LARGE' });
+  });
+
   it('emits one row per SKU and reports truncation honestly', async () => {
     await makeProduct(asAdmin(), {
       specMode: true,
@@ -2717,6 +2744,19 @@ describe('export', () => {
 
     const all = await service.adminProductExport(asAdmin(), { tab: 'all', limit: 2000 });
     expect(all.rows).toHaveLength(3);
+    expect(all.productCount).toBe(2);
+    const byPrice = {
+      tab: 'all',
+      priceFrom: '99.00',
+      priceTo: '99.00',
+      sortBy: 'id',
+      sortOrder: 'asc',
+    } as const;
+    const listed = await service.adminProductList(asAdmin(), { ...byPrice, page: 1, pageSize: 20 });
+    const cut = await service.adminProductExport(asAdmin(), { ...byPrice, limit: 1 });
+    expect(cut.productCount).toBe(1);
+    expect(cut.rows.map((row) => row['id'])).toEqual([listed.items[0]!.id, listed.items[0]!.id]);
+    expect(cut.total).toBe(listed.total);
     expect(all.truncated).toBe(false);
     expect(all.filename).toBe('商品-2026-06-01.csv');
 

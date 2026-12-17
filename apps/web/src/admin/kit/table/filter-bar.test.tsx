@@ -23,6 +23,26 @@ const FIVE: FilterSpec[] = [
 beforeEach(() => window.localStorage.clear());
 
 describe('<FilterBar>', () => {
+  it('keeps draft input across option updates and shows a single applied date', async () => {
+    const user = userEvent.setup();
+    const view = (start: string) => (
+      <FilterBar
+        filters={[FIVE[0]!, FIVE[4]!]}
+        values={{ createdFrom: start }}
+        onApply={() => {}}
+      />
+    );
+    const current = '2026-06-01T10:00:00+08:00';
+    const { rerender } = renderAdmin(view(current));
+    const text = () => screen.getByPlaceholderText('售后单号或订单号');
+    expect(screen.getByPlaceholderText('开始日期')).toHaveValue('2026-06-01');
+    await user.type(text(), 'draft');
+    rerender(view(current));
+    expect(text()).toHaveValue('draft');
+    rerender(view('2026-06-02T10:00:00+08:00'));
+    expect(text()).toHaveValue('');
+  });
+
   it('sends an amount as a money string and a search without its stray spaces', async () => {
     const onApply = vi.fn();
     const user = userEvent.setup();

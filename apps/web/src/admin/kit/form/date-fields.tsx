@@ -64,6 +64,13 @@ export function DateField({
 const END_OF_DAY = dayjs('2000-01-01T23:59:59');
 
 export interface DateRangeFieldProps {
+  /** Only filter bars permit a one-sided range. Editors still require a pair. */
+  openRange?: {
+    start: string | undefined;
+    end: string | undefined;
+    change: (from: string | undefined, to: string | undefined) => void;
+  };
+
   /** `[startISO, endISO]`. */
   value?: [string, string] | undefined;
   onChange?: (value: [string, string] | undefined) => void;
@@ -103,6 +110,7 @@ export function rangePresets(): { label: string; value: [Dayjs, Dayjs] }[] {
 
 /** Range picker producing a `[startISO, endISO]` tuple. */
 export function DateRangeField({
+  openRange,
   value,
   onChange,
   showTime = false,
@@ -114,8 +122,8 @@ export function DateRangeField({
   presets = true,
 }: DateRangeFieldProps) {
   const [presetList, setPresetList] = useState<ReturnType<typeof rangePresets>>([]);
-  const start = fromInstant(value?.[0]);
-  const end = fromInstant(value?.[1]);
+  const start = fromInstant(openRange?.start ?? value?.[0]);
+  const end = fromInstant(openRange?.end ?? value?.[1]);
 
   return (
     <DatePicker.RangePicker
@@ -123,7 +131,8 @@ export function DateRangeField({
       style={{ width: '100%', ...style }}
       showTime={showTime}
       placeholder={placeholder}
-      value={start && end ? [start, end] : null}
+      allowEmpty={openRange ? [true, true] : [false, false]}
+      value={(start && end) || (openRange && (start || end)) ? [start ?? null, end ?? null] : null}
       {...(presets
         ? {
             presets: presetList,
@@ -133,6 +142,18 @@ export function DateRangeField({
           }
         : {})}
       onChange={(next) => {
+        if (openRange) {
+          const snap = wholeDays && !showTime;
+          openRange.change(
+            next?.[0]
+              ? (pickerToInstant(next[0], snap ? 'startOfDay' : undefined) ?? undefined)
+              : undefined,
+            next?.[1]
+              ? (pickerToInstant(next[1], snap ? 'endOfDay' : undefined) ?? undefined)
+              : undefined,
+          );
+          return;
+        }
         if (!next || !next[0] || !next[1]) {
           onChange?.(undefined);
           return;

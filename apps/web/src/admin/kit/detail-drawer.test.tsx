@@ -30,6 +30,19 @@ function render(props: { open?: boolean; query: DetailQuery<Row>; footer?: boole
 }
 
 describe('<DetailDrawer>', () => {
+  it('does not treat retained data as a fresh writable detail after a failed refresh', () => {
+    render({
+      query: query({
+        data: { name: '旧详情' },
+        isError: true,
+        error: new ApiError({ status: 503, code: 'FAILED', message: '读取失败' }),
+      }),
+      footer: true,
+    });
+    expect(screen.queryByRole('button', { name: /处理/ })).toBeNull();
+    expect(screen.getByText('读取失败')).toBeInTheDocument();
+  });
+
   it('shows a skeleton while loading, and no footer', () => {
     render({ query: query(), footer: true });
     expect(document.querySelector('.ant-skeleton')).not.toBeNull();

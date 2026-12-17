@@ -70,6 +70,7 @@ const row: AdminProductListItem = {
 };
 
 const exportPayload: ProductExportResult = {
+  productCount: 2,
   filename: '商品列表.csv',
   columns: [
     { key: 'id', title: 'ID' },
@@ -238,6 +239,7 @@ describe('商品列表', () => {
   });
 
   it('exports the current tab as a CSV the browser writes', async () => {
+    search = new URLSearchParams('labelId=7&priceFrom=10.00&priceTo=100.00&sort=stock:desc');
     const blobs: Blob[] = [];
     const createObjectURL = vi.fn((blob: Blob) => {
       blobs.push(blob);
@@ -262,6 +264,11 @@ describe('商品列表', () => {
       const exportCall = calls.find((call) => call.url.includes('/product-export'));
       expect(exportCall?.url).toContain('tab=all');
       expect(exportCall?.url).toContain('limit=2000');
+      expect(exportCall?.url).toContain('labelId=7');
+      expect(exportCall?.url).toContain('priceFrom=10.00');
+      expect(exportCall?.url).toContain('priceTo=100.00');
+      expect(exportCall?.url).toContain('sortBy=stock');
+      expect(exportCall?.url).toContain('sortOrder=desc');
     });
     // The rows arrive as JSON and become a file here, not on the server.
     await waitFor(() => expect(createObjectURL).toHaveBeenCalled());

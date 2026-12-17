@@ -837,13 +837,13 @@ const SHIPMENT_HEADER = [
 export async function adminExport(ctx: Ctx, query: OrderExportQuery): Promise<OrderExportResult> {
   const { exportMaxRows } = await ctx.config.get(orderFulfilConfig);
   const filter = filterOf({ ...query, page: 1, pageSize: 1 } as AdminOrderListQuery);
-  const args = { filter, limit: exportMaxRows };
+  const args = { filter, limit: exportMaxRows, sortBy: query.sortBy, sortOrder: query.sortOrder };
   const stamp = shopDay(ctx.clock.now());
 
   if (query.kindOfExport === 'shipments') {
-    const { rows, truncated, numbers } = await fulfilRepo.listAdminShipmentsForExport(ctx.db, args);
+    const { rows, truncated } = await fulfilRepo.listAdminShipmentsForExport(ctx.db, args);
     const body = rows.map((row) => [
-      numbers.get(row.orderId) ?? '',
+      row.orderNo,
       row.shipmentNo,
       DELIVERY_MODE[row.deliveryMode] ?? row.deliveryMode,
       SHIPMENT_STATUS[row.status] ?? row.status,

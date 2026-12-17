@@ -11,7 +11,11 @@ import {
   catalogAdminProductRestore,
   catalogAdminProductSetStatus,
 } from '@shop/contracts/catalog/catalog.product.admin.contract';
-import type { AdminProductListItem, AdminProductTab } from '@shop/contracts/catalog/schemas';
+import {
+  productExportQuery,
+  type AdminProductListItem,
+  type AdminProductTab,
+} from '@shop/contracts/catalog/schemas';
 
 import { useRouteMutation } from '@/admin/api/hooks';
 import { ConfirmAction } from '@/admin/kit/confirm-action';
@@ -138,16 +142,16 @@ export function ProductListPage() {
           { kind: 'money', name: 'priceFrom', label: '价格从' },
           { kind: 'money', name: 'priceTo', label: '价格到' },
         ]}
-        toolbar={
+        toolbar={({ effectiveQuery }) => (
           <>
             <Can permission="catalog:product:write">
               <Link href={detailHref('/admin/catalog/products/new')}>
                 <Button type="primary">新建商品</Button>
               </Link>
             </Can>
-            <ExportButton tab={tab} urlRead={urlState.read} />
+            <ExportButton query={effectiveQuery} />
           </>
-        }
+        )}
         columns={[
           idColumn<AdminProductListItem>({ sortable: true }),
           imageColumn<AdminProductListItem>({ title: '图片', dataIndex: 'imageUrl' }),
@@ -336,36 +340,22 @@ export function ProductListPage() {
  * being allowed to edit a product is not being allowed to download the shop's
  * margins.
  */
-function ExportButton({
-  tab,
-  urlRead,
-}: {
-  tab: AdminProductTab;
-  urlRead: (key: string) => string | undefined;
-}) {
+function ExportButton({ query }: { query: Record<string, unknown> }) {
   const exportRows = useRouteMutation(catalogAdminProductExport, { presentError: true });
 
   const run = (): void => {
-    const keyword = urlRead('keyword');
-    const categoryId = urlRead('categoryId');
-    const kind = urlRead('kind');
+    const parsed = productExportQuery.safeParse({ ...query, limit: 2000 });
+    if (!parsed.success) {
+      void message.error('筛选条件无效，请核对后再导出');
+      return;
+    }
     exportRows.mutate(
-      {
-        query: {
-          tab,
-          ...(keyword ? { keyword } : {}),
-          ...(categoryId ? { categoryId } : {}),
-          ...(kind ? { kind: kind as never } : {}),
-          limit: 2000,
-        },
-      },
+      { query: parsed.data },
       {
         onSuccess: (result) => {
           downloadCsv(result.filename, formatCsvTable(result.columns, result.rows));
           void message.success(
-            result.truncated
-              ? `已导出前 ${result.rows.length} 条，共 ${result.total} 条，请缩小筛选范围`
-              : `已导出 ${result.rows.length} 条`,
+            `已导出 ${result.productCount} 个商品、${result.rows.length} 行 SKU，共 ${result.total} 个商品${result.truncated ? '，请缩小筛选范围' : ''}`,
           );
         },
       },

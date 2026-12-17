@@ -544,6 +544,26 @@ function adminWhere(filter: AdminOrderFilter): SQL | undefined {
 
 export type AdminSortKey = 'id' | 'createdAt' | 'paidAt' | 'payableAmount';
 
+interface AdminExportArgs {
+  filter: AdminOrderFilter;
+  limit: number;
+  sortBy?: AdminSortKey | undefined;
+  sortOrder?: 'asc' | 'desc' | undefined;
+}
+function adminOrderBy(args: AdminExportArgs) {
+  const column =
+    args.sortBy === 'paidAt'
+      ? orders.paidAt
+      : args.sortBy === 'payableAmount'
+        ? orders.payableAmount
+        : args.sortBy === 'id'
+          ? orders.id
+          : orders.createdAt;
+  const direction = args.sortOrder === 'asc' ? asc : desc;
+
+  return [direction(column), desc(orders.id)];
+}
+
 export async function listAdminOrders(
   db: DbOrTx,
   args: {
@@ -555,21 +575,11 @@ export async function listAdminOrders(
   },
 ): Promise<{ rows: OrderRow[]; total: number }> {
   const where = adminWhere(args.filter);
-  const column =
-    args.sortBy === 'paidAt'
-      ? orders.paidAt
-      : args.sortBy === 'payableAmount'
-        ? orders.payableAmount
-        : args.sortBy === 'id'
-          ? orders.id
-          : orders.createdAt;
-  const direction = args.sortOrder === 'asc' ? asc : desc;
-
   const rows = await db
     .select()
     .from(orders)
     .where(where)
-    .orderBy(direction(column), desc(orders.id))
+    .orderBy(...adminOrderBy(args))
     .limit(args.limit)
     .offset(args.offset);
 
@@ -585,10 +595,7 @@ export async function listAdminOrders(
  * every match. Only the columns in the CSV are needed, not invoices, activity
  * state, the buyer's profile or the order's custom form.
  */
-export async function listAdminOrdersForExport(
-  db: DbOrTx,
-  args: { filter: AdminOrderFilter; limit: number },
-) {
+export async function listAdminOrdersForExport(db: DbOrTx, args: AdminExportArgs) {
   const rows = await db
     .select({
       orderNo: orders.orderNo,
@@ -619,33 +626,17 @@ export async function listAdminOrdersForExport(
     .from(orders)
     .leftJoin(users, eq(users.id, orders.userId))
     .where(adminWhere(args.filter))
-    .orderBy(desc(orders.id))
+    .orderBy(...adminOrderBy(args))
     .limit(args.limit + 1);
   return { rows: rows.slice(0, args.limit), truncated: rows.length > args.limit };
 }
 
-/**
- * Limit orders, not parcels or line items: orders without shipments still
- * count against the export cap. Return one row per shipment line, retaining
- * retired carriers and cancelled shipments, in the original nested order.
- */
-export async function listAdminShipmentsForExport(
-  db: DbOrTx,
-  args: { filter: AdminOrderFilter; limit: number },
-) {
-  const matching = await db
-    .select({ id: orders.id, orderNo: orders.orderNo })
-    .from(orders)
-    .where(adminWhere(args.filter))
-    .orderBy(desc(orders.id))
-    .limit(args.limit + 1);
-  const truncated = matching.length > args.limit;
-  const numbers = new Map(matching.slice(0, args.limit).map((row) => [row.id, row.orderNo]));
-  if (numbers.size === 0) return { rows: [], truncated, numbers };
-
+// Limit the actual output lines in SQL, not a separate window of orders.
+// Empty parcels consume no slots, and a split parcel consumes one per line.
+export async function listAdminShipmentsForExport(db: DbOrTx, args: AdminExportArgs) {
   const rows = await db
     .select({
-      orderId: shipments.orderId,
+      orderNo: orders.orderNo,
       shipmentNo: shipments.shipmentNo,
       deliveryMode: shipments.deliveryMode,
       status: shipments.status,
@@ -658,16 +649,18 @@ export async function listAdminShipmentsForExport(
       quantity: shipmentItems.quantity,
       dispatchedAt: shipments.dispatchedAt,
     })
-    .from(shipments)
+    .from(orders)
+    .innerJoin(shipments, eq(shipments.orderId, orders.id))
     .innerJoin(shipmentItems, eq(shipmentItems.shipmentId, shipments.id))
     .leftJoin(
       orderItems,
       and(eq(orderItems.id, shipmentItems.orderItemId), eq(orderItems.orderId, shipments.orderId)),
     )
     .leftJoin(expressCompanies, eq(expressCompanies.id, shipments.expressCompanyId))
-    .where(inArray(shipments.orderId, [...numbers.keys()]))
-    .orderBy(asc(shipments.id), asc(shipmentItems.id));
-  return { rows, truncated, numbers };
+    .where(adminWhere(args.filter))
+    .orderBy(...adminOrderBy(args), asc(shipments.id), asc(shipmentItems.id))
+    .limit(args.limit + 1);
+  return { rows: rows.slice(0, args.limit), truncated: rows.length > args.limit };
 }
 
 export async function countAdminOrders(db: DbOrTx, filter: AdminOrderFilter): Promise<number> {

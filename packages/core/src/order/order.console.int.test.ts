@@ -1,3 +1,4 @@
+import * as fulfilRepo from './order.fulfil.repo';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { cartItems } from '@shop/db/schema/cart';
@@ -1106,9 +1107,14 @@ describe('导出', () => {
     expect(first).toContain('SF-A');
     expect(first).toContain('默认');
     expect(second).toContain('SF-B');
+    const cut = await fulfilRepo.listAdminShipmentsForExport(harness.ctx.db, {
+      filter: { deleted: false },
+      limit: 1,
+    });
+    expect(cut).toMatchObject({ truncated: true, rows: [{ trackingNo: 'SF-A' }] });
   });
 
-  it('limits by matching orders, including ones without parcels, and excludes the lookahead row', async () => {
+  it('limits orders and shipment lines independently; unshipped orders do not hide parcels', async () => {
     const admin = asAdmin(await makeAdmin());
     const company = await makeExpressCompany();
     const placed = await placeOrder();
@@ -1146,11 +1152,21 @@ describe('导出', () => {
       expect(await exportRows('orders')).toMatchObject({ rowCount: 100, truncated: false });
       await harness.ctx.db.insert(orders).values(seed(99));
       const parcels = await exportRows('shipments');
-      expect(parcels).toMatchObject({ rowCount: 0, truncated: true });
-      expect(parcels.content).not.toContain('SF-LAST');
+      expect(parcels).toMatchObject({ rowCount: 1, truncated: false });
+      expect(parcels.content).toContain('SF-LAST');
       const exportedOrders = await exportRows('orders');
       expect(exportedOrders).toMatchObject({ rowCount: 100, truncated: true });
       expect(exportedOrders.content).not.toContain((await orderRow(placed.orderId)).orderNo);
+      const query = { deleted: false, sortBy: 'id', sortOrder: 'asc' } as const;
+      const asc = await order.orderConsole.adminExport(admin, { ...query, kindOfExport: 'orders' });
+      const page = await order.orderConsole.adminList(admin, { ...query, page: 1, pageSize: 10 });
+      expect(
+        asc.content
+          .split('\n')
+          .slice(1, 11)
+          .map((line) => line.split(',')[0]),
+      ).toEqual(page.items.map((item) => item.orderNo));
+      expect(asc.truncated).toBe(true);
     } finally {
       await harness.ctx.config.set(order.orderFulfilConfig, original);
     }

@@ -425,6 +425,21 @@ describe('csvRow and csvDocument', () => {
     ).toBe("订单号,收货人\nNO1,张三\nNO2,'=1+1\n");
   });
 
+  it('keeps text identifiers byte for byte, including leading zeroes and the last digit', () => {
+    const rows = [
+      ['202606011501234567890001', '00001'],
+      ['202606011501234567890002', '00002'],
+    ];
+    const csv = csvDocument(['订单号', '运单号'], rows);
+    expect(
+      csv
+        .trimEnd()
+        .split('\n')
+        .slice(1)
+        .map((row) => row.split(',')),
+    ).toEqual(rows);
+  });
+
   it('writes a header-only document when there is nothing to export', () => {
     expect(csvDocument(['订单号'], [])).toBe('订单号\n');
   });

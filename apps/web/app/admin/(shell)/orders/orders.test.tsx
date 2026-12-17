@@ -10,6 +10,7 @@ import {
 } from '@shop/contracts/order/order.admin.contract';
 import {
   adminOrderDetailExample,
+  shipmentExample,
   adminOrderListItemExample,
   orderStatisticsExample,
   type AdminOrderListItem,
@@ -57,10 +58,14 @@ const staff = {
 
 function stubApi(
   rows: AdminOrderListItem[] = [adminOrderListItemExample],
-  { exportFails = false } = {},
+  { exportFails = false, statsFail = false, hasShipment = false } = {},
 ): StubCall[] {
   return stubRoutes([
-    on(orderAdminStatistics, orderStatisticsExample),
+    on(orderAdminStatistics, () =>
+      statsFail
+        ? respondWithError(500, { code: 'INTERNAL', message: '统计失败' })
+        : orderStatisticsExample,
+    ),
     on(orderAdminList, { items: rows, total: rows.length, page: 1, pageSize: 20 }),
     on(orderAdminExport, () =>
       exportFails
@@ -75,7 +80,12 @@ function stubApi(
     ),
     on(orderAdminDeleteMany, { deleted: 1, skippedIds: ['9003'] }),
     // The 发货 / 物流详情 drawer reads the same detail as the order page.
-    on(orderAdminDetail, adminOrderDetailExample),
+    on(
+      orderAdminDetail,
+      hasShipment
+        ? { ...adminOrderDetailExample, shipments: [shipmentExample] }
+        : adminOrderDetailExample,
+    ),
     on(expressCompanyPicker, expressCompanyListExample),
   ]);
 }
@@ -339,6 +349,45 @@ describe('订单列表', () => {
     expect(screen.queryByRole('link', { name: zhName('售后详情') })).not.toBeInTheDocument();
   });
 
+  it('keeps the list when statistics fail and offers an independent retry, not four zeros', async () => {
+    stubApi(undefined, { statsFail: true });
+    renderAdmin(<OrdersPage />, {
+      identity: { ...staff, permissions: [...staff.permissions, 'order:stats:read'] },
+    });
+    expect(await screen.findByText('统计暂不可用')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试统计' })).toBeInTheDocument();
+    expect(
+      [...document.querySelectorAll('.ant-statistic-content')]
+        .slice(0, 4)
+        .map((node) => node.textContent),
+    ).toEqual(['—', '—', '—', '—']);
+    expect(screen.getByRole('button', { name: zhName('发货') })).toBeInTheDocument();
+  });
+
+  it('waits for a successful fresh order read before exposing cached quantities for dispatch', async () => {
+    let fail = true;
+    stubRoutes([
+      on(orderAdminList, { items: [adminOrderListItemExample], total: 1, page: 1, pageSize: 20 }),
+      on(orderAdminDetail, () =>
+        fail
+          ? respondWithError(500, { code: 'INTERNAL', message: '订单刷新失败' })
+          : adminOrderDetailExample,
+      ),
+      on(expressCompanyPicker, expressCompanyListExample),
+    ]);
+    const { queryClient } = renderAdmin(<OrdersPage />, { identity: staff });
+    queryClient.setQueryData(
+      [orderAdminDetail.id, { params: { id: adminOrderListItemExample.id } }],
+      adminOrderDetailExample,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: zhName('发货') }));
+    expect(await screen.findByText('订单刷新失败')).toBeInTheDocument();
+    expect(screen.queryByText('发货方式')).toBeNull();
+    fail = false;
+    await userEvent.click(screen.getByRole('button', { name: zhName('重试') }));
+    expect(await screen.findByText('发货方式')).toBeInTheDocument();
+  });
+
   it('opens the shipping form from the list', async () => {
     stubApi();
     renderAdmin(<OrdersPage />, { identity: staff });
@@ -349,18 +398,24 @@ describe('订单列表', () => {
   });
 
   it('opens the shipment list for 物流详情 without offering 发货', async () => {
-    stubApi([
-      row({
-        status: 'shipped',
-        fulfillmentStatus: 'fulfilled',
-        shippedAt: '2026-02-02T09:00:00+08:00',
-      }),
-    ]);
+    stubApi(
+      [
+        row({
+          status: 'shipped',
+          fulfillmentStatus: 'fulfilled',
+          shippedAt: '2026-02-02T09:00:00+08:00',
+        }),
+      ],
+      { hasShipment: true },
+    );
     renderAdmin(<OrdersPage />, { identity: staff });
 
     await userEvent.click(await screen.findByRole('button', { name: zhName('物流详情') }));
 
     expect(await screen.findByText('物流信息')).toBeInTheDocument();
+    expect(screen.getByText(shipmentExample.shipmentNo)).toBeInTheDocument();
+    expect(screen.queryByText('修改物流')).toBeNull();
+    expect(screen.queryByText('撤销发货')).toBeNull();
     expect(screen.queryByText('发货方式')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: zhName('发货') })).not.toBeInTheDocument();
   });

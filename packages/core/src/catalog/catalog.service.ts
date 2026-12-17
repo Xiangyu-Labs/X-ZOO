@@ -10,7 +10,7 @@ import type {
   AdminProductForm,
   AdminProductListItem,
   AdminProductListQuery,
-  AdminProductTab,
+  ProductExportQuery,
   ProductCard,
   ProductCardLabel,
   ProductCustomFormField,
@@ -334,17 +334,7 @@ export async function adminProductList(
 ): Promise<{ items: AdminProductListItem[]; total: number; page: number; pageSize: number }> {
   const config = await ctx.config.get(catalogConfig);
   const { rows, total } = await repo.listProducts(ctx.db, {
-    tab: query.tab,
-    keyword: query.keyword,
-    categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),
-    labelId: query.labelId === undefined ? undefined : Number(query.labelId),
-    ids: query.ids?.map(Number),
-    kind: query.kind,
-    priceFrom: query.priceFrom,
-    priceTo: query.priceTo,
-    stockThreshold: config.stockWarningThreshold,
-    sortBy: query.sortBy,
-    sortOrder: query.sortOrder,
+    ...adminCriteria(query, config.stockWarningThreshold),
     ...pageBounds(query),
   });
 
@@ -615,35 +605,33 @@ const EXPORT_COLUMNS = [
  */
 export async function adminProductExport(
   ctx: Ctx,
-  query: {
-    tab: AdminProductTab;
-    keyword?: string | undefined;
-    categoryId?: string | undefined;
-    kind?: string | undefined;
-    limit: number;
-  },
+  query: ProductExportQuery,
 ): Promise<ProductExportResult> {
   requireAdminId(ctx);
   const config = await ctx.config.get(catalogConfig);
   const limit = Math.min(query.limit, config.exportRowLimit);
 
-  const { rows, total } = await repo.listProducts(ctx.db, {
-    tab: query.tab,
-    keyword: query.keyword,
-    categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),
-    kind: query.kind as repo.ProductKindValue | undefined,
-    stockThreshold: config.stockWarningThreshold,
+  const { rows, total } = await repo.productsForExport(ctx.db, {
+    ...adminCriteria(query, config.stockWarningThreshold),
     offset: 0,
     limit,
   });
 
   const productIds = rows.map((r) => r.id);
-  const [skusByProduct, categoryIds] = await Promise.all([
-    repo.listSkusForProducts(ctx.db, productIds),
-    repo.categoryIdsFor(ctx.db, productIds),
-  ]);
+  // Both bounds belong in SQL. Reject before serializing rather than silently
+  // exporting half of a product or loading limit × maxSKUs records.
+  const skus = await repo.skusForExport(ctx.db, productIds, config.exportRowLimit);
+  if (skus.length > config.exportRowLimit) throw new DomainError('CATALOG_EXPORT_TOO_LARGE');
+  const skusByProduct = new Map<number, typeof skus>();
+  for (const sku of skus) {
+    const list = skusByProduct.get(sku.productId) ?? [];
+    list.push(sku);
+    skusByProduct.set(sku.productId, list);
+  }
+  const categoryIds = await repo.categoryIdsFor(ctx.db, productIds);
   const names = await repo.categoryNames(ctx.db, [...new Set([...categoryIds.values()].flat())]);
 
+  let bytes = 2;
   const out: Record<string, string>[] = [];
   for (const product of rows) {
     const categoryNames = (categoryIds.get(product.id) ?? [])
@@ -651,7 +639,7 @@ export async function adminProductExport(
       .filter(Boolean)
       .join(' / ');
     for (const sku of skusByProduct.get(product.id) ?? []) {
-      out.push({
+      const line = {
         id: String(product.id),
         name: product.name,
         spu: product.spu ?? '',
@@ -665,7 +653,10 @@ export async function adminProductExport(
         stock: String(sku.stock),
         sales: String(sku.sales),
         barCode: sku.barCode ?? '',
-      });
+      };
+      bytes += Buffer.byteLength(JSON.stringify(line)) + 1;
+      if (bytes > 8 * 1024 * 1024) throw new DomainError('CATALOG_EXPORT_TOO_LARGE');
+      out.push(line);
     }
   }
 
@@ -677,6 +668,7 @@ export async function adminProductExport(
     rows: out,
     total,
     truncated: total > rows.length,
+    productCount: rows.length,
   };
 }
 
@@ -1581,5 +1573,24 @@ async function buildProductDetail(
     labelIds: links.labelIds.map(String),
     recommendedProductIds: links.recommendedProductIds.map(String),
     giftCouponIds: links.giftCouponIds.map(String),
+  };
+}
+
+function adminCriteria(
+  query: Omit<AdminProductListQuery, 'page' | 'pageSize'>,
+  stockThreshold: number,
+) {
+  return {
+    tab: query.tab,
+    keyword: query.keyword,
+    categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),
+    labelId: query.labelId === undefined ? undefined : Number(query.labelId),
+    ids: query.ids?.map(Number),
+    kind: query.kind,
+    priceFrom: query.priceFrom,
+    priceTo: query.priceTo,
+    stockThreshold,
+    sortBy: query.sortBy,
+    sortOrder: query.sortOrder,
   };
 }

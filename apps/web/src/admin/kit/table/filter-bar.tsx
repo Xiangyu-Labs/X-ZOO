@@ -188,15 +188,22 @@ function useColumns(): [(node: HTMLDivElement | null) => void, number] {
  */
 export function FilterBar({ filters, values, onApply, loading = false }: FilterBarProps) {
   const [draft, setDraft] = useState<Record<string, string | undefined>>(values);
-  const [seenValues, setSeenValues] = useState(values);
+  // A changed options array (or an unrelated refetch) is not navigation.
+  const applied = JSON.stringify(
+    Object.keys(values)
+      .sort()
+      .filter((key) => values[key] !== undefined && values[key] !== '')
+      .map((key) => [key, values[key]]),
+  );
+  const [seenValues, setSeenValues] = useState(applied);
   const [gridRef, columns] = useColumns();
   const [expandedPreference, setExpanded] = useStoredFlag('admin.filters.expanded');
 
   // Adopt external changes (back button, programmatic reset). React's documented
   // "adjust state when a prop changes" pattern — cheaper and less surprising
   // than an effect, which would render once with the stale draft first.
-  if (seenValues !== values) {
-    setSeenValues(values);
+  if (seenValues !== applied) {
+    setSeenValues(applied);
     setDraft(values);
   }
 
@@ -413,8 +420,7 @@ function renderFilter(
       return (
         <DateRangeField
           showTime={spec.showTime ?? false}
-          value={start && end ? [start, end] : undefined}
-          onChange={(next) => set({ [startKey]: next?.[0], [endKey]: next?.[1] })}
+          openRange={{ start, end, change: (from, to) => set({ [startKey]: from, [endKey]: to }) }}
         />
       );
     }

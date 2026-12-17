@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { App, Button, Card, Col, Row, Select, Space, Statistic, Tabs } from 'antd';
+import { Alert, App, Button, Card, Col, Row, Select, Space, Statistic, Tabs } from 'antd';
 import { useSearchParams } from 'next/navigation';
 import {
   orderAdminDeleteMany,
@@ -118,7 +118,7 @@ export function OrdersPage() {
   const can = useCan();
   const canStats = can('order:stats:read');
   const canDelete = can('order:order:delete');
-  const stats = useRouteQuery(orderAdminStatistics, {}, { enabled: canStats });
+  const stats = useRouteQuery(orderAdminStatistics, {}, { enabled: canStats, presentError: false });
   const preset = TABS.find((entry) => entry.key === tab)?.query ?? {};
   // Even a saved URL or a render before router.replace completes may still
   // contain a conflicting status. The tab owns those axes while selected.
@@ -155,14 +155,35 @@ export function OrdersPage() {
       }
     >
       {canStats && (
-        <WorkQueue
-          pendingShipment={stats.data?.pendingShipment ?? 0}
-          pendingReceipt={stats.data?.pendingReceipt ?? 0}
-          refunding={stats.data?.refunding ?? 0}
-          pendingInvoice={stats.data?.pendingInvoice ?? 0}
-          paidAmount={stats.data?.paidAmount ?? null}
-          loading={stats.isPending}
-        />
+        <>
+          {stats.isError ? (
+            <Alert
+              type="warning"
+              message={
+                stats.data
+                  ? '统计刷新失败，显示上次结果（' +
+                    new Date(stats.dataUpdatedAt).toLocaleString('zh-CN', {
+                      timeZone: 'Asia/Shanghai',
+                    }) +
+                    '）'
+                  : '统计暂不可用'
+              }
+              action={
+                <Button loading={stats.isFetching} onClick={() => stats.refetch()}>
+                  重试统计
+                </Button>
+              }
+            />
+          ) : null}
+          <WorkQueue
+            pendingShipment={stats.data?.pendingShipment ?? null}
+            pendingReceipt={stats.data?.pendingReceipt ?? null}
+            refunding={stats.data?.refunding ?? null}
+            pendingInvoice={stats.data?.pendingInvoice ?? null}
+            paidAmount={stats.data?.paidAmount ?? null}
+            loading={stats.isPending}
+          />
+        </>
       )}
 
       <CrudTable
@@ -250,10 +271,10 @@ function SortSelect() {
 }
 
 function WorkQueue(props: {
-  pendingShipment: number;
-  pendingReceipt: number;
-  refunding: number;
-  pendingInvoice: number;
+  pendingShipment: number | null;
+  pendingReceipt: number | null;
+  refunding: number | null;
+  pendingInvoice: number | null;
   paidAmount: string | null;
   loading: boolean;
 }) {
@@ -267,7 +288,7 @@ function WorkQueue(props: {
           { title: '待开票', value: props.pendingInvoice },
         ].map((entry) => (
           <Col key={entry.title} flex="1 1 160px">
-            <Statistic title={entry.title} value={entry.value} loading={props.loading} />
+            <Statistic title={entry.title} value={entry.value ?? '—'} loading={props.loading} />
           </Col>
         ))}
         <Col flex="1 1 180px">
@@ -299,6 +320,9 @@ function ExportButton({ query }: { query: Record<string, unknown> }) {
         query: { ...query, kindOfExport: 'orders' } as never,
       });
       downloadCsv(result.filename, result.content);
+      void message.info(
+        '请通过「从文本/CSV 导入」打开文件，将订单号、运单号和手机号列指定为文本，保留前导零和完整编号。',
+      );
       if (result.truncated) {
         void message.warning(`导出已截断到 ${result.rowCount} 行，请缩小筛选范围`);
       }

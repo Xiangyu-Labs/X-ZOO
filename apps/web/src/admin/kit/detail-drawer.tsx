@@ -56,7 +56,8 @@ export function DetailDrawer<T>({
   // from previous renders" pattern) so the closing drawer still has it.
   const [last, setLast] = useState<T | undefined>(undefined);
   if (query.data !== undefined && query.data !== last) setLast(query.data);
-  const data = query.data ?? (open ? undefined : last);
+  // An errored refetch can retain data. Never render actions against it.
+  const data = query.isError ? undefined : (query.data ?? (open ? undefined : last));
 
   const actions = data !== undefined && footer ? footer(data) : null;
 

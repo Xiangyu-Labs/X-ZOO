@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Empty, InputNumber, Space, Table, Typography } from 'antd';
 import {
   orderAdminCancelShipment,
@@ -94,12 +94,17 @@ export function ShipPanel({
     [order],
   );
 
+  const quantityChanged =
+    shipModal.open &&
+    shipModal.record &&
+    order &&
+    remainingRevision(shipModal.record) !== remainingRevision(order);
   const isLogistics = mode === 'logistics';
 
   // 拼团 not yet 成团: the server refuses the dispatch, so the button is not offered.
   const waitingForTeam = order !== null && teamForming(order);
 
-  const shippable = order !== null && shippableOrder(order);
+  const shippable = !loading && !isLogistics && order !== null && shippableOrder(order);
 
   // The list's 发货 action opens the drawer; the operator should land in the
   // form, not on a second button that says the same thing. The drawer remounts
@@ -116,6 +121,7 @@ export function ShipPanel({
 
   // 发货 / 撤销发货 change the list's 待发货 and 待收货 counters too.
   const invalidate = [
+    orderAdminShipmentTracking,
     orderAdminDetail,
     orderAdminShipments,
     orderAdminTimeline,
@@ -263,7 +269,10 @@ export function ShipPanel({
                     <Typography.Text copyable style={{ wordBreak: 'break-all' }}>
                       {row.trackingNo}
                     </Typography.Text>
-                    <TrackingLink shipmentId={row.id} />
+                    <TrackingLink
+                      key={JSON.stringify([row.id, row.expressCompanyId, row.trackingNo])}
+                      shipmentId={row.id}
+                    />
                   </Space>
                 ) : (
                   <Typography.Text type="secondary">
@@ -276,7 +285,7 @@ export function ShipPanel({
               key: 'actions',
               width: 140,
               render: (_value: unknown, row: Shipment) =>
-                row.status === 'dispatched' ? (
+                !isLogistics && row.status === 'dispatched' ? (
                   <Can permission="order:shipment:write">
                     <Space size={0}>
                       {row.deliveryMode === 'virtual' ? null : (
@@ -308,6 +317,13 @@ export function ShipPanel({
 
       <ModalForm
         {...shipModal.props}
+        readOnly={!shippable || !!quantityChanged}
+        header={
+          quantityChanged ? (
+            <Alert type="warning" message="数量已变化，请关闭并重新打开发货单核对数量" />
+          ) : undefined
+        }
+
         title="发货"
         schema={shipSchema}
         columns={2}
@@ -437,6 +453,8 @@ export function ShipPanel({
 
       <ModalForm
         {...editModal.props}
+        readOnly={loading || isLogistics}
+
         title="修改物流"
         schema={shipmentUpdateBody}
         initialValues={
@@ -482,13 +500,28 @@ export function ShipPanel({
   );
 }
 
+function remainingRevision(order: AdminOrderDetail) {
+  return JSON.stringify(
+    order.items.map((row) => [
+      row.id,
+      row.quantity,
+      row.shippedQuantity,
+      row.refundedQuantity,
+      row.refundedShippedQuantity,
+    ]),
+  );
+}
+
 /** The courier feed. `available: false` while no tracking provider is registered. */
 function TrackingLink({ shipmentId }: { shipmentId: string }) {
+  // The parent remounts on a carrier or waybill change. Keep the identifier
+  // out of Query's cache keys; a late answer belongs to the previous observer.
+  const viewKey = useId();
   const [open, setOpen] = useState(false);
   const tracking = useRouteQuery(
     orderAdminShipmentTracking,
     { params: { id: shipmentId } },
-    { enabled: open, presentError: false },
+    { enabled: open, presentError: false, viewKey, gcTime: 0 },
   );
 
   if (!open) {

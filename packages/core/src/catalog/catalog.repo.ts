@@ -475,15 +475,13 @@ function productWhere(filter: ProductListFilter): SQL | undefined {
   );
 }
 
-export async function listProducts(
-  db: DbOrTx,
-  args: ProductListFilter & {
-    offset: number;
-    limit: number;
-    sortBy?: ProductSortKey | undefined;
-    sortOrder?: 'asc' | 'desc' | undefined;
-  },
-): Promise<{ rows: ProductRow[]; total: number }> {
+type ProductPage = ProductListFilter & {
+  offset: number;
+  limit: number;
+  sortBy?: ProductSortKey | undefined;
+  sortOrder?: 'asc' | 'desc' | undefined;
+};
+function productWindow(args: ProductPage) {
   const where = productWhere(args);
   const column = PRODUCT_SORT[args.sortBy ?? 'id'];
   const direction = args.sortOrder === 'asc' ? asc : desc;
@@ -493,6 +491,54 @@ export async function listProducts(
       ? [sql`array_position(${sql.param([...args.ids])}::bigint[], ${products.id})`]
       : [direction(column), desc(products.id)];
 
+  return { where, order };
+}
+
+export async function productsForExport(db: DbOrTx, args: ProductPage) {
+  const { where, order } = productWindow(args);
+  const [rows, counted] = await Promise.all([
+    db
+      .select({
+        id: products.id,
+        name: products.name,
+        spu: products.spu,
+        kind: products.kind,
+        status: products.status,
+      })
+      .from(products)
+      .where(where)
+      .orderBy(...order)
+      .offset(args.offset)
+      .limit(args.limit),
+    db.select({ total: count }).from(products).where(where),
+  ]);
+  return { rows, total: counted[0]?.total ?? 0 };
+}
+
+export async function skusForExport(db: DbOrTx, productIds: number[], limit: number) {
+  if (!productIds.length) return [];
+  return db
+    .select({
+      productId: productSkus.productId,
+      skuCode: productSkus.skuCode,
+      specText: productSkus.specText,
+      price: productSkus.price,
+      cost: productSkus.cost,
+      stock: productSkus.stock,
+      sales: productSkus.sales,
+      barCode: productSkus.barCode,
+    })
+    .from(productSkus)
+    .where(inArray(productSkus.productId, productIds))
+    .orderBy(asc(productSkus.productId), asc(productSkus.sortOrder), asc(productSkus.id))
+    .limit(limit + 1);
+}
+
+export async function listProducts(
+  db: DbOrTx,
+  args: ProductPage,
+): Promise<{ rows: ProductRow[]; total: number }> {
+  const { where, order } = productWindow(args);
   const [rows, counted] = await Promise.all([
     db
       .select()

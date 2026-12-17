@@ -23,6 +23,8 @@ export interface UseRouteQueryOptions<R extends AnyRouteDef> extends Omit<
   UseQueryOptions<ResponseOf<R>, ApiError, ResponseOf<R>, QueryKey>,
   'queryKey' | 'queryFn'
 > {
+  /** A local display generation, e.g. after changing the shipment's waybill. */
+  viewKey?: string;
   /** `false` suppresses the global error toast for this query. */
   presentError?: boolean | undefined;
   /** Passed straight through to `callRoute` (e.g. `onUnauthorized: 'throw'`). */
@@ -42,10 +44,13 @@ export function useRouteQuery<R extends AnyRouteDef>(
   input?: RouteInput<R>,
   options: UseRouteQueryOptions<R> = {},
 ): UseQueryResult<ResponseOf<R>, ApiError> {
-  const { presentError, call, meta, ...rest } = options;
+  const { presentError, call, meta, viewKey, ...rest } = options;
   return useQuery<ResponseOf<R>, ApiError, ResponseOf<R>, QueryKey>({
     ...rest,
-    queryKey: routeQueryKey(route, input),
+    queryKey:
+      viewKey === undefined
+        ? routeQueryKey(route, input)
+        : [...routeQueryKey(route, input), viewKey],
     queryFn: ({ signal }) => callRoute(route, input, { ...call, signal }),
     meta: { ...meta, presentError: presentError ?? true },
   });

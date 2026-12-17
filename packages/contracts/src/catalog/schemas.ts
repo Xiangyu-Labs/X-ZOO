@@ -884,16 +884,16 @@ export const pagedStockWarnings = paged(stockWarningItem);
  * one response pipeline (validation, audit, error mapping) instead of a second,
  * unvalidated one for file streams.
  */
-export const productExportQuery = z.object({
-  tab: adminProductTab.default('all'),
-  keyword: z.string().trim().max(64).optional(),
-  categoryId: id.optional(),
-  kind: productKind.optional(),
-  /** Hard ceiling; the server refuses more and asks for a narrower filter. */
-  limit: z.coerce.number().int().min(1).max(10_000).default(2000),
-});
+export const productExportQuery = adminProductListQuery
+  .omit({ page: true, pageSize: true, ids: true })
+  .extend({
+    /** Hard ceiling; the server refuses more and asks for a narrower filter. */
+    limit: z.coerce.number().int().min(1).max(10_000).default(2000),
+  });
 
+export type ProductExportQuery = z.infer<typeof productExportQuery>;
 export const productExportResult = z.object({
+  productCount: z.number().int().min(0),
   filename: z.string(),
   columns: z.array(z.object({ key: z.string(), title: z.string() })),
   /** Every value already a string, so the browser writes the CSV without formatting decisions. */

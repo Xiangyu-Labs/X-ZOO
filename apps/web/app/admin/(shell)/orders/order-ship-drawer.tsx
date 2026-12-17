@@ -28,11 +28,17 @@ export function OrderShipDrawer({
   target: OrderShipTarget | null;
   onClose: () => void;
 }) {
+  return target ? (
+    <CurrentOrder key={target.orderId + ':' + target.mode} target={target} onClose={onClose} />
+  ) : null;
+}
+
+// A new observer every time: even reopening the same order must wait for this read.
+function CurrentOrder({ target, onClose }: { target: OrderShipTarget; onClose: () => void }) {
   const order = useRouteQuery(
     orderAdminDetail,
-    { params: { id: target?.orderId ?? '' } },
+    { params: { id: target.orderId } },
     {
-      enabled: target !== null,
       presentError: false,
       // The card may have been on screen for a while; 发货 reads the current
       // quantities and the current shipment list, not the page's snapshot.
@@ -43,26 +49,27 @@ export function OrderShipDrawer({
 
   return (
     <DetailDrawer
-      open={target !== null}
+      open
       onClose={onClose}
       size="large"
       title={(row) =>
-        `${target?.mode === 'ship' ? '订单发货' : '物流详情'}${row ? ` ${row.orderNo}` : ''}`
+        `${target.mode === 'ship' ? '订单发货' : '物流详情'}${row ? ` ${row.orderNo}` : ''}`
       }
-      query={order}
+      query={{
+        ...order,
+        data: order.isFetchedAfterMount && !order.isPlaceholderData ? order.data : undefined,
+      }}
     >
-      {(row) =>
-        target ? (
-          <ShipPanel
-            key={`${target.orderId}-${target.mode}`}
-            id={row.id}
-            order={row}
-            loading={false}
-            mode={target.mode}
-            autoOpenShip={target.mode === 'ship'}
-          />
-        ) : null
-      }
+      {(row) => (
+        <ShipPanel
+          key={`${target.orderId}-${target.mode}`}
+          id={row.id}
+          order={row}
+          loading={order.isFetching}
+          mode={target.mode}
+          autoOpenShip={target.mode === 'ship'}
+        />
+      )}
     </DetailDrawer>
   );
 }

@@ -443,6 +443,7 @@ export const catalogAdminProductExport = defineRoute({
       query: { tab: 'on_shelf', limit: 2000 },
       response: {
         filename: '商品列表-20260921.csv',
+        productCount: 1,
         columns: [
           { key: 'id', title: '商品ID' },
           { key: 'name', title: '商品名称' },
