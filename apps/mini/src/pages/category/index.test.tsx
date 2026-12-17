@@ -42,6 +42,13 @@ describe('分类', () => {
 
     const tab = await screen.findByRole('tab', { name: '精选好物' });
     expect(tab.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: '新品' }));
+    act(() => taroFake.showPage());
+    expect(tab.getAttribute('aria-selected')).toBe('false');
+    await navigate({ route: 'category', params: { categoryId: '121' } });
+    act(() => taroFake.showPage());
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+
     expect(await screen.findByText('柔雾丝绒礼盒')).toBeTruthy();
     expect(screen.getByRole('link', { name: '礼盒' })).toBeTruthy();
     const list = seen.find((request) => request.key === 'GET /api/v1/catalog/products');

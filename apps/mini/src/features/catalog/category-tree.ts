@@ -11,7 +11,7 @@ interface Node {
   children?: readonly Node[] | undefined;
 }
 
-/** A category and every category under it: what 分类 lists products of (≤ 100 ids). */
+/** A category and every category under it: what 分类 lists products of. */
 export function subtreeIds(node: Node): string[] {
   const out: string[] = [];
   const walk = (current: Node) => {
@@ -19,7 +19,16 @@ export function subtreeIds(node: Node): string[] {
     for (const child of current.children ?? []) walk(child);
   };
   walk(node);
-  return out.slice(0, 100);
+  return out;
+}
+
+/** Keep the id-list protocol for small branches and older prefetch entries.
+ * A large category gets a single, server-paginated query, never a truncated list. */
+export function subtreeFilter(
+  ids: string[],
+): { categoryRootId: string } | { categoryIds: string[] } {
+  const root = ids[0];
+  return ids.length > 100 && root ? { categoryRootId: root } : { categoryIds: ids };
 }
 
 /** The level-1 category that is, or holds, `id`; `null` when none does. */

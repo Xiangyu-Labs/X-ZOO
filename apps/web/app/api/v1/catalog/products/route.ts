@@ -9,6 +9,8 @@ import { handle } from '../../../../../src/server';
  * not in this file, so there is no route that can forget it.
  */
 
-export const GET = handle(catalogProductList, (ctx, { query }) => catalog.productList(ctx, query));
+export const GET = handle(catalogProductList, (ctx, { query }) =>
+  catalog.productList(ctx, query, ctx.request.headers.get('x-shop-visit') ?? undefined),
+);
 
 export const dynamic = 'force-dynamic';

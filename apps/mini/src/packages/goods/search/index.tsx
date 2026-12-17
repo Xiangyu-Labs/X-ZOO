@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { useRouteMutation, useRouteQuery } from '@shop/api-client/react';
+import { keywordError } from '@/features/catalog/list-query';
 import { cx } from '@/lib/cx';
 import { errorMessage } from '@/lib/error-message';
 import { navigate, useRouteParams } from '@/platform';
@@ -35,6 +36,11 @@ export default function Search() {
   const search = (keyword: string) => {
     const text = keyword.trim();
     if (!text) return toast.text('请输入商品名称');
+    const invalid = keywordError(text);
+    if (invalid) {
+      setValue(keyword);
+      return toast.text(invalid);
+    }
     void navigate({ route: 'productList', params: { keyword: text } }, { replace: true });
   };
 

@@ -541,7 +541,7 @@ describe('商品详情', () => {
     const favoriteCalls = () =>
       seen.map((r) => r.key).filter((key) => key.includes('/me/favorites'));
     expect(favoriteCalls()).toEqual(['POST /api/v1/me/favorites']);
-    expect(client.getQueryState(other)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: '已收藏' }));
     await waitFor(() =>
@@ -631,6 +631,13 @@ describe('商品详情', () => {
         path: '/pages/product/index',
       }),
     );
+    const visits = () =>
+      seen
+        .filter((r) => r.key === 'GET /api/v1/catalog/products/12')
+        .map((r) => r.headers['x-shop-visit']);
+    await waitFor(() => expect(visits().length).toBeGreaterThan(1));
+    expect(visits()[0]).toMatch(/^mini-/);
+    expect(new Set(visits()).size).toBe(1);
     const share = taroFake.shareHandlers.message?.();
     expect(share).toMatchObject({ title: '柔雾丝绒礼盒', path: '/pages/product/index?id=12' });
   });

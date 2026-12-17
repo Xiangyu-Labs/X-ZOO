@@ -506,6 +506,7 @@ export async function listProducts(
 }
 
 export interface StorefrontProductFilter {
+  categoryRootId?: number | undefined;
   keyword?: string | undefined;
   categoryId?: number | undefined;
   labelId?: number | undefined;
@@ -602,6 +603,18 @@ export async function listSellableProducts(
       ? sql`exists (select 1 from ${productLabelsMap} l join ${productLabels} pl on pl.id=l.label_id and pl.deleted_at is null where l.product_id = ${products.id} and l.label_id = ${args.labelId})`
       : undefined,
     args.ids !== undefined ? inArray(products.id, [...args.ids]) : undefined,
+    args.categoryRootId !== undefined
+      ? sql`${products.id} in (
+      with recursive branch(id,lev) as (
+        select pc.id,1 from ${productCategories} pc
+        where pc.id=${args.categoryRootId} and pc.deleted_at is null and pc.is_visible
+        union all
+        select pc.id,b.lev+1 from ${productCategories} pc join branch b on b.id=pc.parent_id
+        where b.lev<3 and pc.deleted_at is null and pc.is_visible
+      )
+      select m.product_id from ${productCategoriesMap} m join branch b on b.id=m.category_id
+    )`
+      : undefined,
     args.categoryIds !== undefined
       ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = any(${sql.param([...args.categoryIds])}::bigint[]))`
       : undefined,
@@ -2541,17 +2554,38 @@ export type ProductEventPlatform = (typeof productEvents.$inferSelect)['platform
  * view is written once. `user_visits` (page path, geo, dwell time) belongs to
  * the user domain and is a different thing.
  */
+function actionKey(
+  visit: string | undefined,
+  scope: number | string,
+  userId: number | null,
+  platform: ProductEventPlatform,
+): string | null {
+  if (!visit || !/^[a-zA-Z0-9_-]{16,80}$/.test(visit)) return null;
+  return createHash('sha256')
+    .update(JSON.stringify([scope, userId, platform, visit]))
+    .digest('hex');
+}
+
 export async function recordProductView(
   tx: DbOrTx,
-  args: { productId: number; userId: number | null; platform: ProductEventPlatform },
+  args: {
+    productId: number;
+    userId: number | null;
+    platform: ProductEventPlatform;
+    visit?: string | undefined;
+  },
 ): Promise<void> {
-  await tx.insert(productEvents).values({
-    productId: args.productId,
-    userId: args.userId,
-    kind: 'view',
-    quantity: 1,
-    platform: args.platform,
-  });
+  await tx
+    .insert(productEvents)
+    .values({
+      actionKey: actionKey(args.visit, args.productId, args.userId, args.platform),
+      productId: args.productId,
+      userId: args.userId,
+      kind: 'view',
+      quantity: 1,
+      platform: args.platform,
+    })
+    .onConflictDoNothing();
 }
 
 /**
@@ -2673,15 +2707,20 @@ export async function recordSearch(
     userId: number | null;
     keyword: string;
     resultCount: number;
+    visit?: string | undefined;
     platform: ProductEventPlatform;
   },
 ): Promise<void> {
-  await tx.insert(searchLogs).values({
-    userId: args.userId,
-    keyword: args.keyword,
-    resultCount: args.resultCount,
-    platform: args.platform,
-  });
+  await tx
+    .insert(searchLogs)
+    .values({
+      actionKey: actionKey(args.visit, args.keyword, args.userId, args.platform),
+      userId: args.userId,
+      keyword: args.keyword,
+      resultCount: args.resultCount,
+      platform: args.platform,
+    })
+    .onConflictDoNothing();
 }
 
 /**

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, pgEnum, pgTable, varchar } from 'drizzle-orm/pg-core';
+import { check, index, uniqueIndex, integer, pgEnum, pgTable, varchar } from 'drizzle-orm/pg-core';
 
 import { createdAt, fk, money, pk } from './_shared';
 import { productSkus, products } from './catalog';
@@ -31,6 +31,8 @@ export const productEvents = pgTable(
   'product_events',
   {
     id: pk(),
+    /** One anonymous digest per client navigation; no cookie or device id. */
+    actionKey: varchar({ length: 64 }),
     productId: fk()
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
@@ -48,6 +50,9 @@ export const productEvents = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    uniqueIndex('product_events_action_key')
+      .on(t.actionKey)
+      .where(sql`${t.actionKey} is not null`),
     index('product_events_product_idx').on(t.productId, t.kind, t.createdAt),
     index('product_events_created_at_idx').on(t.createdAt),
     index('product_events_user_idx').on(t.userId, t.createdAt),
@@ -99,6 +104,8 @@ export const searchLogs = pgTable(
   'search_logs',
   {
     id: pk(),
+    /** One anonymous digest per client navigation; no cookie or device id. */
+    actionKey: varchar({ length: 64 }),
     userId: fk().references(() => users.id, { onDelete: 'set null' }),
     keyword: varchar({ length: 128 }).notNull(),
     resultCount: integer().notNull().default(0),
@@ -106,6 +113,9 @@ export const searchLogs = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    uniqueIndex('search_logs_action_key')
+      .on(t.actionKey)
+      .where(sql`${t.actionKey} is not null`),
     index('search_logs_keyword_idx').on(t.keyword, t.createdAt),
     index('search_logs_created_at_idx').on(t.createdAt),
     index('search_logs_user_idx').on(t.userId, t.createdAt),

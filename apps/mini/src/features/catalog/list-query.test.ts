@@ -1,6 +1,15 @@
+import { topLevelOf } from './category-tree';
 import { describe, expect, it } from 'vitest';
 import { categoryTreeFixture } from '@/test/catalog-fixture';
-import { listQuery, moneyOf, nextPriceSort, normalisePrice, NO_PRICE } from './list-query';
+import {
+  listQuery,
+  moneyOf,
+  priceError,
+  keywordError,
+  nextPriceSort,
+  normalisePrice,
+  NO_PRICE,
+} from './list-query';
 
 describe('商品列表 query', () => {
   it('lists a known category’s subtree, and an unknown one by itself', () => {
@@ -11,6 +20,28 @@ describe('商品列表 query', () => {
       pageSize: 20,
       categoryId: '99',
     });
+  });
+
+  it('locates a deep link and never crops a category after 100 ids', () => {
+    const first = categoryTreeFixture.items[0]!;
+    const children = Array.from({ length: 105 }, (_, i) => ({
+      ...first.children[0]!,
+      id: String(i + 100),
+      children: [],
+    }));
+    const top = { ...first, children };
+    const tree = { ...categoryTreeFixture, items: [top] };
+    expect(topLevelOf(tree.items, '204')).toBe(top);
+    expect(listQuery({ categoryId: top.id, sort: 'default', price: NO_PRICE, tree })).toEqual({
+      pageSize: 20,
+      categoryRootId: top.id,
+    });
+  });
+  it('validates nonblank filters before applying a range', () => {
+    expect(priceError({ from: '', to: '1.001' })).not.toBeNull();
+    expect(priceError({ from: '  ', to: '12' })).toBeNull();
+    expect(keywordError('书'.repeat(64))).toBeNull();
+    expect(keywordError('书'.repeat(65))).not.toBeNull();
   });
 
   it('maps each sort to the API’s sortBy / sortOrder', () => {

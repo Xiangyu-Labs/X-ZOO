@@ -1211,6 +1211,8 @@ export const productSkuMatrix = z.object({
 
 export const storefrontProductListQuery = pageQuery
   .extend({
+    /** This visible category and all of its visible descendants, before pagination. */
+    categoryRootId: id.optional(),
     keyword: z.string().trim().max(64).optional(),
     categoryId: id.optional(),
     labelId: id.optional(),

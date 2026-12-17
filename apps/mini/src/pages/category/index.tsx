@@ -16,6 +16,7 @@ import { useQuickAdd } from '@/features/cart/quick-add';
 import {
   showsSubcategories,
   subtreeIds,
+  subtreeFilter,
   topLevelOf,
   type TopCategory,
 } from '@/features/catalog/category-tree';
@@ -35,7 +36,9 @@ import { ProductCardSkeleton, Skeleton } from '@/ui/skeleton';
 import './index.scss';
 
 /** What a level-1 category's product list asks for: its whole subtree. */
-const productsOf = (categoryIds: string[]) => ({ query: { categoryIds, pageSize: 20 } });
+const productsOf = (categoryIds: string[]) => ({
+  query: { ...subtreeFilter(categoryIds), pageSize: 20 },
+});
 
 /**
  * 分类 (tab `category { categoryId? }`, design.md §5 版式 F): level-1 categories on the left;
@@ -66,9 +69,9 @@ export default function Category() {
   // saved in the admin shows up when the shopper comes back to 分类, not after a restart.
   useRefetchOnShow(routeKey('catalog.categoryTree'), { when: 'always' });
   const [picked, setPicked] = useState<string | null>(null);
-  const [lastParam, setLastParam] = useState(params.categoryId);
-  if (params.categoryId !== lastParam) {
-    setLastParam(params.categoryId);
+  const [lastParam, setLastParam] = useState(params);
+  if (params !== lastParam) {
+    setLastParam(params);
     setPicked(null);
   }
 

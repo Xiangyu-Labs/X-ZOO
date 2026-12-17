@@ -1,3 +1,4 @@
+import { visitHeaders } from '@/features/catalog/visit';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button as TaroButton, Swiper, SwiperItem, Text, View } from '@tarojs/components';
@@ -83,10 +84,11 @@ interface ProductActivity {
  */
 export default function ProductPage() {
   const { id = '' } = useRouteParams('product');
+  const [headers] = useState(visitHeaders);
   const product = useRouteQuery(
     'catalog.productDetail',
     { params: { id } },
-    { enabled: id !== '' },
+    { enabled: id !== '', call: { headers }, refetchOnMount: 'always' },
   );
   // Read before there was a session (a shared link opened while the silent login ran, or
   // signed in from 收藏 itself), the product says `favorited: null`: read it again signed in,
@@ -311,10 +313,10 @@ function Detail({
   // 我的收藏 may sit under this page (opened from it), and so may another 商品详情 of the same
   // product (recommended from a product it was opened from), which would still say 收藏.
   const favoriteAdd = useRouteMutation('catalog.favoriteAdd', {
-    invalidate: ['catalog.favoriteList', 'catalog.productDetail'],
+    invalidate: ['catalog.favoriteList'],
   });
   const favoriteRemove = useRouteMutation('catalog.favoriteRemove', {
-    invalidate: ['catalog.favoriteList', 'catalog.productDetail'],
+    invalidate: ['catalog.favoriteList'],
   });
   const favoriteInFlight = useRef(false);
 

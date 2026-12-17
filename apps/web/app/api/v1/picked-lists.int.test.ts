@@ -321,6 +321,8 @@ describe('GET /api/v1/catalog/products?ids=', () => {
       get(`/api/v1/catalog/products?categoryIds=${shirts},${coats}&sortBy=sales&sortOrder=desc`),
     );
     expect(await idsOf(byCategory)).toEqual([shirt, coat]);
+    const byRoot = await GET(get('/api/v1/catalog/products?categoryRootId=' + shirts));
+    expect(await idsOf(byRoot)).toEqual([shirt]);
 
     const byLabel = await GET(
       get(`/api/v1/catalog/products?labelIds=${fresh}&labelIds=${hot}&sortBy=sales&sortOrder=asc`),

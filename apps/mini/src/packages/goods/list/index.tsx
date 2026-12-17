@@ -1,3 +1,4 @@
+import { visitHeaders } from '@/features/catalog/visit';
 import { useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { useInfiniteRouteQuery, useRouteQuery } from '@shop/api-client/react';
@@ -5,6 +6,8 @@ import { useQuickAdd } from '@/features/cart/quick-add';
 import { categoryName } from '@/features/catalog/category-tree';
 import {
   listQuery,
+  priceError,
+  keywordError,
   nextPriceSort,
   normalisePrice,
   NO_PRICE,
@@ -15,6 +18,8 @@ import { cx } from '@/lib/cx';
 import { navigate, storage, useRouteParams, useShare } from '@/platform';
 import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
+import { toast } from '@/ui/feedback';
+import { ErrorBlock } from '@/ui/error-block';
 import { Field } from '@/ui/field';
 import { Icon } from '@/ui/icon';
 import { InfiniteList, listId } from '@/ui/infinite-list';
@@ -53,7 +58,8 @@ export default function ProductList() {
   const [filterOpen, setFilterOpen] = useState(false);
   const [layout, setLayout] = useState<Layout>(readLayout);
 
-  const waitingForTree = Boolean(categoryId) && tree.isPending;
+  const waitingForTree = Boolean(categoryId) && (tree.isPending || tree.isError);
+  const badKeyword = keywordError(keyword ?? '');
   const query = listQuery({
     categoryId,
     keyword,
@@ -63,10 +69,14 @@ export default function ProductList() {
     price,
     tree: tree.data,
   });
+  const [headers] = useState(visitHeaders);
   const products = useInfiniteRouteQuery(
     'catalog.productList',
     { query },
-    { enabled: !waitingForTree },
+    {
+      enabled: !waitingForTree && !badKeyword,
+      ...(keyword ? { call: { headers }, refetchOnMount: 'always' as const } : {}),
+    },
   );
   const quick = useQuickAdd({ route: 'productList', params });
 
@@ -95,6 +105,29 @@ export default function ProductList() {
     </Pressable>
   );
 
+  if (badKeyword)
+    return (
+      <PageShell title="商品列表">
+        <Empty
+          title={badKeyword}
+          actions={
+            <Button
+              onClick={() =>
+                navigate({ route: 'search', params: { keyword: keyword ?? '' } }, { replace: true })
+              }
+            >
+              修改搜索词
+            </Button>
+          }
+        />
+      </PageShell>
+    );
+  if (categoryId && tree.isError)
+    return (
+      <PageShell title={title}>
+        <ErrorBlock error={tree.error} onRetry={() => tree.refetch()} />
+      </PageShell>
+    );
   return (
     <PageShell title={title}>
       <View className="goods-list__head">
@@ -198,6 +231,8 @@ export default function ProductList() {
             <Button
               block
               onClick={() => {
+                const issue = priceError(draft);
+                if (issue) return toast.text(issue);
                 setPrice(normalisePrice(draft));
                 setFilterOpen(false);
               }}

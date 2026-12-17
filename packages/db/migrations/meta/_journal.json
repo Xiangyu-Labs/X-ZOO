@@ -302,6 +302,13 @@
       "when": 1797492398798,
       "tag": "0042_product_edit_version",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797493893188,
+      "tag": "0043_storefront_action_keys",
+      "breakpoints": true
     }
   ]
 }

@@ -9,7 +9,7 @@ import { handle } from '../../../../../../src/server';
  */
 
 export const GET = handle(catalogProductDetail, (ctx, { params }) =>
-  catalog.productDetail(ctx, params),
+  catalog.productDetail(ctx, params, ctx.request.headers.get('x-shop-visit') ?? undefined),
 );
 
 export const dynamic = 'force-dynamic';

@@ -45,7 +45,7 @@ export function useTabPage<K extends TabKey>(key: K): RouteParamsOf<K> {
     void applyTabBarLook(resolvedLook(look));
     void applyCartBadge(cartCount);
     const pending = takeTabParams(key);
-    if (Object.keys(pending).length > 0) setParams(pending);
+    if (Object.keys(pending).length > 0) setParams({ ...pending });
   });
   useDidHide(() => {
     shown.current = false;

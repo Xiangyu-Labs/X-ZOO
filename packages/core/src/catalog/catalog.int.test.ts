@@ -193,6 +193,39 @@ describe('categories', () => {
     ).rejects.toMatchObject({ code: 'CATALOG_CATEGORY_CYCLE' });
   });
 
+  it('expands a storefront category before counting and paging, without duplicate products', async () => {
+    const id = await makeCategory(asAdmin());
+    const child = await service.adminCategoryCreate(asAdmin(), {
+      name: 'child',
+      parentId: id,
+      isVisible: true,
+      sortOrder: 1,
+    });
+    const leaf = await service.adminCategoryCreate(asAdmin(), {
+      name: 'leaf',
+      parentId: child.id,
+      isVisible: true,
+      sortOrder: 1,
+    });
+    const hidden = await service.adminCategoryCreate(asAdmin(), {
+      name: 'hidden',
+      parentId: id,
+      isVisible: false,
+      sortOrder: 2,
+    });
+    const a = await makeProduct(asAdmin(), { categoryIds: [id, child.id] });
+    const b = await makeProduct(asAdmin(), { categoryIds: [leaf.id] });
+    await makeProduct(asAdmin(), { categoryIds: [hidden.id] });
+    const get = (page: number) =>
+      storefront.productList(harness.ctx, { page, pageSize: 1, categoryRootId: id });
+    const first = await get(1);
+    const second = await get(2);
+    expect(first.total).toBe(2);
+    expect([...first.items, ...second.items].map((row) => row.id).sort()).toEqual(
+      [a.id, b.id].sort(),
+    );
+  });
+
   it('refuses to delete a category that still holds products', async () => {
     const categoryId = await makeCategory(asAdmin());
     await makeProduct(asAdmin(), { categoryIds: [categoryId] });

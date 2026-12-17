@@ -1,5 +1,11 @@
 import type { PartInputOf } from '@shop/api-client';
-import { subtreeIds, type CategoryTree, type SubCategory, type TopCategory } from './category-tree';
+import {
+  subtreeIds,
+  subtreeFilter,
+  type CategoryTree,
+  type SubCategory,
+  type TopCategory,
+} from './category-tree';
 
 export type AnyCategory = TopCategory | SubCategory | SubCategory['children'][number];
 
@@ -30,7 +36,7 @@ export function nextPriceSort(current: ListSort): ListSort {
 /** `"12.5"` → `"12.50"`; anything that is not a price → `null`. */
 export function moneyOf(value: string): string | null {
   const text = value.trim();
-  if (!/^\d{1,8}(\.\d{0,2})?$/.test(text)) return null;
+  if (!/^\d{1,10}(\.\d{0,2})?$/.test(text)) return null;
   return Number(text).toFixed(2);
 }
 
@@ -43,6 +49,18 @@ export function normalisePrice(range: PriceRange): PriceRange {
   const to = moneyOf(range.to) ?? '';
   if (from && to && Number(from) > Number(to)) return { from: to, to: from };
   return { from, to };
+}
+
+export function priceError(range: PriceRange): string | null {
+  for (const value of [range.from, range.to]) {
+    if (value.trim() && moneyOf(value) === null)
+      return '请输入正确的价格，最多 10 位整数、2 位小数';
+  }
+  return null;
+}
+
+export function keywordError(keyword: string): string | null {
+  return keyword.trim().length > 64 ? '搜索词不能超过 64 个字符' : null;
 }
 
 /** Find a category at any depth. */
@@ -79,7 +97,7 @@ export function listQuery(input: ListInput): ListQuery {
   const query: ListQuery = { pageSize: 20 };
   if (input.categoryId) {
     const node = input.tree ? findCategory(input.tree.items, input.categoryId) : null;
-    if (node) query.categoryIds = subtreeIds(node);
+    if (node) Object.assign(query, subtreeFilter(subtreeIds(node)));
     else query.categoryId = input.categoryId;
   }
   if (input.keyword) query.keyword = input.keyword;

@@ -56,6 +56,11 @@ describe('搜索', () => {
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     expect(taroFake.calls.some((call) => call.api === 'redirectTo')).toBe(false);
 
+    const lengthy = '花'.repeat(65);
+    fireEvent.change(input, { target: { value: lengthy } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
+    expect(taroFake.calls.some((call) => call.api === 'redirectTo')).toBe(false);
+    expect((input as HTMLInputElement).value).toBe(lengthy);
     fireEvent.change(input, { target: { value: ' 丝绒 ' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     expect(taroFake.calls).toContainEqual({ api: 'redirectTo', args: { url: listUrl('丝绒') } });

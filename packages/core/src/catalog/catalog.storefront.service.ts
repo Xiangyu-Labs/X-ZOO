@@ -107,6 +107,7 @@ export async function categoryTree(ctx: Ctx): Promise<{
 export async function productList(
   ctx: Ctx,
   query: StorefrontProductListQuery,
+  visit?: string,
 ): Promise<{ items: ProductCard[]; total: number; page: number; pageSize: number }> {
   const keyword = query.keyword ? normaliseKeyword(query.keyword) : undefined;
 
@@ -126,6 +127,7 @@ export async function productList(
     now: ctx.clock.now(),
     keyword: keyword || undefined,
     categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),
+    categoryRootId: query.categoryRootId === undefined ? undefined : Number(query.categoryRootId),
     labelId: query.labelId === undefined ? undefined : Number(query.labelId),
     ids: query.ids?.map(Number),
     categoryIds: query.categoryIds?.map(Number),
@@ -140,9 +142,10 @@ export async function productList(
     ...pageBounds(query),
   });
 
-  if (keyword) {
+  if (keyword && query.page === 1) {
     await ctx.withTx((tx) =>
       repo.recordSearch(tx, {
+        visit,
         userId: ctx.actor.kind === 'user' ? ctx.actor.id : null,
         keyword,
         resultCount: total,
@@ -183,7 +186,11 @@ export async function productList(
  * the operator's traffic report read the same rows, so nothing else may write a
  * second view row for the same page view.
  */
-export async function productDetail(ctx: Ctx, input: { id: string }): Promise<StorefrontProduct> {
+export async function productDetail(
+  ctx: Ctx,
+  input: { id: string },
+  visit?: string,
+): Promise<StorefrontProduct> {
   const productId = Number(input.id);
   const row = await repo.findSellableProduct(ctx.db, productId);
   if (!row) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
@@ -209,7 +216,7 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
   // slowed down — and every bump would write a new wide `products` tuple. The
   // worker folds these rows into `products.views` once a minute
   // (`foldProductViews`, `catalog.foldProductViews`).
-  await repo.recordProductView(ctx.db, { productId, userId, platform: platformOf(ctx) });
+  await repo.recordProductView(ctx.db, { visit, productId, userId, platform: platformOf(ctx) });
 
   const campaign = await storefrontProductPromotion(ctx, productId);
   const card = toProductCard(row, labels.get(productId) ?? []);
