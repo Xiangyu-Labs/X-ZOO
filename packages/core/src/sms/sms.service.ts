@@ -74,6 +74,14 @@ export async function smsSenderUsable(ctx: Ctx): Promise<boolean> {
 }
 
 /** The provider the `sms` group names, or `nullSmsSender` while it is incomplete. */
+export function verificationConfigured(config: SmsConfigValues): boolean {
+  return smsProviderConfigured(config) && config.templateVerifyCode.trim() !== '';
+}
+
+export async function verificationUsable(ctx: Ctx) {
+  return !!getSmsSenderOverride() || verificationConfigured(await ctx.config.get(smsConfig));
+}
+
 export async function resolveSender(ctx: Ctx): Promise<SmsSender> {
   const registered = getSmsSenderOverride();
   if (registered) return registered;
@@ -140,6 +148,10 @@ export async function sendVerificationCode(
 ): Promise<SendCodeResult> {
   const { scene, phone } = options;
   const nowMs = ctx.clock.nowMs();
+  const config = await ctx.config.get(smsConfig);
+  const override = getSmsSenderOverride();
+  if (!override && !verificationConfigured(config)) throw new DomainError('AUTH_SMS_SEND_FAILED');
+  const sender = override ?? senderFor(ctx, config);
 
   const claim = await claimResend(ctx.redis, scene, phone, options.resendMs);
   if (claim.token === null) {
@@ -147,8 +159,9 @@ export async function sendVerificationCode(
   }
 
   try {
-    return await sendClaimed(ctx, options, nowMs);
+    return await sendClaimed(ctx, options, nowMs, claim.token, config, sender);
   } catch (error) {
+    if (error instanceof DomainError && error.code === 'AUTH_SMS_DELIVERY_UNKNOWN') throw error;
     await releaseResend(ctx.redis, scene, phone, claim.token);
     throw error;
   }
@@ -158,9 +171,11 @@ async function sendClaimed(
   ctx: Ctx,
   options: SendCodeOptions,
   nowMs: number,
+  generation: string,
+  config: SmsConfigValues,
+  sender: SmsSender,
 ): Promise<SendCodeResult> {
   const { scene, phone } = options;
-  const config = await ctx.config.get(smsConfig);
   await enforceSmsBudget(
     await fixedWindow(ctx.redis, {
       key: `sms:budget:hour:${phone}`,
@@ -189,28 +204,30 @@ async function sendClaimed(
   }
 
   const code = generateCode();
-  await issueCode(ctx.redis, { scene, phone, code, ttlMs: options.ttlMs });
+  if (!(await issueCode(ctx.redis, { scene, phone, code, generation, ttlMs: options.ttlMs })))
+    throw new DomainError('AUTH_SMS_TOO_FREQUENT');
 
-  const sender = await resolveSender(ctx);
   let result: SmsSendResult;
   try {
     result = await sender.send({
       phone,
-      templateId: config.templateVerifyCode,
+      templateId: config.templateVerifyCode.trim(),
       params: [{ name: 'code', value: code }],
     });
-  } catch (error) {
-    // `send` is documented not to throw, but a third-party object is a third
-    // party: treat a thrown error exactly like a refusal.
-    result = { ok: false, providerCode: 'THREW', error: String(error) };
+  } catch {
+    result = { ok: false, providerCode: 'TRANSPORT' };
   }
-
   if (!result.ok) {
-    await discardCode(ctx.redis, scene, phone);
-    ctx.logger.warn(
-      { scene, provider: sender.name, providerCode: result.providerCode, error: result.error },
-      '短信验证码发送失败',
-    );
+    const uncertain =
+      !result.providerCode ||
+      result.providerCode === 'TRANSPORT' ||
+      result.providerCode === 'THREW';
+    ctx.logger.warn({ scene, provider: sender.name, uncertain }, '短信验证码未确认');
+    if (uncertain)
+      throw new DomainError('AUTH_SMS_DELIVERY_UNKNOWN', {
+        details: { retryAfterMs: options.resendMs },
+      });
+    await discardCode(ctx.redis, scene, phone, generation);
     throw new DomainError('AUTH_SMS_SEND_FAILED');
   }
 

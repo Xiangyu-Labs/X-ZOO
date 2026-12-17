@@ -1089,6 +1089,8 @@ describe('站点公开配置 — 登录方式', () => {
       { group: 'sms' },
       { values: { aliyunAccessKeySecret: SMS_KEY_SECRET, aliyunSignName: '示例商城' } },
     );
+    expect((await auth()).phone).toBe(false);
+    await configSave(ctx, { group: 'sms' }, { values: { templateVerifyCode: 'SMS_1' } });
     expect(await auth()).toEqual({ wechatOa: false, wechatMini: false, phone: true });
 
     await configSave(ctx, { group: 'sms' }, { values: { provider: 'none' } });
@@ -1125,6 +1127,7 @@ describe('站点公开配置 — 登录方式', () => {
           aliyunAccessKeyId: SMS_KEY_ID,
           aliyunAccessKeySecret: SMS_KEY_SECRET,
           aliyunSignName: '示例商城',
+          templateVerifyCode: 'SMS_1',
         },
       },
     );

@@ -29,6 +29,10 @@ export type AuthErrorCode = keyof typeof authErrors;
  */
 export const storefrontAuthErrors = defineErrors({
   /** No SMS provider configured, or the provider refused the send. */
+  AUTH_SMS_DELIVERY_UNKNOWN: {
+    status: 502,
+    message: '短信回执未确认，若已收到验证码可直接使用，请稍候再试',
+  },
   AUTH_SMS_SEND_FAILED: { status: 502, message: '验证码发送失败，请稍后再试' },
   /** Per-phone or per-IP budget. Distinct from `RATE_LIMITED` so the client can say why. */
   AUTH_SMS_TOO_FREQUENT: { status: 429, message: '验证码发送过于频繁，请稍后再试' },

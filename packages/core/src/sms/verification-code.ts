@@ -74,6 +74,7 @@ return 'invalid'
 `;
 
 export interface IssueInput {
+  generation: string;
   scene: string;
   phone: string;
   code: string;
@@ -84,19 +85,38 @@ export interface IssueInput {
  * Stores the code. The resend guard is **not** written here: `claimResend`
  * wrote it, atomically, before anything else happened.
  */
-export async function issueCode(redis: Redis, input: IssueInput): Promise<void> {
-  const key = codeKey(input.scene, input.phone);
-  await redis
-    .multi()
-    .del(key)
-    .hset(key, 'code', input.code, 'attempts', '0')
-    .pexpire(key, input.ttlMs)
-    .exec();
+const ISSUE = `
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+redis.call('DEL',KEYS[2])
+redis.call('HSET',KEYS[2],'code',ARGV[2],'attempts',0,'generation',ARGV[1])
+redis.call('PEXPIRE',KEYS[2],ARGV[3])
+return 1
+`;
+export async function issueCode(redis: Redis, input: IssueInput): Promise<boolean> {
+  return (
+    (await redis.eval(
+      ISSUE,
+      2,
+      resendKey(input.scene, input.phone),
+      codeKey(input.scene, input.phone),
+      input.generation,
+      input.code,
+      String(input.ttlMs),
+    )) === 1
+  );
 }
-
-/** Undo an issue whose SMS the provider then refused. */
-export async function discardCode(redis: Redis, scene: string, phone: string): Promise<void> {
-  await redis.del(codeKey(scene, phone));
+const DISCARD = `
+if redis.call('HGET',KEYS[1],'generation')==ARGV[1] then return redis.call('DEL',KEYS[1]) end
+return 0
+`;
+/** A delayed rejection must never undo a later issuance. */
+export async function discardCode(
+  redis: Redis,
+  scene: string,
+  phone: string,
+  generation: string,
+): Promise<void> {
+  await redis.eval(DISCARD, 1, codeKey(scene, phone), generation);
 }
 
 /**

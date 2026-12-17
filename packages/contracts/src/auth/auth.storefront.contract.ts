@@ -54,6 +54,7 @@ export const authSendSmsCode = defineRoute({
   errors: [
     'AUTH_SMS_TOO_FREQUENT',
     'AUTH_SMS_SEND_FAILED',
+    'AUTH_SMS_DELIVERY_UNKNOWN',
     'AUTH_CAPTCHA_REQUIRED',
     'AUTH_CAPTCHA_INVALID',
     'AUTH_PHONE_TAKEN',

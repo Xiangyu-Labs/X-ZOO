@@ -6,7 +6,14 @@ import type { DomainError } from '../kernel/errors';
 import { smsConfig } from '../system';
 import { fakeSmsSender, registerSmsSender, resetSmsSender, type FakeSmsSender } from './index';
 import { sendVerificationCode } from './sms.service';
-import { claimResend, releaseResend, resendKey } from './verification-code';
+import {
+  claimResend,
+  releaseResend,
+  resendKey,
+  codeKey,
+  issueCode,
+  discardCode,
+} from './verification-code';
 
 /**
  * The resend guard under a deterministic race (STAB-001).
@@ -155,6 +162,46 @@ describe('the resend guard is one atomic claim, not a check then a write', () =>
     expect(await harness.redis.exists(resendKey(SCENE, PHONE))).toBe(0);
     await send(forkTestCtx(harness));
     expect(sms.sent).toHaveLength(1);
+  });
+
+  it('keeps the bounded verification and wait window when delivery is unknown', async () => {
+    sms.failNext(1, { providerCode: 'TRANSPORT' });
+    await expect(send(forkTestCtx(harness))).rejects.toMatchObject({
+      code: 'AUTH_SMS_DELIVERY_UNKNOWN',
+    });
+    const ttl = await harness.redis.pttl(codeKey(SCENE, PHONE));
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(300000);
+    await expect(send(forkTestCtx(harness))).rejects.toMatchObject({
+      code: 'AUTH_SMS_TOO_FREQUENT',
+    });
+  });
+
+  it('does not charge verification budgets for a missing code template', async () => {
+    resetSmsSender();
+    await harness.ctx.config.set(smsConfig, {
+      provider: 'aliyun',
+      aliyunAccessKeyId: 'test',
+      aliyunAccessKeySecret: 'test',
+      aliyunSignName: '模拟',
+      templateVerifyCode: '',
+    });
+    await expect(send(forkTestCtx(harness))).rejects.toMatchObject({
+      code: 'AUTH_SMS_SEND_FAILED',
+    });
+    expect(await harness.redis.exists('sms:budget:hour:' + PHONE)).toBe(0);
+    expect(await harness.redis.exists(resendKey(SCENE, PHONE))).toBe(0);
+  });
+
+  it('does not overwrite or discard a later issue generation', async () => {
+    const common = { scene: SCENE, phone: PHONE, code: '123456', ttlMs: 300000 };
+    const first = (await claimResend(harness.redis, SCENE, PHONE, 60000)).token!;
+    await releaseResend(harness.redis, SCENE, PHONE, first);
+    const second = (await claimResend(harness.redis, SCENE, PHONE, 60000)).token!;
+    expect(await issueCode(harness.redis, { ...common, generation: second })).toBe(true);
+    expect(await issueCode(harness.redis, { ...common, generation: first })).toBe(false);
+    await discardCode(harness.redis, SCENE, PHONE, first);
+    expect(await harness.redis.hget(codeKey(SCENE, PHONE), 'generation')).toBe(second);
   });
 
   it('releases only its own claim, never a later caller’s', async () => {

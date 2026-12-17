@@ -18,7 +18,7 @@
  */
 import { registerSiteAuthMethod, smsConfig } from '../system';
 import { registerSmsConfigTest } from './sms.config-test';
-import { smsSenderUsable } from './sms.service';
+import { verificationUsable } from './sms.service';
 
 export {
   sendVerificationCode,
@@ -59,10 +59,10 @@ export {
  * bootstrap, like `registerPaymentDomain()`.
  *
  * 手机号登录 on `GET /api/v1/app/config` is offered exactly when
- * `resolveSender` would return a sender that can deliver. `system` may not
+ * the verification template and sender are both configured. `system` may not
  * import this domain back, so the probe is handed over rather than looked up.
  */
 export function registerSmsDomain(): void {
-  registerSiteAuthMethod('phone', { groups: [smsConfig.group], isEnabled: smsSenderUsable });
+  registerSiteAuthMethod('phone', { groups: [smsConfig.group], isEnabled: verificationUsable });
   registerSmsConfigTest();
 }
