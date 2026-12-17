@@ -136,6 +136,55 @@ describe('reserving the last unit', () => {
 // ---------------------------------------------------------------------------
 
 describe('a replayed stock effect', () => {
+  it('rolls up each locked product independently across opposite-order carts and a refund', async () => {
+    const first = await makeProduct(asAdmin(), {
+      specMode: true,
+      specs: [{ name: '尺码', values: [{ value: 'M' }, { value: 'L' }] }],
+      skus: [
+        {
+          specValues: { 尺码: 'M' },
+          price: '10.00',
+          stock: 2,
+          isDefault: true,
+          isVisible: true,
+          sortOrder: 0,
+        },
+        {
+          specValues: { 尺码: 'L' },
+          price: '20.00',
+          stock: 4,
+          isDefault: false,
+          isVisible: true,
+          sortOrder: 1,
+        },
+      ],
+    });
+    const second = await makeProduct(asAdmin());
+    const lines = [
+      { skuId: Number(first.skus[0]!.id), quantity: 1 },
+      { skuId: Number(second.skus[0]!.id), quantity: 2 },
+    ];
+    const report = await runConcurrently(2, (i) =>
+      ctxFor(i).withTx((tx) =>
+        catalogStockPort.reserve(tx, 4000 + i, i === 0 ? lines : [...lines].reverse()),
+      ),
+    );
+    expect(report.rejected).toEqual([]);
+    expect(report.fulfilled).toEqual([[], []]);
+    const read = (id: string) => repo.findProduct(harness.ctx.db, Number(id));
+    expect(await read(first.id)).toMatchObject({ stock: 4, price: '20.00', sales: 0 });
+    expect(await read(second.id)).toMatchObject({ stock: 6, price: '99.00', sales: 0 });
+
+    await harness.ctx.withTx((tx) => catalogStockPort.commit(tx, 4000, lines));
+    expect(await read(first.id)).toMatchObject({ stock: 4, sales: 1 });
+    expect(await read(second.id)).toMatchObject({ stock: 6, sales: 2 });
+    await harness.ctx.withTx((tx) =>
+      catalogStockPort.release(tx, 4000, lines, { committed: true, refundId: 100 }),
+    );
+    expect(await read(first.id)).toMatchObject({ stock: 5, price: '10.00', sales: 0 });
+    expect(await read(second.id)).toMatchObject({ stock: 8, sales: 0 });
+  });
+
   it('moves sales once even when the ledger delivers the paid event in parallel', async () => {
     const product = await makeProduct(asAdmin());
     const skuId = await firstSkuId(harness, product.id);
@@ -255,6 +304,21 @@ describe('a double-tapped 发表评价 button', () => {
   });
 });
 
+it('counts only the default reviews actually inserted by overlapping sweeps', async () => {
+  const product = await makeProduct(asAdmin());
+  const skuId = await firstSkuId(harness, product.id);
+  const userId = await makeUser(harness);
+  for (let n = 0; n < 3; n++) {
+    await makeOrderLine(harness, { userId, productId: Number(product.id), skuId });
+  }
+  harness.clock.set('2026-06-15T00:00:00.000Z');
+  const report = await runConcurrently(4, (i) => reviews.runAutoReview(ctxFor(i)));
+  expect(report.rejected).toEqual([]);
+  expect(report.fulfilled.reduce((total, result) => total + result.written, 0)).toBe(3);
+  expect(await harness.ctx.db.select().from(productReviews)).toHaveLength(3);
+  expect(await reviews.runAutoReview(harness.ctx)).toEqual({ scanned: 0, written: 0 });
+});
+
 describe('two operators replying to the same review', () => {
   it('lets the first reply stand', async () => {
     const product = await makeProduct(asAdmin());
@@ -360,6 +424,35 @@ describe('a promotion sending everyone to one product page', () => {
 // ---------------------------------------------------------------------------
 
 describe('a double-tapped heart', () => {
+  it('writes one event per new favorite across simultaneous reversed batches and retries', async () => {
+    const first = await makeProduct(asAdmin());
+    const second = await makeProduct(asAdmin());
+    const unavailable = await makeProduct(asAdmin(), { status: 'off_shelf' });
+    const userId = await makeUser(harness);
+    const ids = [first.id, second.id, unavailable.id, first.id];
+    const report = await runConcurrently(6, (i) =>
+      storefront.favoriteAddBatch(ctxFor(i).as(userActor(userId)), {
+        productIds: i % 2 === 0 ? ids : [...ids].reverse(),
+      }),
+    );
+    expect(report.rejected).toEqual([]);
+    expect(report.fulfilled.reduce((sum, result) => sum + result.added, 0)).toBe(2);
+    for (const result of report.results) {
+      const requested = result.index % 2 === 0 ? ids : [...ids].reverse();
+      expect(result.value?.items).toEqual(
+        requested.map((productId) => ({ productId, favorited: productId !== unavailable.id })),
+      );
+    }
+    const events = await harness.ctx.db
+      .select({ productId: productEvents.productId, quantity: productEvents.quantity })
+      .from(productEvents)
+      .where(and(eq(productEvents.userId, userId), eq(productEvents.kind, 'favorite')))
+      .orderBy(productEvents.productId);
+    expect(events).toEqual(
+      [first, second].map((row) => ({ productId: Number(row.id), quantity: 1 })),
+    );
+  });
+
   it('leaves one favourite row', async () => {
     const product = await makeProduct(asAdmin());
     const userId = await makeUser(harness);

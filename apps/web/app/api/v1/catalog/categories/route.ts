@@ -12,6 +12,12 @@ import { handle } from '../../../../../src/server';
  * `If-None-Match` gets a bodyless 304.
  */
 export const GET = handle(catalogCategoryTree, async (ctx) => {
+  if (
+    ctx.request.headers.has('if-none-match') &&
+    ctx.etag(await catalog.categoryTreeVersion(ctx))
+  ) {
+    ctx.notModified();
+  }
   const tree = await catalog.categoryTree(ctx);
   if (ctx.etag(tree.version)) ctx.notModified();
   return tree;

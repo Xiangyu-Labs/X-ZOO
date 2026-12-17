@@ -160,6 +160,7 @@ export type { AutoReviewResult } from './catalog.review.service';
 
 export {
   categoryTree,
+  categoryTreeVersion,
   clearSearchHistory,
   favoriteAdd,
   favoriteAddBatch,

@@ -150,6 +150,13 @@ export async function listCategories(
   return { rows, total: counted[0]?.total ?? 0 };
 }
 
+const visibleCategories = () => and(liveCategory(), eq(productCategories.isVisible, true));
+const categoryTreeOrder = [
+  asc(productCategories.level),
+  asc(productCategories.sortOrder),
+  asc(productCategories.id),
+];
+
 /** Every live category, for building the tree in memory. Capped at three levels by the service. */
 export async function listAllCategories(
   db: DbOrTx,
@@ -158,14 +165,29 @@ export async function listAllCategories(
   return db
     .select()
     .from(productCategories)
-    .where(
-      allOf(liveCategory(), args.visibleOnly ? eq(productCategories.isVisible, true) : undefined),
-    )
-    .orderBy(
-      asc(productCategories.level),
-      asc(productCategories.sortOrder),
-      asc(productCategories.id),
-    );
+    .where(args.visibleOnly ? visibleCategories() : liveCategory())
+    .orderBy(...categoryTreeOrder);
+}
+
+export type MenuCategory = Pick<
+  CategoryRow,
+  'id' | 'parentId' | 'name' | 'iconUrl' | 'bannerUrl' | 'updatedAt'
+>;
+
+/** No materialised paths, creation timestamps or admin flags on a menu request. */
+export async function menuCategories(db: DbOrTx): Promise<MenuCategory[]> {
+  return db
+    .select({
+      id: productCategories.id,
+      parentId: productCategories.parentId,
+      name: productCategories.name,
+      iconUrl: productCategories.iconUrl,
+      bannerUrl: productCategories.bannerUrl,
+      updatedAt: productCategories.updatedAt,
+    })
+    .from(productCategories)
+    .where(visibleCategories())
+    .orderBy(...categoryTreeOrder);
 }
 
 /**
@@ -284,10 +306,13 @@ export async function categoryVersion(db: DbOrTx): Promise<string> {
       total: count,
     })
     .from(productCategories)
-    .where(and(liveCategory(), eq(productCategories.isVisible, true)));
+    .where(visibleCategories());
   const row = rows[0];
-  const stamp = row?.newest ? new Date(row.newest).getTime() : 0;
-  return `${Math.floor(stamp / 1000)}-${row?.total ?? 0}`;
+  return categoryToken(row?.newest ? new Date(row.newest).getTime() : 0, row?.total ?? 0);
+}
+
+export function categoryToken(stamp: number, total: number): string {
+  return `${Math.floor(stamp / 1000)}-${total}`;
 }
 
 /** Which of these category ids exist and are live. The product form refuses the whole save if any is not. */
@@ -1074,6 +1099,20 @@ export async function skusByIds(db: DbOrTx, ids: readonly number[]): Promise<Map
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+export type StockLevel = Pick<SkuRow, 'id' | 'productId' | 'stock'>;
+
+export async function stockLevels(
+  tx: Tx,
+  skuIds: readonly number[],
+): Promise<Map<number, StockLevel>> {
+  if (skuIds.length === 0) return new Map();
+  const rows = await tx
+    .select({ id: productSkus.id, productId: productSkus.productId, stock: productSkus.stock })
+    .from(productSkus)
+    .where(inArray(productSkus.id, [...skuIds]));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 export type NewSkuValues = typeof productSkus.$inferInsert;
 
 export async function insertSku(tx: Tx, values: NewSkuValues): Promise<SkuRow> {
@@ -1186,22 +1225,28 @@ export async function releaseSoldSkuStock(
  * not from what the service read a moment ago. Runs after every stock movement
  * and every product save.
  */
-export async function rollupProduct(tx: Tx, productId: number): Promise<void> {
+export function rollupProduct(tx: Tx, productId: number): Promise<void> {
+  return rollupProducts(tx, [productId]);
+}
+
+/** Stock movements already hold all affected product locks in ascending id order. */
+export async function rollupProducts(tx: Tx, productIds: readonly number[]): Promise<void> {
+  if (productIds.length === 0) return;
   // The price a shopper sees before picking a spec is the first SKU's pair (售价 and its 原价 as
   // 划线价), skipping one that is sold out or hidden (停售). With every visible SKU sold out it is
   // still the first one's, so the page does not show ¥0.
   const shown = (column: 'price' | 'original_price') =>
-    sql`(select s.${sql.raw(column)} from ${productSkus} s where s.product_id = ${productId} and s.is_visible order by (s.stock > 0) desc, s.sort_order, s.id limit 1)`;
+    sql`(select s.${sql.raw(column)} from ${productSkus} s where s.product_id = ${products.id} and s.is_visible order by (s.stock > 0) desc, s.sort_order, s.id limit 1)`;
   await tx
     .update(products)
     .set({
       price: sql`coalesce(${shown('price')}, 0)`,
       originalPrice: shown('original_price'),
-      cost: sql`(select min(s.cost) from ${productSkus} s where s.product_id = ${productId} and s.is_visible)`,
-      stock: sql`coalesce((select sum(s.stock) from ${productSkus} s where s.product_id = ${productId} and s.is_visible), 0)`,
-      sales: sql`coalesce((select sum(s.sales) from ${productSkus} s where s.product_id = ${productId}), 0)`,
+      cost: sql`(select min(s.cost) from ${productSkus} s where s.product_id = ${products.id} and s.is_visible)`,
+      stock: sql`coalesce((select sum(s.stock) from ${productSkus} s where s.product_id = ${products.id} and s.is_visible), 0)`,
+      sales: sql`coalesce((select sum(s.sales) from ${productSkus} s where s.product_id = ${products.id}), 0)`,
     })
-    .where(eq(products.id, productId));
+    .where(inArray(products.id, [...productIds]));
 }
 
 /** Every SKU at or below the warning threshold, with its product. */
@@ -1942,19 +1987,42 @@ export async function protectionTitleTakenBy(
 // ---------------------------------------------------------------------------
 
 /**
- * Idempotent by construction: the composite primary key plus
- * `ON CONFLICT DO NOTHING`. A double-tapped heart is one row, not a 409.
+ * Read just the ids, in a stable insertion order so opposite-order batches
+ * never wait on each other's unique keys. Only newly inserted hearts count
+ * as events. A retry therefore returns the same ids but emits nothing.
  */
-export async function addFavorite(
+export async function addFavorites(
   tx: Tx,
-  args: { userId: number; productId: number },
-): Promise<boolean> {
-  const rows = await tx
+  args: { userId: number; productIds: readonly number[]; platform: ProductEventPlatform },
+): Promise<{ sellable: Set<number>; added: number }> {
+  const { userId, productIds, platform } = args;
+  const eligible = await tx
+    .select({ productId: products.id })
+    .from(products)
+    .where(
+      and(inArray(products.id, [...productIds]), eq(products.status, 'on_shelf'), liveProduct()),
+    )
+    .orderBy(asc(products.id));
+  const sellable = new Set(eligible.map((row) => row.productId));
+  if (sellable.size === 0) return { sellable, added: 0 };
+
+  const inserted = await tx
     .insert(productFavorites)
-    .values({ userId: args.userId, productId: args.productId })
+    .values(eligible.map(({ productId }) => ({ userId, productId })))
     .onConflictDoNothing()
     .returning({ productId: productFavorites.productId });
-  return rows.length > 0;
+  if (inserted.length > 0) {
+    await tx.insert(productEvents).values(
+      inserted.map(({ productId }) => ({
+        productId,
+        userId,
+        kind: 'favorite' as const,
+        quantity: 1,
+        platform,
+      })),
+    );
+  }
+  return { sellable, added: inserted.length };
 }
 
 export async function removeFavorites(
@@ -2032,6 +2100,27 @@ export type NewReviewValues = typeof productReviews.$inferInsert;
 export async function insertReview(tx: Tx, values: NewReviewValues): Promise<ReviewRow | null> {
   const rows = await tx.insert(productReviews).values(values).onConflictDoNothing().returning();
   return rows[0] ?? null;
+}
+
+/**
+ * The sweep needs a count, not the full review bodies. Keep each statement
+ * bounded even when a manual run passes a limit above the hourly default.
+ * The same unique index as insertReview arbitrates concurrent submissions.
+ */
+export async function insertDefaultReviews(
+  tx: Tx,
+  values: readonly NewReviewValues[],
+): Promise<number> {
+  const batchSize = 200;
+  let written = 0;
+  for (let i = 0; i < values.length; i += batchSize) {
+    const result = await tx
+      .insert(productReviews)
+      .values(values.slice(i, i + batchSize))
+      .onConflictDoNothing();
+    written += result.rowCount ?? 0;
+  }
+  return written;
 }
 
 /**
@@ -2326,19 +2415,6 @@ export async function recordProductView(
     productId: args.productId,
     userId: args.userId,
     kind: 'view',
-    quantity: 1,
-    platform: args.platform,
-  });
-}
-
-export async function recordFavoriteEvent(
-  tx: Tx,
-  args: { productId: number; userId: number; platform: ProductEventPlatform },
-): Promise<void> {
-  await tx.insert(productEvents).values({
-    productId: args.productId,
-    userId: args.userId,
-    kind: 'favorite',
     quantity: 1,
     platform: args.platform,
   });

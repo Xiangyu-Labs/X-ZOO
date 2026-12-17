@@ -218,6 +218,24 @@ describe('categories', () => {
     expect(tree.items.map((i) => i.id)).not.toContain(id);
   });
 
+  it('keeps sibling order and hides orphans while returning a validator for the same rows', async () => {
+    const create = (parentId: string | null, name: string, sortOrder: number, isVisible = true) =>
+      service.adminCategoryCreate(asAdmin(), { parentId, name, sortOrder, isVisible });
+    const hidden = await create(null, '隐藏', 0, false);
+    await create(hidden.id, '孤立', 0);
+    const root = await create(null, '主类', 1);
+    await create(root.id, '乙', 2);
+    const first = await create(root.id, '甲', 1);
+    await create(first.id, '子类', 1);
+    const tree = await storefront.categoryTree(harness.ctx);
+    expect(tree.version).toBe(await storefront.categoryTreeVersion(harness.ctx));
+    expect(tree.items.map((row) => row.name)).toEqual(['主类']);
+    expect(tree.items[0]?.children.map((row) => row.name)).toEqual(['甲', '乙']);
+    expect(tree.items[0]?.children[0]?.children.map((row) => row.name)).toEqual(['子类']);
+    const admin = await service.adminCategoryTree(asAdmin(), { visibleOnly: false });
+    expect(admin.items.map((row) => row.name)).toEqual(['隐藏', '主类']);
+  });
+
   it('moves the tree version when a category is hidden, not only when one is added', async () => {
     const id = await makeCategory(asAdmin(), '待隐藏类目');
     const before = (await storefront.categoryTree(harness.ctx)).version;

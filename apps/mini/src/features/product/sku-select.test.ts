@@ -6,7 +6,7 @@ import {
   selectedSku,
   selectionText,
   toggleValue,
-  valueState,
+  valueStates,
   type SkuMatrix,
 } from './sku-select';
 
@@ -63,10 +63,34 @@ describe('SKU selection', () => {
 
   it('greys out a value no SKU in stock has with the other picks', () => {
     const picked = { 颜色: '白' };
-    expect(valueState(matrix, picked, '尺码', 'M')).toBe('available');
-    expect(valueState(matrix, picked, '尺码', 'L')).toBe('sold-out');
-    expect(valueState(matrix, picked, '颜色', '白')).toBe('selected');
-    expect(valueState(matrix, picked, '颜色', '黑')).toBe('available');
+    const valueState = valueStates(matrix, picked);
+    expect(valueState('尺码', 'M')).toBe('available');
+    expect(valueState('尺码', 'L')).toBe('sold-out');
+    expect(valueState('颜色', '白')).toBe('selected');
+    expect(valueState('颜色', '黑')).toBe('available');
+  });
+
+  it('agrees with checking every candidate on sparse, out-of-stock and stale selections', () => {
+    const sparse = { ...matrix, skus: matrix.skus.slice(0, 3) };
+    for (const 颜色 of [undefined, '白', '黑', '旧色']) {
+      for (const 尺码 of [undefined, 'M', 'L', '旧码']) {
+        const picked: Record<string, string> = {};
+        if (颜色) picked.颜色 = 颜色;
+        if (尺码) picked.尺码 = 尺码;
+        const state = valueStates(sparse, picked);
+        for (const spec of matrix.specs) {
+          for (const { value } of spec.values) {
+            const candidate = Object.entries({ ...picked, [spec.name]: value });
+            const possible = sparse.skus.some(
+              (row) => row.stock > 0 && candidate.every(([k, v]) => row.specValues[k] === v),
+            );
+            expect(state(spec.name, value)).toBe(
+              picked[spec.name] === value ? 'selected' : possible ? 'available' : 'sold-out',
+            );
+          }
+        }
+      }
+    }
   });
 
   it('names the SKU once every spec is picked, and unpicks on a second tap', () => {

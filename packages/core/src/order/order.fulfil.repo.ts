@@ -544,17 +544,94 @@ export async function listAdminOrders(
   return { rows, total: Number(counted[0]?.total ?? 0) };
 }
 
-/** The export reads the same filter without paging, bounded by `limit`. */
+/**
+ * Fetch one extra matching order for the truncation flag instead of counting
+ * every match. Only the columns in the CSV are needed, not invoices, activity
+ * state, the buyer's profile or the order's custom form.
+ */
 export async function listAdminOrdersForExport(
   db: DbOrTx,
   args: { filter: AdminOrderFilter; limit: number },
-): Promise<OrderRow[]> {
-  return db
-    .select()
+) {
+  const rows = await db
+    .select({
+      orderNo: orders.orderNo,
+      createdAt: orders.createdAt,
+      status: orders.status,
+      fulfillmentStatus: orders.fulfillmentStatus,
+      refundStatus: orders.refundStatus,
+      userId: orders.userId,
+      nickname: users.nickname,
+      receiverName: orders.receiverName,
+      receiverPhone: orders.receiverPhone,
+      receiverProvince: orders.receiverProvince,
+      receiverCity: orders.receiverCity,
+      receiverDistrict: orders.receiverDistrict,
+      receiverDetail: orders.receiverDetail,
+      totalQuantity: orders.totalQuantity,
+      itemsAmount: orders.itemsAmount,
+      freightAmount: orders.freightAmount,
+      couponDiscount: orders.couponDiscount,
+      payableAmount: orders.payableAmount,
+      paidAmount: orders.paidAmount,
+      refundedAmount: orders.refundedAmount,
+      paidAt: orders.paidAt,
+      shippedAt: orders.shippedAt,
+      buyerRemark: orders.buyerRemark,
+      adminRemark: orders.adminRemark,
+    })
+    .from(orders)
+    .leftJoin(users, eq(users.id, orders.userId))
+    .where(adminWhere(args.filter))
+    .orderBy(desc(orders.id))
+    .limit(args.limit + 1);
+  return { rows: rows.slice(0, args.limit), truncated: rows.length > args.limit };
+}
+
+/**
+ * Limit orders, not parcels or line items: orders without shipments still
+ * count against the export cap. Return one row per shipment line, retaining
+ * retired carriers and cancelled shipments, in the original nested order.
+ */
+export async function listAdminShipmentsForExport(
+  db: DbOrTx,
+  args: { filter: AdminOrderFilter; limit: number },
+) {
+  const matching = await db
+    .select({ id: orders.id, orderNo: orders.orderNo })
     .from(orders)
     .where(adminWhere(args.filter))
     .orderBy(desc(orders.id))
-    .limit(args.limit);
+    .limit(args.limit + 1);
+  const truncated = matching.length > args.limit;
+  const numbers = new Map(matching.slice(0, args.limit).map((row) => [row.id, row.orderNo]));
+  if (numbers.size === 0) return { rows: [], truncated, numbers };
+
+  const rows = await db
+    .select({
+      orderId: shipments.orderId,
+      shipmentNo: shipments.shipmentNo,
+      deliveryMode: shipments.deliveryMode,
+      status: shipments.status,
+      companyName: expressCompanies.name,
+      trackingNo: shipments.trackingNo,
+      courierName: shipments.courierName,
+      courierPhone: shipments.courierPhone,
+      productName: sql<string | null>`${orderItems.snapshot}->>'productName'`,
+      specText: sql<string | null>`${orderItems.snapshot}->>'specText'`,
+      quantity: shipmentItems.quantity,
+      dispatchedAt: shipments.dispatchedAt,
+    })
+    .from(shipments)
+    .innerJoin(shipmentItems, eq(shipmentItems.shipmentId, shipments.id))
+    .leftJoin(
+      orderItems,
+      and(eq(orderItems.id, shipmentItems.orderItemId), eq(orderItems.orderId, shipments.orderId)),
+    )
+    .leftJoin(expressCompanies, eq(expressCompanies.id, shipments.expressCompanyId))
+    .where(inArray(shipments.orderId, [...numbers.keys()]))
+    .orderBy(asc(shipments.id), asc(shipmentItems.id));
+  return { rows, truncated, numbers };
 }
 
 export async function countAdminOrders(db: DbOrTx, filter: AdminOrderFilter): Promise<number> {

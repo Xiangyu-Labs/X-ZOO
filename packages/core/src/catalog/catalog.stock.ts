@@ -30,16 +30,18 @@ import * as repo from './catalog.repo';
  * one statement.
  */
 
-/** Distinct product ids behind a set of lines, for the rollup. */
-async function rollupFor(tx: Tx, lines: readonly StockLine[]): Promise<void> {
-  const skus = await repo.skusByIds(
+/** Post-movement stock, read once under the locks for rollup and threshold crossings. */
+async function rollupFor(
+  tx: Tx,
+  lines: readonly StockLine[],
+): Promise<ReadonlyMap<number, repo.StockLevel>> {
+  const levels = await repo.stockLevels(
     tx,
     lines.map((line) => line.skuId),
   );
-  const productIds = new Set([...skus.values()].map((sku) => sku.productId));
-  for (const productId of productIds) {
-    await repo.rollupProduct(tx, productId);
-  }
+  const productIds = new Set([...levels.values()].map((sku) => sku.productId));
+  await repo.rollupProducts(tx, [...productIds]);
+  return levels;
 }
 
 /**
@@ -80,17 +82,18 @@ function assertPositive(lines: readonly StockLine[]): void {
  * request context, and inventing one to keep a signature uniform would be a
  * worse trade than a warning those callers do not want anyway.
  */
-async function warnOnLowStock(tx: Tx, ctx: Ctx, lines: readonly StockLine[]): Promise<void> {
+async function warnOnLowStock(
+  tx: Tx,
+  ctx: Ctx,
+  lines: readonly StockLine[],
+  skus: ReadonlyMap<number, repo.StockLevel>,
+): Promise<void> {
   // Through `tx`, never the pool: this runs while the SKU row lock is held, and
   // a second pooled connection taken here wedges the pool once `max` checkouts
   // queue on one SKU (`catalog.stock.pool.int.test.ts`).
   const { stockWarningThreshold: threshold } = await ctx.config.getIn(tx, catalogConfig);
   if (threshold <= 0) return;
 
-  const skus = await repo.skusByIds(
-    tx,
-    lines.map((line) => line.skuId),
-  );
   const crossed = lines.filter((line) => {
     const sku = skus.get(line.skuId);
     if (sku === undefined) return false;
@@ -162,8 +165,8 @@ export const catalogStockPort: StockPort = {
     }
     if (failed.length > 0) return failed;
 
-    await rollupFor(tx, merged);
-    if (ctx !== undefined) await warnOnLowStock(tx, ctx, merged);
+    const levels = await rollupFor(tx, merged);
+    if (ctx !== undefined) await warnOnLowStock(tx, ctx, merged, levels);
     return [];
   },
 

@@ -800,67 +800,42 @@ const SHIPMENT_HEADER = [
 export async function adminExport(ctx: Ctx, query: OrderExportQuery): Promise<OrderExportResult> {
   const { exportMaxRows } = await ctx.config.get(orderFulfilConfig);
   const filter = filterOf({ ...query, page: 1, pageSize: 1 } as AdminOrderListQuery);
-  const total = await fulfilRepo.countAdminOrders(ctx.db, filter);
-  const rows = await fulfilRepo.listAdminOrdersForExport(ctx.db, {
-    filter,
-    limit: exportMaxRows,
-  });
+  const args = { filter, limit: exportMaxRows };
   const stamp = shopDay(ctx.clock.now());
 
   if (query.kindOfExport === 'shipments') {
-    const shipments = await fulfilRepo.listShipments(
-      ctx.db,
-      rows.map((row) => row.id),
-    );
-    const lines = await fulfilRepo.listShipmentItems(
-      ctx.db,
-      shipments.map((shipment) => shipment.id),
-    );
-    const context = await shipmentContextFor(
-      ctx,
-      rows.map((row) => row.id),
-      shipments,
-    );
-    const orderNo = new Map(rows.map((row) => [row.id, row.orderNo]));
-    const body: (string | number | null)[][] = [];
-    for (const shipment of shipments) {
-      for (const line of lines.filter((item) => item.shipmentId === shipment.id)) {
-        const item = context.items.get(line.orderItemId);
-        body.push([
-          orderNo.get(shipment.orderId) ?? '',
-          shipment.shipmentNo,
-          DELIVERY_MODE[shipment.deliveryMode] ?? shipment.deliveryMode,
-          SHIPMENT_STATUS[shipment.status] ?? shipment.status,
-          shipment.expressCompanyId === null
-            ? ''
-            : (context.companies.get(shipment.expressCompanyId) ?? ''),
-          shipment.trackingNo,
-          shipment.courierName,
-          shipment.courierPhone,
-          item?.snapshot.productName ?? '',
-          item?.snapshot.specText ?? '',
-          line.quantity,
-          shopDateTime(shipment.dispatchedAt),
-        ]);
-      }
-    }
+    const { rows, truncated, numbers } = await fulfilRepo.listAdminShipmentsForExport(ctx.db, args);
+    const body = rows.map((row) => [
+      numbers.get(row.orderId) ?? '',
+      row.shipmentNo,
+      DELIVERY_MODE[row.deliveryMode] ?? row.deliveryMode,
+      SHIPMENT_STATUS[row.status] ?? row.status,
+      row.companyName ?? '',
+      row.trackingNo,
+      row.courierName,
+      row.courierPhone,
+      row.productName ?? '',
+      row.specText ?? '',
+      row.quantity,
+      shopDateTime(row.dispatchedAt),
+    ]);
     return {
       filename: `发货单-${stamp}.csv`,
       contentType: 'text/csv',
       rowCount: body.length,
-      truncated: total > rows.length,
+      truncated,
       content: rules.csvDocument(SHIPMENT_HEADER, body),
     };
   }
 
-  const side = await sideDataFor(ctx.db, rows);
+  const { rows, truncated } = await fulfilRepo.listAdminOrdersForExport(ctx.db, args);
   const body = rows.map((row) => [
     row.orderNo,
     shopDateTime(row.createdAt),
     ORDER_STATUS[row.status] ?? row.status,
     FULFILLMENT_STATUS[row.fulfillmentStatus] ?? row.fulfillmentStatus,
     REFUND_STATUS[row.refundStatus] ?? row.refundStatus,
-    side.users.get(row.userId)?.nickname ?? `用户 ${row.userId}`,
+    row.nickname ?? `用户 ${row.userId}`,
     row.receiverName,
     row.receiverPhone,
     `${row.receiverProvince}${row.receiverCity}${row.receiverDistrict ?? ''}${row.receiverDetail}`,
@@ -881,7 +856,7 @@ export async function adminExport(ctx: Ctx, query: OrderExportQuery): Promise<Or
     filename: `订单-${stamp}.csv`,
     contentType: 'text/csv',
     rowCount: body.length,
-    truncated: total > rows.length,
+    truncated,
     content: rules.csvDocument(ORDER_HEADER, body),
   };
 }

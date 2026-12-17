@@ -19,7 +19,13 @@ import { catalogConfig } from './catalog.config';
 import { descriptionOut } from './catalog.description';
 import * as repo from './catalog.repo';
 import { normaliseKeyword, summariseReviews } from './catalog.rules';
-import { pageBounds, platformOf, toProductCard, withCartRule } from './catalog.service';
+import {
+  categoryLevels,
+  pageBounds,
+  platformOf,
+  toProductCard,
+  withCartRule,
+} from './catalog.service';
 
 /**
  * What a shopper sees: the category menu, the product list and page, search,
@@ -36,6 +42,11 @@ import { pageBounds, platformOf, toProductCard, withCartRule } from './catalog.s
 // ---------------------------------------------------------------------------
 // categories
 // ---------------------------------------------------------------------------
+
+// Conditional GET can compare the validator without loading and building the tree.
+export function categoryTreeVersion(ctx: Ctx): Promise<string> {
+  return repo.categoryVersion(ctx.db);
+}
 
 /**
  * The storefront menu.
@@ -61,28 +72,20 @@ export async function categoryTree(ctx: Ctx): Promise<{
   }[];
   version: string;
 }> {
-  const [rows, version] = await Promise.all([
-    repo.listAllCategories(ctx.db, { visibleOnly: true }),
-    repo.categoryVersion(ctx.db),
-  ]);
+  const rows = await repo.menuCategories(ctx.db);
+  // Derive the validator from this very snapshot, including visible orphans.
+  // A concurrent edit must not attach tomorrow's version to today's body.
+  const newest = rows.reduce((stamp, row) => Math.max(stamp, row.updatedAt.getTime()), -Infinity);
 
-  const slim = (row: repo.CategoryRow) => ({
+  const slim = (row: repo.MenuCategory) => ({
     id: String(row.id),
     name: row.name,
     iconUrl: row.iconUrl,
     bannerUrl: row.bannerUrl,
   });
-  const childrenOf = (parentId: number | null) => rows.filter((row) => row.parentId === parentId);
-
   return {
-    items: childrenOf(null).map((root) => ({
-      ...slim(root),
-      children: childrenOf(root.id).map((branch) => ({
-        ...slim(branch),
-        children: childrenOf(branch.id).map(slim),
-      })),
-    })),
-    version,
+    items: categoryLevels(rows, slim),
+    version: repo.categoryToken(rows.length ? newest : 0, rows.length),
   };
 }
 
@@ -407,13 +410,12 @@ export async function favoriteAdd(
   const productId = Number(body.productId);
 
   await ctx.withTx(async (tx) => {
-    const product = await repo.findSellableProduct(tx, productId);
-    if (!product) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
-
-    const added = await repo.addFavorite(tx, { userId, productId });
-    if (added) {
-      await repo.recordFavoriteEvent(tx, { productId, userId, platform: platformOf(ctx) });
-    }
+    const { sellable } = await repo.addFavorites(tx, {
+      userId,
+      productIds: [productId],
+      platform: platformOf(ctx),
+    });
+    if (!sellable.has(productId)) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
   });
 
   return { favorited: true };
@@ -438,32 +440,16 @@ export async function favoriteAddBatch(
   const productIds = [...new Set(body.productIds.map(Number))];
 
   return ctx.withTx(async (tx) => {
-    const sellable = await repo.findSellableProducts(tx, productIds);
-    const platform = platformOf(ctx);
-    const favorited = new Map<number, boolean>();
-    let added = 0;
-
-    for (const productId of productIds) {
-      if (!sellable.has(productId)) {
-        favorited.set(productId, false);
-        continue;
-      }
-      // `ON CONFLICT DO NOTHING` on the composite primary key: a product the
-      // shopper already favourited is `true` with nothing written, which is
-      // what makes the whole call replay-safe.
-      const inserted = await repo.addFavorite(tx, { userId, productId });
-      if (inserted) {
-        added += 1;
-        await repo.recordFavoriteEvent(tx, { productId, userId, platform });
-      }
-      favorited.set(productId, true);
-    }
-
+    const { added, sellable } = await repo.addFavorites(tx, {
+      userId,
+      productIds,
+      platform: platformOf(ctx),
+    });
     return {
       added,
       items: body.productIds.map((productId) => ({
         productId,
-        favorited: favorited.get(Number(productId)) ?? false,
+        favorited: sellable.has(Number(productId)),
       })),
     };
   });

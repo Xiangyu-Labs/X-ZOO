@@ -1354,16 +1354,26 @@ export function buildCategoryTree(
   rows: readonly repo.CategoryRow[],
   counts: ReadonlyMap<number, number>,
 ): ProductCategoryNode[] {
-  const childrenOf = (parentId: number | null) =>
-    rows
-      .filter((row) => row.parentId === parentId)
-      .map((row) => toCategory(row, counts.get(row.id) ?? 0));
+  return categoryLevels(rows, (row) => toCategory(row, counts.get(row.id) ?? 0));
+}
 
+/** Index once, preserving the database's sibling order. A hidden parent's children stay hidden. */
+export function categoryLevels<Row extends Pick<repo.CategoryRow, 'id' | 'parentId'>, T>(
+  rows: readonly Row[],
+  project: (row: Row) => T,
+) {
+  const byParent = new Map<number | null, Row[]>();
+  for (const row of rows) {
+    const siblings = byParent.get(row.parentId);
+    if (siblings) siblings.push(row);
+    else byParent.set(row.parentId, [row]);
+  }
+  const childrenOf = (id: number | null) => byParent.get(id) ?? [];
   return childrenOf(null).map((root) => ({
-    ...root,
-    children: childrenOf(Number(root.id)).map((branch) => ({
-      ...branch,
-      children: childrenOf(Number(branch.id)),
+    ...project(root),
+    children: childrenOf(root.id).map((branch) => ({
+      ...project(branch),
+      children: childrenOf(branch.id).map(project),
     })),
   }));
 }

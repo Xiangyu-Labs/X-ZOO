@@ -12,6 +12,7 @@ import type { Actor, Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import * as order from '../order';
 import * as cart from './index';
+import * as repo from './cart.repo';
 
 /**
  * The cart against a real database.
@@ -438,6 +439,32 @@ describe('再次购买', () => {
     expect(result.added).toBe(1);
     expect(result.skippedSkuIds).toEqual([String(gone.skuId)]);
     expect(result.cart.items).toBe(1);
+  });
+
+  it('rebuys in order with mixed caps, repeated SKUs and concurrent additions', async () => {
+    const userId = await makeUser();
+    const first = await makeProduct({ stock: 100, purchaseLimit: 5 });
+    const second = await makeProduct({ stock: 100, purchaseLimit: 5 });
+    const third = await makeProduct({ stock: 100, purchaseLimit: 3 });
+    const adds = [
+      { ...first, userId, quantity: 1, cap: 5 },
+      { ...second, userId, quantity: 2, cap: 5 },
+      { ...first, userId, quantity: 1, cap: 5 },
+      { ...third, userId, quantity: 2, cap: 3 },
+    ];
+    await harness.ctx.db
+      .insert(cartItems)
+      .values({ ...first, userId, quantity: 1, isSelected: false });
+    const report = await runConcurrently(2, () =>
+      racer(userId).withTx((tx) => repo.addRebuyUnits(tx, adds)),
+    );
+    expect(report.rejected).toEqual([]);
+    const rows = await repo.listByUser(harness.ctx.db, { userId, limit: 20 });
+    expect(rows.map((row) => [row.skuId, row.quantity, row.isSelected])).toEqual([
+      [first.skuId, 5, true],
+      [second.skuId, 4, true],
+      [third.skuId, 3, true],
+    ]);
   });
 
   it('refuses somebody else’s order', async () => {

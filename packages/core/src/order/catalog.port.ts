@@ -1,5 +1,5 @@
 import type { Ctx } from '../kernel/context';
-import type { DbOrTx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import {
   getFreightPort,
   getPaymentPort,
@@ -80,6 +80,8 @@ export interface SkuForSale {
 }
 
 export interface CatalogPort {
+  /** 再次购买 needs all refusals, not just the first, under the same locks. */
+  blockedNormalProducts?(ctx: Ctx, productIds: readonly number[], tx: Tx): Promise<Set<number>>;
   /** Campaign eligibility is checked again under the product lock on order creation. */
   assertPurchase?(ctx: Ctx, db: DbOrTx, productIds: readonly number[], kind: string): Promise<void>;
 

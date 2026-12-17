@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Text, View } from '@tarojs/components';
 import { assetUrl } from '@/lib/asset-url';
 import { cx } from '@/lib/cx';
@@ -18,7 +18,7 @@ import {
   selectionText,
   specsOf,
   toggleValue,
-  valueState,
+  valueStates,
   type PurchaseRules,
   type Sku,
   type SkuMatrix,
@@ -97,7 +97,14 @@ export function SkuSheet({
     }
   }
 
-  const selection = picked ?? (matrix ? initialSelection(matrix, skuId) : {});
+  const selection = useMemo(
+    () => picked ?? (matrix ? initialSelection(matrix, skuId) : {}),
+    [picked, matrix, skuId],
+  );
+  const valueState = useMemo(
+    () => (matrix ? valueStates(matrix, selection) : null),
+    [matrix, selection],
+  );
   const sku = matrix ? selectedSku(matrix, selection) : null;
   const bounds = quantityBounds(sku, product);
   const wanted = quantity ?? initialQuantity ?? bounds.min;
@@ -136,7 +143,7 @@ export function SkuSheet({
       footer={footer}
       className={tone ? `sku-sheet--${tone}` : undefined}
     >
-      {!matrix ? (
+      {!matrix || !valueState ? (
         <View className="sku-sheet__loading" id="sku-sheet-loading">
           <Skeleton className="sku-sheet__loading-image" />
           <Skeleton className="sku-sheet__loading-line" />
@@ -149,7 +156,7 @@ export function SkuSheet({
               <Text className="sku-sheet__spec-name">{spec.name}</Text>
               <View className="sku-sheet__values">
                 {spec.values.map(({ value }) => {
-                  const state = valueState(matrix, selection, spec.name, value);
+                  const state = valueState(spec.name, value);
                   return (
                     <Pressable
                       key={value}
