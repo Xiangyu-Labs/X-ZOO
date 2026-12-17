@@ -391,10 +391,10 @@ export const productVirtualCards = pgTable(
     id: pk(),
     productId: fk()
       .notNull()
-      .references(() => products.id, { onDelete: 'cascade' }),
+      .references(() => products.id, { onDelete: 'restrict' }),
     skuId: fk()
       .notNull()
-      .references(() => productSkus.id, { onDelete: 'cascade' }),
+      .references(() => productSkus.id, { onDelete: 'restrict' }),
     /** Stable opaque handle shown to the buyer instead of the raw card. */
     cardKey: varchar({ length: 32 }).notNull(),
     cardNo: varchar({ length: 255 }).notNull(),
@@ -407,6 +407,7 @@ export const productVirtualCards = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    uniqueIndex('product_virtual_cards_serial_uq').on(t.skuId, sql`btrim(${t.cardNo})`),
     uniqueIndex('product_virtual_cards_key_uq').on(t.cardKey),
     uniqueIndex('product_virtual_cards_order_item_uq')
       .on(t.orderItemId)
@@ -414,9 +415,9 @@ export const productVirtualCards = pgTable(
     index('product_virtual_cards_available_idx')
       .on(t.skuId, t.id)
       .where(sql`state = 'unclaimed'`),
-    // The admin card list (product, optional state, newest first) and the product FK cascade.
+    // The admin card list (product, optional state, newest first) and the product FK.
     index('product_virtual_cards_product_idx').on(t.productId, t.state, t.id),
-    // existingCardNos and the SKU FK cascade, whatever the state.
+    // existingCardNos and the SKU FK, whatever the state.
     index('product_virtual_cards_sku_idx').on(t.skuId, t.cardNo),
     check(
       'product_virtual_cards_claim_consistent',

@@ -1,4 +1,4 @@
-import { productReviews } from '@shop/db/schema/catalog';
+import { productReviews, productVirtualCards } from '@shop/db/schema/catalog';
 import { orderItems, orders } from '@shop/db/schema/order';
 import { and, asc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
 
@@ -9,7 +9,7 @@ import { purchasedQuantity } from './order.repo';
  * The order domain's answers to the catalog's questions — `OrderFactsPort` —
  * here, because this is where a read of `orders` belongs. Everything is a read.
  *
- * One deliberate cross-domain touch remains: `findLinesAwaitingReview` joins
+ * These are joined reads, not cross-domain writes: `findLinesAwaitingReview` joins
  * `product_reviews` to skip lines the shopper (or an earlier sweep) already
  * reviewed. The alternative — hand the catalog a cursor and let it filter —
  * would make the sweep re-scan the same already-reviewed page forever, so the
@@ -120,6 +120,25 @@ export const orderFacts: OrderFactsPort = {
       specText: specTextOf(row.snapshot),
       userId: row.userId,
     }));
+  },
+
+  // Read the pool and the line obligations in ONE snapshot. A fulfilment
+  // can claim a card and advance shippedQuantity between two SELECTs.
+  // An open refund hold still needs stock until it actually settles.
+  async cardAvailability(tx, skuId) {
+    const cards = productVirtualCards,
+      t = orderItems;
+    const rows = await tx
+      .select({
+        available: sql<number>`(
+        (select count(*) from ${cards} where ${cards.skuId}=${skuId} and ${cards.state}='unclaimed')
+        - coalesce(sum(greatest(0,${t.quantity} - ${t.shippedQuantity} - ${t.refundedQuantity} + ${t.refundedShippedQuantity})),0)
+      )::int`,
+      })
+      .from(t)
+      .innerJoin(orders, eq(t.orderId, orders.id))
+      .where(and(eq(t.skuId, skuId), sql`${orders.status} in ('pending_payment','paid')`));
+    return rows[0]!.available;
   },
 
   async hasOpenOrders(tx, productId): Promise<boolean> {

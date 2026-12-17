@@ -288,6 +288,13 @@
       "when": 1797491798633,
       "tag": "0040_coupon_entitlement_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797492197355,
+      "tag": "0041_card_pool_integrity",
+      "breakpoints": true
     }
   ]
 }

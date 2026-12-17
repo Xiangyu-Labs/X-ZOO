@@ -270,6 +270,7 @@ export const catalogAdminProductUpdate = defineRoute({
     'GROUPBUY_STOCK_CHANGED',
     'PRESALE_ACTIVITY_SKU_IN_USE',
     'GROUPBUY_ACTIVITY_SKU_IN_USE',
+    'CATALOG_PRODUCT_IN_USE',
     'CATALOG_SKU_STOCK_CHANGED',
     'CATALOG_SKU_IN_USE',
   ],
@@ -549,7 +550,7 @@ export const catalogAdminVirtualCardVoid = defineRoute({
   response: virtualCardImportResult.pick({ stock: true }).extend({
     voided: z.number().int().min(0),
   }),
-  errors: ['CATALOG_PRODUCT_NOT_FOUND'],
+  errors: ['CATALOG_PRODUCT_NOT_FOUND', 'CATALOG_SKU_STOCK_CHANGED'],
   examples: [
     {
       name: 'one-card',

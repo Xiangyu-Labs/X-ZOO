@@ -412,6 +412,14 @@ export async function adminProductUpdate(
   return ctx.withTx(async (tx) => {
     const existing = await lockPromotionProduct(tx, id);
     if (!existing || existing.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    if (existing.kind !== body.kind) {
+      if (await getOrderFacts().hasOpenOrders(tx, id))
+        throw new DomainError('CATALOG_PRODUCT_IN_USE');
+      if (await repo.hasCardHistory(tx, id))
+        throw new DomainError('CATALOG_SKU_IN_USE', {
+          message: '该商品已有卡密库存记录，请保留原商品和规格',
+        });
+    }
 
     await assertLinksExist(tx, body, id);
     if (body.spu) {
@@ -488,8 +496,8 @@ export async function adminProductSetStatus(
 export async function adminProductDelete(ctx: Ctx, input: { id: string }): Promise<void> {
   const id = Number(input.id);
   await ctx.withTx(async (tx) => {
-    const row = await repo.findProduct(tx, id);
-    if (!row) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    const row = await lockPromotionProduct(tx, id);
+    if (!row || row.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
 
     if (await getOrderFacts().hasOpenOrders(tx, id)) {
       throw new DomainError('CATALOG_PRODUCT_IN_USE');
@@ -714,7 +722,7 @@ export async function adminVirtualCardList(
  * Import a batch of card keys.
  *
  * The pool *is* the stock: after the insert the SKU's stock is set to the count
- * of unclaimed cards in one statement, rather than incremented by the number of
+ * of unclaimed cards net of active reservations, rather than incremented by the number of
  * rows this call happened to add. Deriving it is what stops the two drifting:
  * with an increment, a failed half-import would leave the shop selling cards it
  * did not have.
@@ -732,21 +740,24 @@ export async function adminVirtualCardImport(
   const skuId = Number(body.skuId);
 
   return ctx.withTx(async (tx) => {
-    const product = await repo.findProduct(tx, productId);
-    if (!product) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    const product = await lockPromotionProduct(tx, productId);
+    if (!product || product.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    await repo.lockCardSkus(tx, productId);
     if (product.kind !== 'virtual_card') throw new DomainError('CATALOG_NOT_A_CARD_PRODUCT');
 
     const sku = await repo.findSku(tx, skuId);
     if (!sku || sku.productId !== productId) throw new DomainError('CATALOG_SKU_NOT_FOUND');
 
-    const incoming = dedupeByCardNo(body.cards);
+    const incoming = dedupeByCardNo(
+      body.cards.map((card) => ({ ...card, cardNo: card.cardNo.trim() })),
+    );
     const existing = await repo.existingCardNos(tx, {
       skuId,
       cardNos: incoming.map((c) => c.cardNo),
     });
     const fresh = incoming.filter((c) => !existing.has(c.cardNo));
 
-    await repo.insertVirtualCards(
+    const inserted = await repo.insertVirtualCards(
       tx,
       fresh.map((card) => ({
         productId,
@@ -760,12 +771,16 @@ export async function adminVirtualCardImport(
       })),
     );
 
-    const stock = await repo.syncCardStock(tx, skuId);
+    const written = new Set(inserted.map((row) => row.cardNo));
+    const stock = Math.max(0, await repo.syncCardStock(tx, skuId));
     await repo.rollupProduct(tx, productId);
 
     return {
-      imported: fresh.length,
-      skippedCardNos: [...existing].sort(),
+      imported: inserted.length,
+      skippedCardNos: incoming
+        .map((c) => c.cardNo)
+        .filter((no) => !written.has(no))
+        .sort(),
       stock,
     };
   });
@@ -779,8 +794,9 @@ export async function adminVirtualCardVoid(
 ): Promise<{ voided: number; stock: number }> {
   const productId = Number(input.id);
   return ctx.withTx(async (tx) => {
-    const product = await repo.findProduct(tx, productId);
-    if (!product) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    const product = await lockPromotionProduct(tx, productId);
+    if (!product || product.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    await repo.lockCardSkus(tx, productId);
 
     const cardIds = body.cardIds.map(Number);
     const voidedSkuIds = await repo.voidVirtualCards(tx, {
@@ -789,7 +805,10 @@ export async function adminVirtualCardVoid(
       now: ctx.clock.now(),
     });
     for (const skuId of new Set(voidedSkuIds)) {
-      await repo.syncCardStock(tx, skuId);
+      if ((await repo.syncCardStock(tx, skuId)) < 0)
+        throw new DomainError('CATALOG_SKU_STOCK_CHANGED', {
+          message: '卡密已被在途订单预留，不能作废，请刷新库存',
+        });
     }
     await repo.rollupProduct(tx, productId);
     const updated = await repo.findProduct(tx, productId);

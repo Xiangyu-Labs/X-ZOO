@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { productReviews, productSkus, productVirtualCards } from '@shop/db/schema/catalog';
 import { couponTemplates } from '@shop/db/schema/coupon';
+import { orders } from '@shop/db/schema/order';
 import { shippingTemplates } from '@shop/db/schema/shipping';
 import { productEvents } from '@shop/db/schema/stats';
 import { attachments } from '@shop/db/schema/storage';
@@ -1609,6 +1610,111 @@ describe('virtual cards', () => {
     return { product, skuId: await firstSkuId(harness, product.id) };
   }
 
+  it.each(['pending_payment', 'paid'] as const)(
+    'keeps an order reservation through imports, product saves and voids (%s)',
+    async (status) => {
+      const { product, skuId } = await makeCardProduct();
+      const key = { id: product.id };
+      const pool = { skuId: String(skuId), cards: [{ cardNo: 'SINGLE' }] };
+      await service.adminVirtualCardImport(asAdmin(), key, pool);
+      const { orderId } = await makeOrderLine(harness, {
+        userId: await makeUser(harness),
+        productId: Number(product.id),
+        skuId,
+        status,
+      });
+      const stock = [{ skuId, quantity: 1 }];
+      await harness.ctx.withTx((tx) => catalogStockPort.reserve(tx, orderId, stock));
+      const edit = await service.adminProductUpdate(
+        asAdmin(),
+        key,
+        productForm({
+          kind: 'virtual_card',
+          name: '改名',
+          categoryIds: product.categoryIds,
+          skus: [
+            {
+              specValues: {},
+              price: '30.00',
+              stock: 0,
+              isDefault: true,
+              isVisible: true,
+              sortOrder: 0,
+            },
+          ],
+        }),
+      );
+      expect(edit.stock).toBe(0);
+      expect(await service.adminVirtualCardImport(asAdmin(), key, pool)).toMatchObject({
+        stock: 0,
+        imported: 0,
+      });
+      const [card] = await harness.ctx.db.select().from(productVirtualCards);
+      await expect(
+        service.adminVirtualCardVoid(asAdmin(), key, { cardIds: [String(card!.id)] }),
+      ).rejects.toMatchObject({ code: 'CATALOG_SKU_STOCK_CHANGED' });
+      expect((await harness.ctx.db.select().from(productVirtualCards))[0]?.state).toBe('unclaimed');
+      if (status === 'pending_payment') {
+        await harness.ctx.withTx(async (tx) => {
+          await tx
+            .update(orders)
+            .set({ status: 'cancelled', cancelledAt: harness.clock.now() })
+            .where(eq(orders.id, orderId));
+          await catalogStockPort.release(tx, orderId, stock);
+          await catalogStockPort.release(tx, orderId, stock);
+        });
+        expect((await repo.findSku(harness.ctx.db, skuId))!.stock).toBe(1);
+        expect((await service.adminVirtualCardImport(asAdmin(), key, pool)).stock).toBe(1);
+      }
+    },
+  );
+
+  it('serializes overlapping card imports and reports only actual additions', async () => {
+    const { product, skuId } = await makeCardProduct();
+    const results = await Promise.all(
+      ['A', 'B'].map((no) =>
+        service.adminVirtualCardImport(
+          asAdmin(),
+          { id: product.id },
+          { skuId: String(skuId), cards: [{ cardNo: no }, { cardNo: 'SHARED' }] },
+        ),
+      ),
+    );
+    expect(results.map((r) => r.imported).sort()).toEqual([1, 2]);
+    expect(results.flatMap((r) => r.skippedCardNos)).toEqual(['SHARED']);
+    expect((await repo.findSku(harness.ctx.db, skuId))!.stock).toBe(3);
+    expect(await harness.ctx.db.select().from(productVirtualCards)).toHaveLength(3);
+  });
+
+  it('rejects deleting an unsold SKU with a card history', async () => {
+    const { product, skuId } = await makeCardProduct();
+    const key = { id: product.id };
+    await service.adminVirtualCardImport(asAdmin(), key, {
+      skuId: String(skuId),
+      cards: [{ cardNo: 'KEEP' }],
+    });
+    const replacement = productForm({
+      kind: 'virtual_card',
+      categoryIds: product.categoryIds,
+      specMode: true,
+      specs: [{ name: '面额', values: [{ value: '新规格' }] }],
+      skus: [
+        {
+          specValues: { 面额: '新规格' },
+          price: '30.00',
+          stock: 0,
+          isDefault: true,
+          isVisible: true,
+          sortOrder: 0,
+        },
+      ],
+    });
+    await expect(service.adminProductUpdate(asAdmin(), key, replacement)).rejects.toMatchObject({
+      code: 'CATALOG_SKU_IN_USE',
+    });
+    expect((await repo.findSku(harness.ctx.db, skuId))!.stock).toBe(1);
+    expect((await harness.ctx.db.select().from(productVirtualCards))[0]?.skuId).toBe(skuId);
+  });
   it('derives the stock from the pool and reports duplicates', async () => {
     const { product, skuId } = await makeCardProduct();
 

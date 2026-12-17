@@ -44,6 +44,7 @@ import {
 
 import { allOf, conditionalUpdate, lockRows, type ConditionalUpdateResult } from '../kernel/tx';
 import { likePattern } from './catalog.rules';
+import { getOrderFacts } from '../order/ports';
 
 /**
  * The only file in the catalog domain that touches Drizzle tables, apart from
@@ -1443,34 +1444,41 @@ export async function voidVirtualCards(
   return rows.map((r) => r.skuId);
 }
 
-export async function countUnclaimedCards(db: DbOrTx, skuId: number): Promise<number> {
-  const rows = await db
-    .select({ total: count })
-    .from(productVirtualCards)
-    .where(and(eq(productVirtualCards.skuId, skuId), eq(productVirtualCards.state, 'unclaimed')));
-  return rows[0]?.total ?? 0;
+// The caller serializes pool edits and stock mutations on the product.
+// A negative balance means the SKU is short: never advertise it as stock.
+// A void must reject the shortage while an import may help replenish it.
+export async function syncCardStock(tx: Tx, skuId: number): Promise<number> {
+  const available = await getOrderFacts().cardAvailability(tx, skuId);
+  await tx
+    .update(productSkus)
+    .set({ stock: Math.max(0, available) })
+    .where(eq(productSkus.id, skuId));
+  return available;
 }
 
-/**
- * Set a card SKU's stock to the size of its unclaimed pool, in one statement.
- *
- * The pool *is* the stock for a `virtual_card` product; deriving it rather than
- * adding to it is what stops the two drifting — a drifted count sells cards
- * that do not exist.
- */
-export async function syncCardStock(tx: Tx, skuId: number): Promise<number> {
-  const rows = await tx
-    .update(productSkus)
-    .set({
-      stock: sql`(select count(*)::int from ${productVirtualCards} c where c.sku_id = ${skuId} and c.state = 'unclaimed')`,
-    })
-    .where(eq(productSkus.id, skuId))
-    .returning({ stock: productSkus.stock });
-  return rows[0]?.stock ?? 0;
+export async function lockCardSkus(tx: Tx, productId: number) {
+  await tx
+    .select({ id: productSkus.id })
+    .from(productSkus)
+    .where(eq(productSkus.productId, productId))
+    .orderBy(asc(productSkus.id))
+    .for('update');
+}
+
+export async function hasCardHistory(tx: Tx, productId: number) {
+  return (
+    (
+      await tx
+        .select({ id: productVirtualCards.id })
+        .from(productVirtualCards)
+        .where(eq(productVirtualCards.productId, productId))
+        .limit(1)
+    ).length > 0
+  );
 }
 
 // ---------------------------------------------------------------------------
-// labels, label categories, param templates, protections
+// labels
 // ---------------------------------------------------------------------------
 
 export async function findLabel(db: DbOrTx, id: number): Promise<LabelRow | null> {

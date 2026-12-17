@@ -537,6 +537,8 @@ export interface OrderFactsPort {
   ): Promise<ReviewableLine[]>;
   /** Whether any unfinished order still references the product. */
   hasOpenOrders(tx: Tx, productId: number): Promise<boolean>;
+  /** Net unassigned cards after pending / paid line reservations under the product lock. */
+  cardAvailability(tx: Tx, skuId: number): Promise<number>;
 }
 
 /**
