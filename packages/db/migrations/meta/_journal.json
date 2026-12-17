@@ -295,6 +295,13 @@
       "when": 1797492197355,
       "tag": "0041_card_pool_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797492398798,
+      "tag": "0042_product_edit_version",
+      "breakpoints": true
     }
   ]
 }

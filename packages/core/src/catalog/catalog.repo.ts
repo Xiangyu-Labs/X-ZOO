@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DbOrTx, Tx } from '@shop/db';
 import {
   productCategories,
@@ -91,6 +92,33 @@ const count = sql<number>`count(*)::int`;
 // ---------------------------------------------------------------------------
 // categories
 // ---------------------------------------------------------------------------
+
+// Serialize the few structural writes. Product saves take the shared side
+// so unrelated products can still be edited concurrently.
+export async function lockCategoryTree(tx: Tx, shared = false) {
+  await tx.execute(
+    shared
+      ? sql`select pg_advisory_xact_lock_shared(hashtextextended('catalog:category-tree',0))`
+      : sql`select pg_advisory_xact_lock(hashtextextended('catalog:category-tree',0))`,
+  );
+}
+
+export async function dropRetiredCategories(tx: Tx, productId: number) {
+  await tx
+    .delete(productCategoriesMap)
+    .where(
+      and(
+        eq(productCategoriesMap.productId, productId),
+        inArray(
+          productCategoriesMap.categoryId,
+          tx
+            .select({ id: productCategories.id })
+            .from(productCategories)
+            .where(isNotNull(productCategories.deletedAt)),
+        ),
+      ),
+    );
+}
 
 export async function findCategory(db: DbOrTx, id: number): Promise<CategoryRow | null> {
   const rows = await db
@@ -292,28 +320,15 @@ export async function moveSubtree(
   return affected;
 }
 
-/**
- * A cheap version token for the storefront tree (its `version` and `ETag`).
- *
- * A client refetches only when this moves. It is derived
- * rather than a key an operator has to remember to bump: newest update plus row
- * count, so any insert, edit or delete changes it and nothing has to be
- * maintained.
- */
-export async function categoryVersion(db: DbOrTx): Promise<string> {
-  const rows = await db
-    .select({
-      newest: sql<Date | null>`max(${productCategories.updatedAt})`,
-      total: count,
-    })
-    .from(productCategories)
-    .where(visibleCategories());
-  const row = rows[0];
-  return categoryToken(row?.newest ? new Date(row.newest).getTime() : 0, row?.total ?? 0);
+// Hash the ordered menu projection rather than wall time or row count.
+// No timestamp truncation and no second read when serving the body.
+export async function categoryVersion(db: DbOrTx) {
+  return categoryToken(await menuCategories(db));
 }
-
-export function categoryToken(stamp: number, total: number): string {
-  return `${Math.floor(stamp / 1000)}-${total}`;
+export function categoryToken(rows: readonly MenuCategory[]) {
+  return createHash('sha256')
+    .update(JSON.stringify(rows.map((r) => [r.id, r.parentId, r.name, r.iconUrl, r.bannerUrl])))
+    .digest('hex');
 }
 
 /** Which of these category ids exist and are live. The product form refuses the whole save if any is not. */
@@ -337,7 +352,7 @@ export async function categoryNames(
   const rows = await db
     .select({ id: productCategories.id, name: productCategories.name })
     .from(productCategories)
-    .where(inArray(productCategories.id, [...ids]));
+    .where(and(inArray(productCategories.id, [...ids]), liveCategory()));
   return new Map(rows.map((r) => [r.id, r.name]));
 }
 
@@ -447,10 +462,10 @@ function productWhere(filter: ProductListFilter): SQL | undefined {
     filter.priceFrom ? gte(products.price, filter.priceFrom) : undefined,
     filter.priceTo ? lte(products.price, filter.priceTo) : undefined,
     filter.categoryId !== undefined
-      ? sql`exists (select 1 from ${productCategoriesMap} m where m.product_id = ${products.id} and m.category_id = ${filter.categoryId})`
+      ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = ${filter.categoryId})`
       : undefined,
     filter.labelId !== undefined
-      ? sql`exists (select 1 from ${productLabelsMap} l where l.product_id = ${products.id} and l.label_id = ${filter.labelId})`
+      ? sql`exists (select 1 from ${productLabelsMap} l join ${productLabels} pl on pl.id=l.label_id and pl.deleted_at is null where l.product_id = ${products.id} and l.label_id = ${filter.labelId})`
       : undefined,
     filter.ids !== undefined ? inArray(products.id, [...filter.ids]) : undefined,
   );
@@ -551,23 +566,23 @@ export async function listSellableProducts(
     args.priceTo ? lte(products.price, args.priceTo) : undefined,
     args.feature ? eq(FEATURE_COLUMN[args.feature], true) : undefined,
     args.categoryId !== undefined
-      ? sql`exists (select 1 from ${productCategoriesMap} m where m.product_id = ${products.id} and m.category_id = ${args.categoryId})`
+      ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = ${args.categoryId})`
       : undefined,
     args.labelId !== undefined
-      ? sql`exists (select 1 from ${productLabelsMap} l where l.product_id = ${products.id} and l.label_id = ${args.labelId})`
+      ? sql`exists (select 1 from ${productLabelsMap} l join ${productLabels} pl on pl.id=l.label_id and pl.deleted_at is null where l.product_id = ${products.id} and l.label_id = ${args.labelId})`
       : undefined,
     args.ids !== undefined ? inArray(products.id, [...args.ids]) : undefined,
     args.categoryIds !== undefined
-      ? sql`exists (select 1 from ${productCategoriesMap} m where m.product_id = ${products.id} and m.category_id = any(${sql.param([...args.categoryIds])}::bigint[]))`
+      ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = any(${sql.param([...args.categoryIds])}::bigint[]))`
       : undefined,
     args.labelIds !== undefined
-      ? sql`exists (select 1 from ${productLabelsMap} l where l.product_id = ${products.id} and l.label_id = any(${sql.param([...args.labelIds])}::bigint[]))`
+      ? sql`exists (select 1 from ${productLabelsMap} l join ${productLabels} pl on pl.id=l.label_id and pl.deleted_at is null where l.product_id = ${products.id} and l.label_id = any(${sql.param([...args.labelIds])}::bigint[]))`
       : undefined,
     args.couponScope === undefined
       ? undefined
       : 'productIds' in args.couponScope
         ? sql`${products.id} = any(${sql.param([...args.couponScope.productIds])}::bigint[])`
-        : sql`exists (select 1 from ${productCategoriesMap} m where m.product_id = ${products.id} and m.category_id = any(${sql.param([...args.couponScope.categoryIds])}::bigint[]))`,
+        : sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = any(${sql.param([...args.couponScope.categoryIds])}::bigint[]))`,
   );
 
   const column =
@@ -663,7 +678,7 @@ export async function updateProduct(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, products, {
     where: and(eq(products.id, id), liveProduct()),
-    set: values,
+    set: { editVersion: sql`${products.editVersion}+1`, ...values },
   });
 }
 
@@ -686,7 +701,7 @@ export async function setProductStatus(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, products, {
     where: and(eq(products.id, args.id), inArray(products.status, [...args.from]), liveProduct()),
-    set: { status: args.to, updatedAt: args.now },
+    set: { editVersion: sql`${products.editVersion}+1`, status: args.to, updatedAt: args.now },
   });
 }
 
@@ -696,7 +711,7 @@ export async function softDeleteProduct(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, products, {
     where: and(eq(products.id, args.id), liveProduct()),
-    set: { deletedAt: args.now, updatedAt: args.now },
+    set: { editVersion: sql`${products.editVersion}+1`, deletedAt: args.now, updatedAt: args.now },
   });
 }
 
@@ -713,7 +728,12 @@ export async function restoreProduct(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, products, {
     where: and(eq(products.id, args.id), isNotNull(products.deletedAt)),
-    set: { deletedAt: null, status: 'off_shelf', updatedAt: args.now },
+    set: {
+      editVersion: sql`${products.editVersion}+1`,
+      deletedAt: null,
+      status: 'off_shelf',
+      updatedAt: args.now,
+    },
   });
 }
 
@@ -862,21 +882,46 @@ export async function linkedIds(
     db
       .select({ id: productCategoriesMap.categoryId })
       .from(productCategoriesMap)
+      .innerJoin(
+        productCategories,
+        and(
+          eq(productCategoriesMap.categoryId, productCategories.id),
+          isNull(productCategories.deletedAt),
+        ),
+      )
       .where(eq(productCategoriesMap.productId, productId))
       .orderBy(asc(productCategoriesMap.categoryId)),
     db
       .select({ id: productLabelsMap.labelId })
       .from(productLabelsMap)
+      .innerJoin(
+        productLabels,
+        and(eq(productLabelsMap.labelId, productLabels.id), isNull(productLabels.deletedAt)),
+      )
       .where(eq(productLabelsMap.productId, productId))
       .orderBy(asc(productLabelsMap.labelId)),
     db
       .select({ id: productProtectionsMap.protectionId })
       .from(productProtectionsMap)
+      .innerJoin(
+        productProtections,
+        and(
+          eq(productProtectionsMap.protectionId, productProtections.id),
+          isNull(productProtections.deletedAt),
+        ),
+      )
       .where(eq(productProtectionsMap.productId, productId))
       .orderBy(asc(productProtectionsMap.protectionId)),
     db
       .select({ id: productRecommendations.recommendedProductId })
       .from(productRecommendations)
+      .innerJoin(
+        products,
+        and(
+          eq(productRecommendations.recommendedProductId, products.id),
+          isNull(products.deletedAt),
+        ),
+      )
       .where(eq(productRecommendations.productId, productId))
       .orderBy(asc(productRecommendations.sortOrder)),
     db
@@ -907,6 +952,10 @@ export async function categoryIdsFor(
       categoryId: productCategoriesMap.categoryId,
     })
     .from(productCategoriesMap)
+    .innerJoin(
+      productCategories,
+      and(eq(productCategoriesMap.categoryId, productCategories.id), liveCategory()),
+    )
     .where(inArray(productCategoriesMap.productId, [...productIds]))
     .orderBy(asc(productCategoriesMap.categoryId));
   for (const row of rows) {
@@ -1274,7 +1323,7 @@ export async function listStockWarnings(
     ne(products.status, 'draft'),
     args.keyword ? sql`${products.name} ilike ${likePattern(args.keyword)}` : undefined,
     args.categoryId !== undefined
-      ? sql`exists (select 1 from ${productCategoriesMap} m where m.product_id = ${products.id} and m.category_id = ${args.categoryId})`
+      ? sql`exists (select 1 from ${productCategoriesMap} m join ${productCategories} pc on pc.id=m.category_id and pc.deleted_at is null where m.product_id = ${products.id} and m.category_id = ${args.categoryId})`
       : undefined,
   );
 

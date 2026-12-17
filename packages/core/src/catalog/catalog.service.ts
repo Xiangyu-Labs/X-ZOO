@@ -163,6 +163,7 @@ export async function adminCategoryCreate(
   body: ProductCategoryForm,
 ): Promise<ProductCategory> {
   return ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, false);
     const now = ctx.clock.now();
     const parent = await loadParent(tx, body.parentId);
     const path = childPath(parent);
@@ -202,6 +203,7 @@ export async function adminCategoryUpdate(
 ): Promise<ProductCategory> {
   const id = Number(input.id);
   return ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, false);
     const now = ctx.clock.now();
     const row = await repo.findCategory(tx, id);
     if (!row) throw new DomainError('CATALOG_CATEGORY_NOT_FOUND');
@@ -286,6 +288,7 @@ export async function adminCategorySetVisibility(
 export async function adminCategoryDelete(ctx: Ctx, input: { id: string }): Promise<void> {
   const id = Number(input.id);
   await ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, false);
     const row = await repo.findCategory(tx, id);
     if (!row) throw new DomainError('CATALOG_CATEGORY_NOT_FOUND');
 
@@ -366,6 +369,7 @@ export async function adminProductCreate(
   body: AdminProductForm,
 ): Promise<AdminProductDetail> {
   return ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, true);
     await assertLinksExist(tx, body);
     if (body.spu) {
       const taken = await repo.spuTakenBy(tx, { spu: body.spu });
@@ -410,8 +414,11 @@ export async function adminProductUpdate(
 ): Promise<AdminProductDetail> {
   const id = Number(input.id);
   return ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, true);
     const existing = await lockPromotionProduct(tx, id);
     if (!existing || existing.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    if (body.expectedEditVersion !== undefined && body.expectedEditVersion !== existing.editVersion)
+      throw new DomainError('CATALOG_PRODUCT_CHANGED');
     if (existing.kind !== body.kind) {
       if (await getOrderFacts().hasOpenOrders(tx, id))
         throw new DomainError('CATALOG_PRODUCT_IN_USE');
@@ -467,13 +474,17 @@ export async function adminProductSetStatus(
 ): Promise<AdminProductDetail> {
   const id = Number(input.id);
   return ctx.withTx(async (tx) => {
-    const row = await repo.findProduct(tx, id);
-    if (!row) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
-
-    if (row.status !== body.status) {
+    await repo.lockCategoryTree(tx, true);
+    const row = await lockPromotionProduct(tx, id);
+    if (!row || row.deletedAt) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    const current = await repo.findProduct(tx, id);
+    if (!current) throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
+    if (body.status === 'on_shelf' && !(await repo.categoryIdsFor(tx, [id])).get(id)?.length)
+      throw new DomainError('CATALOG_CATEGORY_NOT_FOUND', { message: '请先选择有效分类再上架' });
+    if (current.status !== body.status) {
       const { won } = await repo.setProductStatus(tx, {
         id,
-        from: row.status === 'draft' ? ['draft', 'off_shelf', 'on_shelf'] : [row.status],
+        from: [current.status],
         to: body.status,
         now: ctx.clock.now(),
       });
@@ -518,7 +529,9 @@ export async function adminProductRestore(
 ): Promise<AdminProductDetail> {
   const id = Number(input.id);
   return ctx.withTx(async (tx) => {
+    await repo.lockCategoryTree(tx, true);
     const deleted = await repo.findProduct(tx, id, { includeDeleted: true });
+    if (deleted?.deletedAt) await repo.dropRetiredCategories(tx, id);
     if (deleted?.deletedAt && deleted.spu) {
       const taken = await repo.spuTakenBy(tx, { spu: deleted.spu, exceptProductId: id });
       if (taken !== null) throw new DomainError('CATALOG_PRODUCT_SPU_TAKEN');
@@ -558,6 +571,8 @@ export async function adminStockWarnings(
 ): Promise<{ items: StockWarningItem[]; total: number; page: number; pageSize: number }> {
   const config = await ctx.config.get(catalogConfig);
   const threshold = query.threshold ?? config.stockWarningThreshold;
+  if (query.threshold === undefined && threshold === 0)
+    return { items: [], total: 0, page: query.page, pageSize: query.pageSize };
   const { rows, total } = await repo.listStockWarnings(ctx.db, {
     threshold,
     keyword: query.keyword,
@@ -1535,6 +1550,7 @@ async function buildProductDetail(
 
   return {
     ...listItem!,
+    editVersion: row.editVersion,
     promotion: await adminProductPromotion({ ...ctx, db: db as Ctx['db'] }, row.id),
     keyword: row.keyword,
     barCode: row.barCode,

@@ -116,6 +116,8 @@ export const products = pgTable(
     barCode: varchar({ length: 32 }),
     kind: productsKind().notNull().default('physical'),
     status: productsStatus().notNull().default('draft'),
+    /** Advances only for explicit edits, publication and recycle-bin actions. */
+    editVersion: integer().notNull().default(1),
     imageUrl: varchar({ length: 512 }).notNull(),
     /** Extra card image used by some DIY components. */
     cardImageUrl: varchar({ length: 512 }),
@@ -124,7 +126,7 @@ export const products = pgTable(
     /** Cover shown before the main video plays; without one, `imageUrl`. */
     videoPosterUrl: varchar({ length: 512 }),
     unitName: varchar({ length: 32 }),
-    /** Cheapest live SKU price, denormalised for list sorting and filtering. */
+    /** First visible SKU in display order, preferring those in stock. */
     price: money().notNull().default('0.00'),
     /** Crossed-out reference price. */
     originalPrice: money(),

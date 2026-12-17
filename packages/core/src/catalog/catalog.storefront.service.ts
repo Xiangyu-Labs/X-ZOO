@@ -74,10 +74,6 @@ export async function categoryTree(ctx: Ctx): Promise<{
   version: string;
 }> {
   const rows = await repo.menuCategories(ctx.db);
-  // Derive the validator from this very snapshot, including visible orphans.
-  // A concurrent edit must not attach tomorrow's version to today's body.
-  const newest = rows.reduce((stamp, row) => Math.max(stamp, row.updatedAt.getTime()), -Infinity);
-
   const slim = (row: repo.MenuCategory) => ({
     id: String(row.id),
     name: row.name,
@@ -86,7 +82,7 @@ export async function categoryTree(ctx: Ctx): Promise<{
   });
   return {
     items: categoryLevels(rows, slim),
-    version: repo.categoryToken(rows.length ? newest : 0, rows.length),
+    version: repo.categoryToken(rows),
   };
 }
 

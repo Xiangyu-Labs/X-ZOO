@@ -350,10 +350,16 @@ describe('rollupSkus', () => {
     ...over,
   });
 
-  it('takes the cheapest price and the sum of the stock', () => {
+  it('takes the first available price and the sum of visible stock', () => {
     expect(
       rollupSkus([sku({ price: '59.00', stock: 120 }), sku({ price: '49.00', stock: 4 })]),
-    ).toEqual({ price: '49.00', cost: '22.00', stock: 124 });
+    ).toEqual({ price: '59.00', cost: '22.00', stock: 124 });
+    expect(rollupSkus([sku({ price: '59.00', stock: 0 }), sku({ price: '49.00' })]).price).toBe(
+      '49.00',
+    );
+    expect(
+      rollupSkus([sku({ price: '59.00', stock: 0 }), sku({ price: '49.00', stock: 0 })]).price,
+    ).toBe('59.00');
   });
 
   it('ignores invisible SKUs in all three numbers', () => {

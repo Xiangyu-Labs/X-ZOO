@@ -331,7 +331,7 @@ export interface SkuRollupInput {
 }
 
 export interface SkuRollup {
-  /** Cheapest visible SKU price, for list sorting and filtering. */
+  /** First visible, in-stock price in the display order, or first visible when sold out. */
   price: string;
   /** Cheapest visible SKU cost. `null` when no visible SKU records one. */
   cost: string | null;
@@ -355,11 +355,10 @@ export function rollupSkus(skus: readonly SkuRollupInput[]): SkuRollup {
   const counted = visible.length > 0 ? visible : [];
   if (counted.length === 0) return { price: '0.00', cost: null, stock: 0 };
 
-  let price = counted[0]!.price;
+  const price = (counted.find((row) => row.stock > 0) ?? counted[0]!).price;
   let cost: string | null = null;
   let stock = 0;
   for (const sku of counted) {
-    if (compareDecimal(sku.price, price) < 0) price = sku.price;
     if (sku.cost !== null && (cost === null || compareDecimal(sku.cost, cost) < 0)) cost = sku.cost;
     stock += Math.max(0, sku.stock);
   }

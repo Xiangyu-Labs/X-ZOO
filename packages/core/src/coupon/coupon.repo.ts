@@ -279,6 +279,13 @@ export async function productCategoryIds(
       categoryId: productCategoriesMap.categoryId,
     })
     .from(productCategoriesMap)
+    .innerJoin(
+      productCategories,
+      and(
+        eq(productCategoriesMap.categoryId, productCategories.id),
+        isNull(productCategories.deletedAt),
+      ),
+    )
     .where(inArray(productCategoriesMap.productId, unique))
     .orderBy(asc(productCategoriesMap.categoryId));
   for (const row of rows) {

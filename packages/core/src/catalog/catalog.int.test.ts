@@ -237,6 +237,35 @@ describe('categories', () => {
     expect(admin.items.map((row) => row.name)).toEqual(['隐藏', '主类']);
   });
 
+  it('hashes a menu change without waiting for the clock to tick', async () => {
+    const id = await makeCategory(asAdmin(), '第一版');
+    const original = await storefront.categoryTreeVersion(harness.ctx);
+    await service.adminCategoryUpdate(
+      asAdmin(),
+      { id },
+      { parentId: null, name: '第二版', sortOrder: 1, isVisible: true },
+    );
+    const tree = await storefront.categoryTree(harness.ctx);
+    expect(tree.version).not.toBe(original);
+    expect(tree.version).toBe(await storefront.categoryTreeVersion(harness.ctx));
+  });
+
+  it('keeps a root when two categories move under one another concurrently', async () => {
+    const a = await makeCategory(asAdmin()),
+      b = await makeCategory(asAdmin());
+    const move = (id: string, parentId: string) =>
+      service.adminCategoryUpdate(
+        asAdmin(),
+        { id },
+        { parentId, name: '子类' + id, sortOrder: 0, isVisible: true },
+      );
+    const results = await Promise.allSettled([move(a, b), move(b, a)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const tree = await service.adminCategoryTree(asAdmin(), { visibleOnly: false });
+    expect(tree.items).toHaveLength(1);
+    expect(tree.items[0]?.children).toHaveLength(1);
+  });
+
   it('moves the tree version when a category is hidden, not only when one is added', async () => {
     const id = await makeCategory(asAdmin(), '待隐藏类目');
     const before = (await storefront.categoryTree(harness.ctx)).version;
@@ -788,6 +817,88 @@ describe('products', () => {
     expect(await repo.findSku(harness.ctx.db, Number(xl.id))).toMatchObject({ isDefault: true });
   });
 
+  it('protects a dirty product form from a status change, ABA and a competing edit', async () => {
+    const product = await makeProduct(asAdmin());
+    const key = { id: product.id };
+    const save = (version: number) =>
+      service.adminProductUpdate(
+        asAdmin(),
+        key,
+        productForm({
+          name: '新标题',
+          categoryIds: product.categoryIds,
+          expectedEditVersion: version,
+        }),
+      );
+    const original = product.editVersion!;
+    await service.adminProductSetStatus(asAdmin(), key, { status: 'off_shelf' });
+    await expect(save(original)).rejects.toMatchObject({ code: 'CATALOG_PRODUCT_CHANGED' });
+    const reread = await service.adminProductSetStatus(asAdmin(), key, { status: 'on_shelf' });
+    await expect(save(original)).rejects.toMatchObject({ code: 'CATALOG_PRODUCT_CHANGED' });
+    const current = reread.editVersion!;
+    const saves = await Promise.allSettled([save(current), save(current)]);
+    expect(saves.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('restores to off-shelf without retired categories and requires a live category to publish', async () => {
+    const product = await makeProduct(asAdmin()),
+      key = { id: product.id };
+    await service.adminProductDelete(asAdmin(), key);
+    await service.adminCategoryDelete(asAdmin(), { id: product.categoryIds[0]! });
+    const restored = await service.adminProductRestore(asAdmin(), key);
+    expect(restored.categoryIds).toEqual([]);
+    await expect(
+      service.adminProductSetStatus(asAdmin(), key, { status: 'on_shelf' }),
+    ).rejects.toMatchObject({ code: 'CATALOG_CATEGORY_NOT_FOUND' });
+    const category = await makeCategory(asAdmin());
+    const updated = await service.adminProductUpdate(
+      asAdmin(),
+      key,
+      productForm({ categoryIds: [category], expectedEditVersion: restored.editVersion }),
+    );
+    expect(updated.categoryIds).toEqual([category]);
+  });
+
+  it('excludes deleted decoration and recommendation targets from the next editor load', async () => {
+    const label = await taxonomy.adminLabelCreate(asAdmin(), {
+      categoryId: null,
+      name: '礼物',
+      style: 'text',
+      isVisible: true,
+      isEnabled: true,
+      sortOrder: 0,
+    });
+    const protection = await taxonomy.adminProtectionCreate(asAdmin(), {
+      title: '无忧',
+      isEnabled: true,
+      sortOrder: 0,
+    });
+    const other = await makeProduct(asAdmin());
+    const item = await makeProduct(asAdmin(), {
+      labelIds: [label.id],
+      protectionIds: [protection.id],
+      recommendedProductIds: [other.id],
+    });
+    await taxonomy.adminLabelDelete(asAdmin(), { id: label.id });
+    await taxonomy.adminProtectionDelete(asAdmin(), { id: protection.id });
+    await service.adminProductDelete(asAdmin(), { id: other.id });
+    const current = await service.adminProductDetail(asAdmin(), { id: item.id });
+    expect(current).toMatchObject({ labelIds: [], protectionIds: [], recommendedProductIds: [] });
+    const saved = await service.adminProductUpdate(
+      asAdmin(),
+      { id: item.id },
+      productForm({
+        name: '新标题',
+        categoryIds: item.categoryIds,
+        labelIds: current.labelIds,
+        protectionIds: current.protectionIds,
+        recommendedProductIds: current.recommendedProductIds,
+        expectedEditVersion: current.editVersion,
+      }),
+    );
+    expect(saved.name).toBe('新标题');
+  });
+
   it('refuses a duplicate SPU', async () => {
     await makeProduct(asAdmin(), { spu: 'SPU-1' });
     await expect(makeProduct(asAdmin(), { spu: 'SPU-1' })).rejects.toMatchObject({
@@ -1164,6 +1275,17 @@ describe('低库存提醒', () => {
     harness.ctx.withTx((tx) =>
       catalogStockPort.reserve(tx, orderId, [{ skuId, quantity }], harness.ctx),
     );
+
+  it('disables default warning lists and dashboard totals at zero while retaining explicit stock filters', async () => {
+    await withThreshold(0);
+    const product = await makeProduct(asAdmin());
+    const id = await firstSkuId(harness, product.id);
+    await reserve(id, 10, 908);
+    const page = { page: 1, pageSize: 10 };
+    expect((await service.adminStockWarnings(asAdmin(), page)).total).toBe(0);
+    expect((await service.adminStockWarnings(asAdmin(), { ...page, threshold: 0 })).total).toBe(1);
+    expect(await warnings()).toHaveLength(0);
+  });
 
   it('warns on the crossing, not on every decrement below the line', async () => {
     await withThreshold(3);

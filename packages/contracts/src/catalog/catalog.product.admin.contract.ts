@@ -250,9 +250,12 @@ export const catalogAdminProductUpdate = defineRoute({
   summary: '编辑商品',
   tags: ['catalog'],
   params: productParams,
-  body: adminProductForm,
+  body: adminProductForm.refine((body) => body.expectedEditVersion !== undefined, {
+    message: '商品编辑页已更新，请重新打开后核对再保存',
+  }),
   response: adminProductDetail,
   errors: [
+    'CATALOG_PRODUCT_CHANGED',
     'CATALOG_PRODUCT_NOT_FOUND',
     'CATALOG_CATEGORY_NOT_FOUND',
     'CATALOG_LABEL_NOT_FOUND',
@@ -279,6 +282,7 @@ export const catalogAdminProductUpdate = defineRoute({
       name: 'reprice',
       params: { id: '1' },
       body: {
+        expectedEditVersion: 1,
         ...adminProductFormExample,
         skus: [
           { ...adminProductFormExample.skus[0]!, price: '49.00' },
@@ -316,7 +320,7 @@ export const catalogAdminProductSetStatus = defineRoute({
   params: productParams,
   body: adminProductStatusBody,
   response: adminProductDetail,
-  errors: ['CATALOG_PRODUCT_NOT_FOUND'],
+  errors: ['CATALOG_PRODUCT_NOT_FOUND', 'CATALOG_CATEGORY_NOT_FOUND'],
   examples: [
     {
       name: 'off-shelf',

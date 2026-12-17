@@ -33,6 +33,10 @@ export const catalogErrors = defineErrors({
 
   // -- products ------------------------------------------------------------
   CATALOG_PRODUCT_NOT_FOUND: { status: 404, message: '商品不存在或已下架' },
+  CATALOG_PRODUCT_CHANGED: {
+    status: 409,
+    message: '商品已被其他人修改，请保留当前修改并刷新核对后再保存',
+  },
   /** `products_spu_uq`. An operator pasting a duplicate SPU should hear it as a field error. */
   CATALOG_PRODUCT_SPU_TAKEN: { status: 409, message: '该商品编码已被其他商品使用' },
   /**

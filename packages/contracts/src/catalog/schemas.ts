@@ -482,6 +482,7 @@ export const adminProductListItem = z.object({
 export type AdminProductListItem = z.infer<typeof adminProductListItem>;
 
 export const adminProductDetail = adminProductListItem.extend({
+  editVersion: z.number().int().positive().optional(),
   promotion: productPromotionAdmin.optional(),
   keyword: z.string().nullable(),
   barCode: z.string().nullable(),
@@ -523,6 +524,7 @@ export type AdminProductDetail = z.infer<typeof adminProductDetail>;
  */
 export const adminProductForm = z
   .object({
+    expectedEditVersion: z.number().int().positive().optional(),
     promotion: clearable(productPromotionInput),
     name: z.string().trim().min(1).max(128),
     subtitle: clearable(z.string().trim().max(255)),

@@ -479,6 +479,14 @@ export function ProductEditorPage({ productId }: { productId?: string | undefine
               // rather than dropped.
               const body: AdminProductForm = {
                 ...values,
+                // An automatic detail refetch must not refresh the revision
+                // behind an already open, dirty form. Only mount/save reset it.
+                ...(record
+                  ? {
+                      expectedEditVersion: form.getFieldValue('expectedEditVersion') as
+                        number | undefined,
+                    }
+                  : {}),
                 ...(record?.customForm ? { customForm: record.customForm } : {}),
               };
               if (!promotionDirty) delete body.promotion;
@@ -933,6 +941,7 @@ export function formValuesOf(record: AdminProductDetail): Partial<AdminProductFo
   }));
 
   return {
+    expectedEditVersion: record.editVersion,
     name: record.name,
     ...(record.subtitle === null ? {} : { subtitle: record.subtitle }),
     ...(record.keyword === null ? {} : { keyword: record.keyword }),

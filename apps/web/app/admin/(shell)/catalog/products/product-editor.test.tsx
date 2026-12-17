@@ -41,6 +41,7 @@ const detail: AdminProductDetail = {
   cost: null,
   stock: 10,
   sales: 3,
+  editVersion: 7,
   displaySalesBoost: 0,
   views: 12,
   specMode: true,
@@ -272,6 +273,7 @@ describe('商品编辑器', () => {
       expect(save?.url).toContain('/admin-api/catalog/products/1');
       const body = save?.body as Record<string, unknown>;
       expect(body.name).toBe('简约白 T 恤');
+      expect(body.expectedEditVersion).toBe(7);
       expect(body.skus).toHaveLength(2);
       // No editor for the checkout form yet, so it is carried across rather
       // than silently dropped on the next save.
