@@ -4,6 +4,7 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -88,6 +89,8 @@ export const couponTemplates = pgTable(
      * The CHECK below is the backstop that makes overselling impossible.
      */
     remainingCount: integer(),
+    /** Claims over a deliberately reduced total must still count after re-expansion. */
+    supplyDebt: integer().notNull().default(0),
     /** Maximum a single user may hold from this template. NULL = unlimited. */
     perUserLimit: integer(),
     /** `order_gift` only: the paid amount that earns the coupon. NULL = every paid order. */
@@ -99,6 +102,12 @@ export const couponTemplates = pgTable(
   },
   (t) => [
     index('coupon_templates_status_idx').on(t.status, t.sortOrder),
+    check(
+      'coupon_templates_debt',
+      sql`${t.supplyDebt} >= 0 and (${t.supplyDebt} = 0 or ${t.remainingCount} = 0)`,
+    ),
+    check('coupon_templates_claim_order', sql`${t.claimTo} > ${t.claimFrom}`),
+    check('coupon_templates_valid_order', sql`${t.validTo} > ${t.validFrom}`),
     index('coupon_templates_claim_mode_idx').on(t.claimMode, t.status),
     check('coupon_templates_discount_positive', sql`${t.discountAmount} > 0`),
     check('coupon_templates_min_spend_non_negative', sql`${t.minSpend} >= 0`),
@@ -244,6 +253,13 @@ export const userCoupons = pgTable(
     /** Purchased coupons are per order line and unit, not per-order gifts. */
     sourceOrderItemId: fk().references((): AnyPgColumn => orderItems.id, { onDelete: 'restrict' }),
     sourceUnit: integer(),
+    /** Preserve discounts on outstanding consuming orders, but never re-issue a refunded entitlement. */
+    revokeOnRelease: boolean().notNull().default(false),
+    purchaseScope: jsonb().$type<{
+      scope: 'all_products' | 'categories' | 'products';
+      productIds: number[];
+      categoryIds: number[];
+    }>(),
     /** The paid order that earned this gift or bought this coupon. */
     sourceOrderId: fk().references((): AnyPgColumn => orders.id, { onDelete: 'set null' }),
     /** Snapshot: the template may be renamed or re-priced after issue. */

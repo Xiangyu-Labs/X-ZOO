@@ -2,6 +2,7 @@ import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
 import { productVirtualCards } from '@shop/db/schema/catalog';
 import {
+  type OrderItemSnapshot,
   orderInvoices,
   orderItems,
   orderStatusLogs,
@@ -214,6 +215,7 @@ export interface LineProgress {
   refundedQuantity: number;
   settledRefundQuantity: number;
   purchasedCouponIds?: number[];
+  purchasedTerms?: OrderItemSnapshot['purchasedTerms'];
   productKind: string;
   skuId: number;
   productId: number;
@@ -252,6 +254,7 @@ export async function lockLineProgress(tx: Tx, orderId: number): Promise<LinePro
     refundedQuantity: row.refundedQuantity,
     settledRefundQuantity: row.settledRefundQuantity,
     productKind: row.snapshot.productKind,
+    purchasedTerms: row.snapshot.purchasedTerms,
     ...(row.snapshot.purchasedCouponIds
       ? { purchasedCouponIds: row.snapshot.purchasedCouponIds }
       : {}),
@@ -285,6 +288,7 @@ export async function readLineProgress(db: DbOrTx, orderId: number): Promise<Lin
     refundedQuantity: row.refundedQuantity,
     settledRefundQuantity: row.settledRefundQuantity,
     productKind: row.snapshot.productKind,
+    purchasedTerms: row.snapshot.purchasedTerms,
     ...(row.snapshot.purchasedCouponIds
       ? { purchasedCouponIds: row.snapshot.purchasedCouponIds }
       : {}),

@@ -1008,6 +1008,16 @@ describe('the paid hook and virtual delivery', () => {
     const coupon = await makeProduct('virtual_coupon');
     const templateId = await linkPurchase(coupon.productId, 2);
     const placed = await paidOrder([{ ...coupon, quantity: 2 }]);
+    await harness.ctx.db
+      .update(couponTemplates)
+      .set({
+        name: '活动调整',
+        discountAmount: '2.00',
+        minSpend: '88.00',
+        validDays: 3,
+        scope: 'products',
+      })
+      .where(eq(couponTemplates.id, templateId));
     await harness.ctx.db.delete(productGiftCoupons);
     await linkPurchase(coupon.productId);
     const race = await runConcurrently(2, () => autoDeliver(harness.ctx, placed.orderId));
@@ -1023,12 +1033,17 @@ describe('the paid hook and virtual delivery', () => {
         templateId,
         userId: placed.userId,
         sourceKind: 'purchase',
+        title: '购券',
+        discountAmount: '5.00',
+        minSpend: '0.00',
+        purchaseScope: { scope: 'all_products' },
         sourceOrderItemId: placed.itemIds[0],
         sourceUnit,
       })),
     );
     const parcels = await harness.ctx.db.select().from(shipments);
     expect(parcels).toHaveLength(1);
+    expect(receipts[0]!.validTo.getTime() - receipts[0]!.validFrom.getTime()).toBe(7 * 86_400_000);
     expect(parcels[0]?.virtualContent).toContain('优惠券');
     const [refund] = await harness.ctx.db
       .insert(refunds)

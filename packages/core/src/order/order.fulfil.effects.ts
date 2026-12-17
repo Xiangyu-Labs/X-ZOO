@@ -169,6 +169,7 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
         // A pre-upgrade line with no snapshot cannot prove which coupon was
         // sold. Park it for review rather than issuing today's product links.
         templateIds: line.purchasedCouponIds ?? [],
+        terms: line.purchasedTerms ?? [],
         firstUnit: line.shippedQuantity + 1,
         count: rules.outstandingOf(line),
       }));

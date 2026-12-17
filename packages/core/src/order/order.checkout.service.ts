@@ -143,6 +143,7 @@ interface DraftLine {
   /** `null` for 立即购买, which never touches the cart. */
   cartItemId: number | null;
   purchasedCouponIds?: number[];
+  purchasedTerms?: OrderItemSnapshot['purchasedTerms'];
   sku: SkuForSale;
   quantity: number;
   itemKey: string;
@@ -482,7 +483,10 @@ async function buildDraft(
     return {
       cartItemId: line.cartItemId,
       ...(sku.productKind === 'virtual_coupon'
-        ? { purchasedCouponIds: purchasedCoupons.get(sku.productId)! }
+        ? {
+            purchasedCouponIds: purchasedCoupons.get(sku.productId)!.map((term) => term.templateId),
+            purchasedTerms: purchasedCoupons.get(sku.productId)!,
+          }
         : {}),
       sku,
       quantity: line.quantity,
@@ -820,6 +824,7 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
             totalAmount: line.subtotal.sub(share).toString(),
             snapshot: {
               ...snapshotOf(line.sku),
+              ...(line.purchasedTerms ? { purchasedTerms: line.purchasedTerms } : {}),
               ...(line.purchasedCouponIds ? { purchasedCouponIds: line.purchasedCouponIds } : {}),
               adjustments: lineAdjustmentsOf(draft.discount, index),
             },

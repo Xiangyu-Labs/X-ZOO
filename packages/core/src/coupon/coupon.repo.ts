@@ -1,4 +1,6 @@
 import type { DbOrTx, Tx } from '@shop/db';
+import type { OrderItemSnapshot } from '@shop/db/schema/order';
+export type PurchaseTerms = NonNullable<OrderItemSnapshot['purchasedTerms']>[number];
 import {
   couponTemplateCategories,
   couponTemplateProducts,
@@ -531,22 +533,31 @@ export async function replaceScopeLinks(
  * Read-check-write (`SELECT remain_count` … `if (remain > 0)` … `UPDATE`) would
  * need a lock around it. This is one statement and needs none.
  */
+
 export async function takeOneFromSupply(
   tx: Tx,
   args: { templateId: number; now: Date },
-): Promise<ConditionalUpdateResult> {
-  return conditionalUpdate(tx, couponTemplates, {
-    where: and(
-      eq(couponTemplates.id, args.templateId),
-      eq(couponTemplates.isUnlimitedSupply, false),
-      gt(couponTemplates.remainingCount, 0),
-      liveTemplate(),
-    ),
-    set: {
+): Promise<ConditionalUpdateResult & { remainingCount: number | null }> {
+  const rows = await tx
+    .update(couponTemplates)
+    .set({
       remainingCount: sql`${couponTemplates.remainingCount} - 1`,
       updatedAt: args.now,
-    },
-  });
+    })
+    .where(
+      and(
+        eq(couponTemplates.id, args.templateId),
+        eq(couponTemplates.isUnlimitedSupply, false),
+        gt(couponTemplates.remainingCount, 0),
+        liveTemplate(),
+      ),
+    )
+    .returning({ remainingCount: couponTemplates.remainingCount });
+  return {
+    affected: rows.length,
+    won: rows.length > 0,
+    remainingCount: rows[0]?.remainingCount ?? null,
+  };
 }
 
 export async function takeManyFromSupply(
@@ -599,6 +610,8 @@ export async function disableClosedTemplates(
         couponTemplates.id,
         due.map((r) => r.id),
       ),
+      liveTemplate(),
+      or(lt(couponTemplates.claimTo, args.now), lt(couponTemplates.validTo, args.now)),
       eq(couponTemplates.status, 'active'),
     ),
     set: { status: 'disabled', updatedAt: args.now },
@@ -820,48 +833,66 @@ export async function redeemUserCoupon(
  * 未使用 regardless would leave a customer holding a coupon the checkout then
  * refuses.
  */
+
 export async function releaseUserCoupon(
   tx: Tx,
   args: { id: number; now: Date },
 ): Promise<ConditionalUpdateResult> {
-  return conditionalUpdate(tx, userCoupons, {
-    where: and(eq(userCoupons.id, args.id), eq(userCoupons.status, 'used')),
-    set: {
-      // The cast is required: a bare CASE over string literals resolves to
-      // `text`, and PostgreSQL has no assignment cast from text to an enum.
-      status: sql`(case when ${userCoupons.validTo} >= ${args.now} then 'unused' else 'expired' end)::user_coupons_status`,
+  const rows = await tx
+    .update(userCoupons)
+    .set({
+      status: sql`(case when ${userCoupons.revokeOnRelease} then 'revoked' when ${userCoupons.validTo} >= ${args.now} then 'unused' else 'expired' end)::user_coupons_status`,
+      revokeOnRelease: false,
       usedAt: null,
       updatedAt: args.now,
-    },
-  });
+    })
+    .where(and(eq(userCoupons.id, args.id), eq(userCoupons.status, 'used')))
+    .returning({ templateId: userCoupons.templateId, status: userCoupons.status });
+  const row = rows[0];
+  if (row?.status === 'revoked')
+    await returnToSupply(tx, { templateId: row.templateId, now: args.now, count: 1 });
+  return { affected: rows.length, won: rows.length > 0 };
 }
 
-/**
- * Takes back unused gift and purchased coupons on a full refund, and returns each one's
- * unit to its template's supply — the inverse of `insertUserCoupon` +
- * `takeOneFromSupply` for a `gift_order` grant. One conditional `UPDATE`
- * decides which rows are this call's to revoke, so a replay revokes nothing
- * and returns nothing twice. A spent gift is left alone; so is one whose
- * template has since been deleted or whose supply is already full.
- */
+// Lock the matching wallet rows by updating them, including any currently
+// occupying another order. In either order of cancellation a source refund
+// can return the same grant's supply at most once.
+async function revokeEntitlements(tx: Tx, target: SQL | undefined, now: Date) {
+  if (!target) throw new Error('missing entitlement target');
+  const t = userCoupons;
+  const rows = await tx
+    .update(t)
+    .set({
+      status: sql`case when ${t.status} = 'used' then ${t.status} else 'revoked'::user_coupons_status end`,
+      revokeOnRelease: sql`${t.status} = 'used'`,
+      updatedAt: now,
+    })
+    .where(and(target, inArray(t.status, ['unused', 'used']), eq(t.revokeOnRelease, false)))
+    .returning({ templateId: t.templateId, status: t.status });
+  const counts = new Map<number, number>();
+  let revoked = 0;
+  for (const row of rows)
+    if (row.status === 'revoked') {
+      counts.set(row.templateId, (counts.get(row.templateId) ?? 0) + 1);
+      revoked++;
+    }
+  for (const [templateId, count] of [...counts].sort(([a], [b]) => a - b))
+    await returnToSupply(tx, { templateId, count, now });
+  return revoked;
+}
+
 export async function revokeOrderGiftCoupons(
   tx: Tx,
   args: { orderId: number; now: Date },
 ): Promise<number> {
-  const revoked = await tx
-    .update(userCoupons)
-    .set({ status: 'revoked', updatedAt: args.now })
-    .where(
-      and(
-        inArray(userCoupons.sourceKind, ['gift_order', 'purchase']),
-        eq(userCoupons.sourceOrderId, args.orderId),
-        eq(userCoupons.status, 'unused'),
-      ),
-    )
-    .returning({ templateId: userCoupons.templateId });
-  for (const row of revoked)
-    await returnOneToSupply(tx, { templateId: row.templateId, now: args.now });
-  return revoked.length;
+  return revokeEntitlements(
+    tx,
+    and(
+      inArray(userCoupons.sourceKind, ['gift_order', 'purchase']),
+      eq(userCoupons.sourceOrderId, args.orderId),
+    ),
+    args.now,
+  );
 }
 
 // A partial settlement takes back only units of the purchased coupon line,
@@ -869,20 +900,11 @@ export async function revokeOrderGiftCoupons(
 // the end of the line. Replaying the same balance is harmless.
 export async function revokePurchasedUnits(tx: Tx, orderItemId: number, keep: number, now: Date) {
   const t = userCoupons;
-  const revoked = await tx
-    .update(t)
-    .set({ status: 'revoked', updatedAt: now })
-    .where(
-      and(
-        eq(t.sourceKind, 'purchase'),
-        eq(t.sourceOrderItemId, orderItemId),
-        gt(t.sourceUnit, keep),
-        eq(t.status, 'unused'),
-      ),
-    )
-    .returning({ templateId: t.templateId });
-  for (const row of revoked.sort((a, b) => a.templateId - b.templateId))
-    await returnOneToSupply(tx, { templateId: row.templateId, now });
+  await revokeEntitlements(
+    tx,
+    and(eq(t.sourceKind, 'purchase'), eq(t.sourceOrderItemId, orderItemId), gt(t.sourceUnit, keep)),
+    now,
+  );
 }
 
 /**
@@ -906,25 +928,26 @@ export async function revokeGrantedCoupon(tx: Tx, args: { id: number; now: Date 
     .returning({ templateId: userCoupons.templateId });
   const row = revoked[0];
   if (!row) return 0;
-  await returnOneToSupply(tx, { templateId: row.templateId, now: args.now });
+  await returnToSupply(tx, { templateId: row.templateId, now: args.now, count: 1 });
   return 1;
 }
 
-/**
- * Give one unit back to a template's supply, the inverse of
- * `takeOneFromSupply`. Guarded, never a written-back count: an unlimited
- * template has no counter, and a full supply (a template since re-stocked by an
- * edit) is left full.
- */
-async function returnOneToSupply(tx: Tx, args: { templateId: number; now: Date }): Promise<void> {
-  await conditionalUpdate(tx, couponTemplates, {
+// Return the matching units to the same limited supply, settling any
+// overcommitment caused by a quota decrease before permitting new claims.
+async function returnToSupply(
+  tx: Tx,
+  args: { templateId: number; now: Date; count: number },
+): Promise<void> {
+  const t = couponTemplates;
+  await conditionalUpdate(tx, t, {
     where: and(
-      eq(couponTemplates.id, args.templateId),
-      eq(couponTemplates.isUnlimitedSupply, false),
-      sql`${couponTemplates.remainingCount} < ${couponTemplates.totalCount}`,
+      eq(t.id, args.templateId),
+      eq(t.isUnlimitedSupply, false),
+      or(gt(t.supplyDebt, 0), sql`${t.remainingCount} < ${t.totalCount}`),
     ),
     set: {
-      remainingCount: sql`${couponTemplates.remainingCount} + 1`,
+      supplyDebt: sql`greatest(0,${t.supplyDebt} - ${args.count})`,
+      remainingCount: sql`least(${t.totalCount},${t.remainingCount}::bigint + greatest(0,${args.count}::int - ${t.supplyDebt}))`,
       updatedAt: args.now,
     },
   });
@@ -1059,7 +1082,7 @@ export async function listOrderGiftCoupons(
 /** Every coupon this user could conceivably spend right now, newest first. Feeds the checkout picker. */
 export async function listSpendableUserCoupons(
   db: DbOrTx,
-  args: { userId: number; now: Date; limit: number },
+  args: { userId: number; now: Date; limit: number; beforeId?: number },
 ): Promise<UserCouponRow[]> {
   return db
     .select()
@@ -1069,10 +1092,11 @@ export async function listSpendableUserCoupons(
         eq(userCoupons.userId, args.userId),
         eq(userCoupons.status, 'unused'),
         lte(userCoupons.validFrom, args.now),
+        args.beforeId === undefined ? undefined : lt(userCoupons.id, args.beforeId),
         gte(userCoupons.validTo, args.now),
       ),
     )
-    .orderBy(desc(userCoupons.discountAmount), asc(userCoupons.validTo))
+    .orderBy(desc(userCoupons.id))
     .limit(args.limit);
 }
 

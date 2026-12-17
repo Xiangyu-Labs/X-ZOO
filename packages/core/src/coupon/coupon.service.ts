@@ -133,15 +133,15 @@ export async function adminUpdate(
     if (!current) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
 
     const values = templateValues(body);
+    values.supplyDebt = 0;
     if (!body.isUnlimitedSupply) {
-      const nextTotal = body.totalCount!;
-      const previousTotal = current.totalCount;
-      const previousRemaining = current.remainingCount;
-      values.remainingCount =
-        previousTotal === null || previousRemaining === null
-          ? // Was unlimited: the whole new supply is fresh.
-            nextTotal
-          : Math.max(0, Math.min(nextTotal, previousRemaining + (nextTotal - previousTotal)));
+      const claimed =
+        current.totalCount === null || current.remainingCount === null
+          ? 0
+          : current.totalCount - current.remainingCount + current.supplyDebt;
+      const net = body.totalCount! - claimed;
+      values.remainingCount = Math.max(0, net);
+      values.supplyDebt = Math.max(0, -net);
     }
     values.updatedAt = ctx.clock.now();
 
@@ -279,6 +279,11 @@ async function grantInTx(
 
   const now = ctx.clock.now();
   await repo.lockIssueSlots(tx, { templateId: template.id, userIds: sortedUserIds });
+  const latest = await repo.lockTemplate(tx, template.id);
+  if (!latest) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
+  template = latest;
+  if (template.validTo && template.validTo < now)
+    throw new DomainError('COUPON_CLAIM_WINDOW_CLOSED');
   const states = await repo.claimStatesForUsers(tx, {
     templateId: template.id,
     userIds: sortedUserIds,
@@ -587,31 +592,46 @@ export async function listApplicable(
     amount: Money.parse(line.amount),
   }));
 
-  const rows = await repo.listSpendableUserCoupons(ctx.db, { userId, now, limit: PICKER_LIMIT });
-  const terms = await repo.templateTermsFor(
-    ctx.db,
-    rows.map((r) => r.templateId),
-  );
+  // Bound memory, not the candidate set: even the last page can be the only
+  // page with an applicable coupon. Immutable descending ids make stable cursors.
+  let beforeId: number | undefined;
+  const items: ApplicableCoupon[] = [];
+  for (;;) {
+    const rows: repo.UserCouponRow[] = await repo.listSpendableUserCoupons(ctx.db, {
+      userId,
+      now,
+      limit: PICKER_LIMIT,
+      ...(beforeId === undefined ? {} : { beforeId }),
+    });
+    const terms = await repo.templateTermsFor(
+      ctx.db,
+      rows.map((r) => r.templateId),
+    );
 
-  const items: ApplicableCoupon[] = rows.map((row) => {
-    const applicability = termsOf(terms, row.templateId);
-    const outcome = quoteLines(couponTerms(row, applicability), lines);
-    return {
-      coupon: toUserCoupon(row, applicability),
-      usable: outcome.ok,
-      discount: (outcome.ok ? outcome.discount : Money.ZERO).toString(),
-      eligibleLineIndexes: outcome.eligibleLineIndexes,
-      reason: outcome.ok ? null : outcome.reason,
-    };
-  });
+    const page: ApplicableCoupon[] = rows.map((row) => {
+      const applicability = termsOf(terms, row.templateId);
+      const outcome = quoteLines(couponTerms(row, applicability), lines);
+      return {
+        coupon: toUserCoupon(row, applicability),
+        usable: outcome.ok,
+        discount: (outcome.ok ? outcome.discount : Money.ZERO).toString(),
+        eligibleLineIndexes: outcome.eligibleLineIndexes,
+        reason: outcome.ok ? null : outcome.reason,
+      };
+    });
 
-  // Best offer first; a coupon the shopper cannot use never outranks one they can.
-  items.sort((a, b) => {
-    if (a.usable !== b.usable) return a.usable ? -1 : 1;
-    const byDiscount = Money.parse(b.discount).compare(Money.parse(a.discount));
-    return byDiscount !== 0 ? byDiscount : Number(a.coupon.id) - Number(b.coupon.id);
-  });
+    items.push(...page);
+    // Best offer first; a coupon the shopper cannot use never outranks one they can.
+    items.sort((a, b) => {
+      if (a.usable !== b.usable) return a.usable ? -1 : 1;
+      const byDiscount = Money.parse(b.discount).compare(Money.parse(a.discount));
+      return byDiscount !== 0 ? byDiscount : Number(a.coupon.id) - Number(b.coupon.id);
+    });
 
+    if (items.length > PICKER_LIMIT) items.length = PICKER_LIMIT;
+    if (rows.length < PICKER_LIMIT) break;
+    beforeId = rows.at(-1)!.id;
+  }
   return { items, subtotal: Money.sum(lines.map((line) => line.amount)).toString() };
 }
 
@@ -770,8 +790,6 @@ export async function grantNewUser(tx: Tx, ctx: Ctx, userId: number): Promise<nu
   const templates = await repo.listIssuableByMode(tx, { mode: 'new_user', now });
   let granted = 0;
   for (const template of templates) {
-    const { nextSlot } = await repo.claimState(tx, { templateId: template.id, userId });
-    if (nextSlot > 1) continue; // already had one from this template
     const outcome = await issueOne(tx, ctx, {
       template,
       userId,
@@ -797,10 +815,14 @@ export async function quotePurchases(
   userId: number,
   quantities: Map<number, number>,
   now: Date,
-): Promise<Map<number, number[]>> {
+): Promise<Map<number, repo.PurchaseTerms[]>> {
   if (!quantities.size) return new Map();
   const links = await repo.purchaseLinks(db, [...quantities.keys()]);
-  const result = new Map<number, number[]>();
+  const result = new Map<number, repo.PurchaseTerms[]>();
+  const terms = await repo.templateTermsFor(
+    db,
+    links.map((link) => link.template.id),
+  );
   const counts = new Map<number, number>();
   const held = await repo.claimedCounts(db, {
     templateIds: [...new Set(links.map((link) => link.template.id))],
@@ -820,13 +842,30 @@ export async function quotePurchases(
         count + (held.get(template.id) ?? 0) > template.perUserLimit)
     )
       throw unavailable();
-    result.set(productId, [...(result.get(productId) ?? []), template.id]);
+
+    const applicability = terms.get(template.id);
+    if (!applicability || applicability.scope !== template.scope) throw unavailable();
+    result.set(productId, [
+      ...(result.get(productId) ?? []),
+      {
+        templateId: template.id,
+        name: template.name,
+        discountAmount: template.discountAmount,
+        minSpend: template.minSpend,
+        validityMode: template.validityMode,
+        validFrom: iso(template.validFrom),
+        validTo: iso(template.validTo),
+        validDays: template.validDays,
+        applicability,
+      },
+    ]);
   }
   if (result.size !== quantities.size) throw unavailable();
   return result;
 }
 
 interface Purchase {
+  terms: readonly repo.PurchaseTerms[];
   orderItemId: number;
   templateIds: readonly number[];
   firstUnit: number;
@@ -894,7 +933,10 @@ export async function grantOrderEntitlements(
     candidates.set(template.id, template);
   }
 
-  const units = new Map<number, { orderItemId: number; unit: number }[]>();
+  const units = new Map<
+    number,
+    { orderItemId: number; unit: number; terms: repo.PurchaseTerms }[]
+  >();
   const receipts = purchases.length
     ? await repo.purchaseReceipts(tx, input.orderId, input.userId)
     : [];
@@ -904,8 +946,11 @@ export async function grantOrderEntitlements(
     for (const templateId of new Set(line.templateIds)) {
       const todo = units.get(templateId) ?? [];
       for (let unit = line.firstUnit; unit < line.firstUnit + line.count; unit++) {
-        if (!proven.has(`${line.orderItemId}:${templateId}:${unit}`))
-          todo.push({ orderItemId: line.orderItemId, unit });
+        if (!proven.has(`${line.orderItemId}:${templateId}:${unit}`)) {
+          const terms = line.terms.find((term) => term.templateId === templateId);
+          if (!terms) unavailablePurchase(line.orderItemId);
+          todo.push({ orderItemId: line.orderItemId, unit, terms });
+        }
       }
       if (todo.length) units.set(templateId, todo);
     }
@@ -919,17 +964,53 @@ export async function grantOrderEntitlements(
       const purchased = await repo.lockTemplate(tx, templateId);
       if (!purchased || purchased.status !== 'active' || !isClaimWindowOpen(purchased, now))
         unavailablePurchase(todo[0]!.orderItemId);
-      for (const { orderItemId, unit } of todo) {
-        const receipt = await issueOne(tx, ctx, {
-          template: purchased,
-          userId: input.userId,
-          sourceKind: 'purchase',
-          sourceOrderId: input.orderId,
-          sourceOrderItemId: orderItemId,
-          sourceUnit: unit,
+
+      const state = await repo.claimState(tx, { templateId, userId: input.userId });
+      const failedLine = todo[0]!.orderItemId;
+      if (purchased.perUserLimit !== null && state.held + todo.length > purchased.perUserLimit)
+        unavailablePurchase(failedLine);
+      if (
+        !purchased.isUnlimitedSupply &&
+        !(await repo.takeManyFromSupply(tx, { templateId, count: todo.length, now })).won
+      )
+        unavailablePurchase(failedLine);
+      // Stay below the query parameter ceiling and require each receipt. A
+      // single conflicting slot rolls the whole sale back with its supply.
+      const chunk = 300;
+      for (let i = 0; i < todo.length; i += chunk) {
+        const batch = todo.slice(i, i + chunk);
+        const rows = batch.map(({ orderItemId, unit, terms }, j) => {
+          const window = windowForIssue(
+            {
+              ...terms,
+              validFrom: terms.validFrom === null ? null : new Date(terms.validFrom),
+              validTo: terms.validTo === null ? null : new Date(terms.validTo),
+            },
+            now,
+          );
+          if (!(window.to > window.from && window.to >= now)) unavailablePurchase(orderItemId);
+          return {
+            templateId,
+            userId: input.userId,
+            claimSlot: state.nextSlot + i + j,
+            sourceKind: 'purchase' as const,
+            sourceOrderId: input.orderId,
+            sourceOrderItemId: orderItemId,
+            sourceUnit: unit,
+            title: terms.name,
+            discountAmount: terms.discountAmount,
+            minSpend: terms.minSpend,
+            purchaseScope: terms.applicability,
+            status: 'unused' as const,
+            validFrom: window.from,
+            validTo: window.to,
+            createdAt: now,
+            updatedAt: now,
+          };
         });
-        if (receipt.kind !== 'issued') unavailablePurchase(orderItemId);
-        granted += 1;
+        const inserted = await repo.insertUserCoupons(tx, rows);
+        if (inserted.length !== rows.length) unavailablePurchase(failedLine);
+        granted += inserted.length;
       }
     }
     const template = candidates.get(templateId);
@@ -996,7 +1077,10 @@ async function issueOne(
     templateId: template.id,
     userId,
   });
-  if (template.perUserLimit !== null && held >= template.perUserLimit) {
+  if (
+    (input.sourceKind === 'gift_new_user' && slot > 1) ||
+    (template.perUserLimit !== null && held >= template.perUserLimit)
+  ) {
     return { kind: 'limit-reached' };
   }
 
@@ -1025,7 +1109,10 @@ async function issueOne(
 
   if (template.isUnlimitedSupply) return { kind: 'issued', coupon, remainingCount: null };
 
-  const { won } = await repo.takeOneFromSupply(tx, { templateId: template.id, now });
+  const { won, remainingCount } = await repo.takeOneFromSupply(tx, {
+    templateId: template.id,
+    now,
+  });
   if (!won) {
     // The row above must not survive a supply that turned out to be empty.
     // `claim` and `adminGrant` throw, which would roll it back anyway, but
@@ -1035,7 +1122,7 @@ async function issueOne(
     await repo.deleteUserCoupon(tx, coupon.id);
     return { kind: 'sold-out' };
   }
-  return { kind: 'issued', coupon, remainingCount: (template.remainingCount ?? 1) - 1 };
+  return { kind: 'issued', coupon, remainingCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,6 +1182,7 @@ function termsOf(terms: Map<number, repo.TemplateTerms>, templateId: number): re
 
 /** The wallet row supplies the money, the template supplies the applicability. */
 function couponTerms(row: repo.UserCouponRow, applicability: repo.TemplateTerms): CouponTerms {
+  applicability = row.purchaseScope ?? applicability;
   return {
     scope: applicability.scope,
     productIds: applicability.productIds,
@@ -1188,6 +1276,7 @@ function toDetail(
 }
 
 function toUserCoupon(row: repo.UserCouponRow, applicability: repo.TemplateTerms): UserCoupon {
+  applicability = row.purchaseScope ?? applicability;
   return {
     id: String(row.id),
     templateId: String(row.templateId),

@@ -235,6 +235,7 @@ describe('COUPON-007 — the last coupon, claimed by two people at once', () => 
     );
 
     expect(report.fulfilled).toHaveLength(supply);
+    expect(report.fulfilled.map((row) => row.remainingCount).sort()).toEqual([0, 1, 2, 3, 4]);
     expect(report.rejected).toHaveLength(userIds.length - supply);
     const row = await templateRow(templateId);
     expect(row.remainingCount).toBe(0);
@@ -359,7 +360,12 @@ describe('COUPON-008 — one user tapping 领取 twice', () => {
   });
 
   it('issues the new-user gift once when registration is retried concurrently', async () => {
-    await makeTemplate({ claimMode: 'new_user', totalCount: 100, remainingCount: 100 });
+    await makeTemplate({
+      claimMode: 'new_user',
+      totalCount: 100,
+      remainingCount: 100,
+      perUserLimit: null,
+    });
     const userId = await makeUser();
 
     const report = await runConcurrently(

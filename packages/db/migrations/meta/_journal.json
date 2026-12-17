@@ -281,6 +281,13 @@
       "when": 1797489800958,
       "tag": "0039_shipment_reporting",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797491798633,
+      "tag": "0040_coupon_entitlement_guard",
+      "breakpoints": true
     }
   ]
 }

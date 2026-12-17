@@ -257,6 +257,22 @@ export interface OrderItemSnapshot {
   volume?: string;
   /** The exact templates sold as a virtual coupon product, frozen at checkout. */
   purchasedCouponIds?: number[];
+  /** Transactional terms, independent from live availability and quota controls. */
+  purchasedTerms?: {
+    templateId: number;
+    name: string;
+    discountAmount: string;
+    minSpend: string;
+    validityMode: 'fixed_window' | 'days_after_claim';
+    validFrom: string | null;
+    validTo: string | null;
+    validDays: number | null;
+    applicability: {
+      scope: 'all_products' | 'categories' | 'products';
+      productIds: number[];
+      categoryIds: number[];
+    };
+  }[];
   /** Activity context, when `orders.kind <> 'normal'`. */
   activity?: { kind: 'groupbuy' | 'presale'; activityId: string; title: string };
   /** The 限时秒杀 that priced this line of an ordinary order (PROMO-004). */

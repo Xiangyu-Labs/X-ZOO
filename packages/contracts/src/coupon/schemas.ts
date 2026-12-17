@@ -149,7 +149,11 @@ export const couponTemplateForm = z
       if (!value.validTo) {
         ctx.addIssue({ code: 'custom', path: ['validTo'], message: '请选择有效期结束时间' });
       }
-      if (value.validFrom && value.validTo && value.validTo <= value.validFrom) {
+      if (
+        value.validFrom &&
+        value.validTo &&
+        Date.parse(value.validTo) <= Date.parse(value.validFrom)
+      ) {
         ctx.addIssue({ code: 'custom', path: ['validTo'], message: '结束时间必须晚于开始时间' });
       }
       if (value.validDays !== undefined) {
@@ -176,7 +180,11 @@ export const couponTemplateForm = z
       ctx.addIssue({ code: 'custom', path: ['totalCount'], message: '请填写发放数量' });
     }
 
-    if (value.claimFrom && value.claimTo && value.claimTo <= value.claimFrom) {
+    if (
+      value.claimFrom &&
+      value.claimTo &&
+      Date.parse(value.claimTo) <= Date.parse(value.claimFrom)
+    ) {
       ctx.addIssue({ code: 'custom', path: ['claimTo'], message: '领取结束时间必须晚于开始时间' });
     }
 

@@ -342,6 +342,39 @@ describe('admin templates', () => {
     expect(detail.remainingCount).toBe(0);
   });
 
+  it('settles outstanding commitments before reopening supply on revoke or resize', async () => {
+    const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 100, remainingCount: 2 });
+    const key = { id: String(id) };
+    await service.adminGrant(harness.ctx, key, { userIds: [String(await makeUser())] });
+    const [grant] = await harness.ctx.db.select().from(userCoupons);
+    await service.adminUpdate(harness.ctx, key, form({ totalCount: 2 }));
+    await service.adminRevokeUserCoupon(harness.ctx, { id: String(grant!.id) });
+    expect((await templateRow(id)).remainingCount).toBe(0);
+    expect(
+      (await service.adminUpdate(harness.ctx, key, form({ totalCount: 100 }))).remainingCount,
+    ).toBe(2);
+  });
+
+  it('orders use and claim periods by millisecond instants instead of offset spelling', () => {
+    const from = '2026-05-01T15:00:00.000Z';
+    const to = '2026-05-01T23:00:00+08:00';
+    const later = '2026-05-01T15:00:00.001Z';
+    const base = form({
+      validityMode: 'fixed_window',
+      validDays: undefined,
+      validFrom: to,
+      validTo: later,
+      claimFrom: to,
+      claimTo: later,
+    });
+    expect(couponTemplateForm.safeParse(base).success).toBe(true);
+    expect(couponTemplateForm.safeParse({ ...base, validFrom: from, validTo: to }).success).toBe(
+      false,
+    );
+    expect(couponTemplateForm.safeParse({ ...base, claimFrom: later, claimTo: to }).success).toBe(
+      false,
+    );
+  });
   it('gives an unlimited template a fresh supply when it is made limited', async () => {
     const id = await makeTemplate({
       isUnlimitedSupply: true,
@@ -398,6 +431,27 @@ describe('admin templates', () => {
 });
 
 describe('admin grants', () => {
+  it('refuses ended fixed windows for named users and filtered grants without consuming quota', async () => {
+    const id = await makeTemplate({
+      claimMode: 'admin_grant',
+      validityMode: 'fixed_window',
+      validDays: null,
+      validFrom: new Date('2026-01-01'),
+      validTo: new Date('2026-05-01'),
+    });
+    const userId = await makeUser();
+    await expectDomainError(
+      service.adminGrant(harness.ctx, { id: String(id) }, { userIds: [String(userId)] }),
+      'COUPON_CLAIM_WINDOW_CLOSED',
+    );
+    await expectDomainError(
+      service.adminGrantBatch(harness.ctx, { id: String(id) }, { filter: {} }),
+      'COUPON_CLAIM_WINDOW_CLOSED',
+    );
+    expect((await templateRow(id)).remainingCount).toBe(5);
+    expect(await harness.ctx.db.select().from(userCoupons)).toHaveLength(0);
+  });
+
   it('hands coupons to named users and reports what it did', async () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 10, remainingCount: 10 });
     const [a, b] = [await makeUser(), await makeUser()];
@@ -1043,6 +1097,36 @@ describe('listMine', () => {
 });
 
 describe('listApplicable', () => {
+  it('returns the best applicable coupon even past a page of higher face-value offers', async () => {
+    const userId = await makeUser();
+    const productId = await makeProduct();
+    const small = await makeTemplate({ discountAmount: '5.00' });
+    const large = await makeTemplate({
+      discountAmount: '50.00',
+      minSpend: '500.00',
+      perUserLimit: null,
+    });
+    const result = await service.claim(asUser(userId), { id: String(small) });
+    await harness.ctx.db.insert(userCoupons).values(
+      Array.from({ length: 103 }, (_, i) => ({
+        userId,
+        templateId: large,
+        sourceKind: 'claim' as const,
+        claimSlot: i + 1,
+        title: '门槛优惠券',
+        discountAmount: '50.00',
+        minSpend: '500.00',
+        validFrom: harness.clock.now(),
+        validTo: new Date('2026-09-01'),
+      })),
+    );
+    const { items } = await service.listApplicable(asUser(userId), {
+      lines: [{ productId: String(productId), categoryIds: [], amount: '100.00' }],
+    });
+    expect(items).toHaveLength(100);
+    expect(items[0]).toMatchObject({ usable: true, coupon: { id: result.coupon.id } });
+  });
+
   it('quotes every spendable coupon against the cart, best offer first', async () => {
     const userId = await makeUser();
     const productId = await makeProduct();
@@ -1471,6 +1555,45 @@ describe('listHeldNewUser', () => {
 describe('grantOrderGifts', () => {
   const grant = (input: service.OrderGiftInput) =>
     withTx(harness.ctx.db, (tx) => service.grantOrderGifts(tx, harness.ctx, input));
+
+  it.each([true, false])(
+    'preserves a spending order and never restores a refunded gift (refund first: %s)',
+    async (first) => {
+      const userId = await makeUser(),
+        orderId = await makeOrder(userId),
+        spendingOrder = await makeOrder(userId);
+      const id = await makeTemplate({ claimMode: 'order_gift' });
+      await grant({ userId, orderId, productIds: [], paidAmount: Money.parse('15.00') });
+      const [gift] = await harness.ctx.db.select().from(userCoupons);
+      const userCouponId = gift!.id;
+      await harness.ctx.withTx((tx) =>
+        service.redeem(tx, harness.ctx, { userId, userCouponId, orderId: spendingOrder }),
+      );
+      const revoke = () =>
+        harness.ctx.withTx((tx) => service.revokeOrderGifts(tx, harness.ctx, { orderId }));
+      if (first) {
+        await revoke();
+        expect((await harness.ctx.db.select().from(userCoupons))[0]).toMatchObject({
+          status: 'used',
+          revokeOnRelease: true,
+        });
+        expect((await templateRow(id)).remainingCount).toBe(4);
+      }
+      expect(
+        await harness.ctx.withTx((tx) =>
+          service.release(tx, harness.ctx, { userCouponId, orderId: spendingOrder }),
+        ),
+      ).toEqual({ released: true });
+      await revoke();
+      await revoke();
+      expect((await harness.ctx.db.select().from(userCoupons))[0]).toMatchObject({
+        status: 'revoked',
+        revokeOnRelease: false,
+        usedAt: null,
+      });
+      expect((await templateRow(id)).remainingCount).toBe(5);
+    },
+  );
 
   it('issues the coupons attached to the products bought', async () => {
     const productId = await makeProduct();
