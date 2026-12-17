@@ -1,6 +1,6 @@
 import { anonymousActor, createCtx, requestTraceId, type Ctx } from '@shop/core/kernel';
 import { handleEvent, verifyUrl, type OaWebhookResult } from '@shop/core/wechat-oa';
-import { getContainer, readWebhookBody, searchParamsToObject } from '../../../../../src/server';
+import { getContainer, readWebhookBody, wechatQuery } from '../../../../../src/server';
 
 /**
  * `/api/v1/webhooks/wechat-oa` — 公众号服务器配置 points here.
@@ -56,19 +56,16 @@ function respond(result: OaWebhookResult, contentType: string): Response {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const query = searchParamsToObject(new URL(request.url).searchParams) as Record<
-    string,
-    string | undefined
-  >;
+  const query = wechatQuery(request);
+  if (!query)
+    return respond({ status: 403, body: 'invalid signature' }, 'text/plain; charset=utf-8');
   const result = await verifyUrl(ctxFor(request, 'wechatOa.webhookVerify'), query);
   return respond(result, 'text/plain; charset=utf-8');
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const query = searchParamsToObject(new URL(request.url).searchParams) as Record<
-    string,
-    string | undefined
-  >;
+  const query = wechatQuery(request);
+  if (!query) return respond({ status: 403, body: 'invalid signature' }, 'text/xml; charset=utf-8');
   const body = await readWebhookBody(request);
   if (body === null) return tooLarge();
   const result = await handleEvent(ctxFor(request, 'wechatOa.webhookEvent'), { query, body });

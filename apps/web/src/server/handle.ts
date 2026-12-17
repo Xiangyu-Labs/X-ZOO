@@ -1,3 +1,4 @@
+import { jsonBodyLimit, readBoundedBody } from './webhook-body';
 import type { z } from 'zod';
 import type { AnyRouteDef, ClientPlatform, RouteDef } from '@shop/contracts/conventions';
 import {
@@ -290,13 +291,15 @@ export function handle<
     let parsedBody: unknown;
     let query: unknown;
 
-    // The cookie of a remembered session slides with the server session, so
-    // seven idle days means seven days since the last request, not since
-    // sign-in. Skipped when the route sets the cookie itself (logout).
+    // Redis still slides on every authenticated request. Only the browser's
+    // serialized /auth/me refresh may extend the cookie: ordinary late replies
+    // must never write an earlier account's bearer over a later login.
     let slideAdminCookie: string | null = null;
 
     const finish = (status: number, body: unknown): Response => {
       if (
+        status >= 200 &&
+        status < 300 &&
         slideAdminCookie !== null &&
         !cookies.some((cookie) => cookie.startsWith(`${ADMIN_COOKIE}=`))
       ) {
@@ -380,7 +383,8 @@ export function handle<
 
       let body: unknown;
       if (anyRoute.body) {
-        const text = await request.text();
+        const text = await readBoundedBody(request, jsonBodyLimit(anyRoute.id));
+        if (text === null) return fail(new DomainError('REQUEST_BODY_TOO_LARGE'));
         if (text.length === 0) {
           parsedBody = undefined;
         } else {
@@ -436,7 +440,12 @@ export function handle<
           remember: session.remember === true,
           ttlMs: session.ttlMs,
         });
-        if (maxAge !== undefined) {
+        if (maxAge !== undefined) headers.set('x-admin-remembered', '1');
+        if (
+          maxAge !== undefined &&
+          anyRoute.id === 'auth.adminMe' &&
+          request.headers.get('x-admin-renew') === '1'
+        ) {
           slideAdminCookie = serialiseCookie(ADMIN_COOKIE, token, {
             maxAge,
             path: '/',

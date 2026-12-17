@@ -210,6 +210,23 @@ describe('the admin notification stream', () => {
     await eventually(async () => (await subscriberConnections()) === before);
   });
 
+  it('leaves no slot or heartbeat for a request cancelled as the subscription starts', async () => {
+    const { token, adminId } = await signIn();
+    const abort = new AbortController();
+    const connecting = serveAdminNotificationStream(
+      new Request('https://shop.example/admin-api/notifications/stream', { signal: abort.signal }),
+      { token, adminId },
+      { keepaliveMs: KEEPALIVE_MS, maxPerAdmin: 1 },
+    );
+    abort.abort();
+    expect((await connecting).status).toBe(204);
+    expect(openAdminStreams(harness.redis, adminId)).toBe(0);
+    const next = await open(token, { keepaliveMs: KEEPALIVE_MS, maxPerAdmin: 1 });
+    expect(next.response.status).toBe(200);
+    next.abort.abort();
+    await next.ended.catch(() => undefined);
+  });
+
   it('refuses a stream beyond the per-admin cap with 429', async () => {
     const { token } = await signIn();
     const capped = { keepaliveMs: KEEPALIVE_MS, maxPerAdmin: 2 };

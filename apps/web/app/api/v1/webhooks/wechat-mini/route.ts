@@ -1,6 +1,6 @@
 import { anonymousActor, createCtx, requestTraceId, type Ctx } from '@shop/core/kernel';
 import { handleMiniPush, verifyMiniPushUrl, type MiniPushResult } from '@shop/core/wechat';
-import { getContainer, readWebhookBody, searchParamsToObject } from '../../../../../src/server';
+import { getContainer, readWebhookBody, wechatQuery } from '../../../../../src/server';
 
 /**
  * `/api/v1/webhooks/wechat-mini` — the mini program's 消息推送 (数据格式 JSON).
@@ -39,25 +39,20 @@ function respond(result: MiniPushResult): Response {
   });
 }
 
-function queryOf(request: Request): Record<string, string | undefined> {
-  return searchParamsToObject(new URL(request.url).searchParams) as Record<
-    string,
-    string | undefined
-  >;
-}
-
 export async function GET(request: Request): Promise<Response> {
-  return respond(
-    await verifyMiniPushUrl(ctxFor(request, 'wechat.miniWebhookVerify'), queryOf(request)),
-  );
+  const query = wechatQuery(request);
+  if (!query) return respond({ status: 403, body: 'invalid signature' });
+  return respond(await verifyMiniPushUrl(ctxFor(request, 'wechat.miniWebhookVerify'), query));
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const query = wechatQuery(request);
+  if (!query) return respond({ status: 403, body: 'invalid signature' });
   const body = await readWebhookBody(request);
   if (body === null) return tooLarge();
   return respond(
     await handleMiniPush(ctxFor(request, 'wechat.miniWebhookEvent'), {
-      query: queryOf(request),
+      query,
       body,
     }),
   );

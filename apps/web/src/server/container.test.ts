@@ -8,6 +8,8 @@ import {
   resetProcessOverrides,
   setContainer,
   webDbOptions,
+  WEB_REDIS_OPTIONS,
+  PRODUCER_REDIS_OPTIONS,
   type Container,
 } from './container';
 import type { Env } from './env';
@@ -66,6 +68,13 @@ describe('applyProcessOverrides', () => {
 });
 
 describe('webDbOptions', () => {
+  it('bounds commands separately and installs a database-side statement deadline', () => {
+    expect(webDbOptions(env, { warn: vi.fn() }).statementTimeoutMs).toBe(15_000);
+    expect(WEB_REDIS_OPTIONS.enableOfflineQueue).toBe(false);
+    expect(WEB_REDIS_OPTIONS.commandTimeout).toBeLessThan(2000);
+    expect(PRODUCER_REDIS_OPTIONS.commandTimeout).toBeGreaterThan(WEB_REDIS_OPTIONS.commandTimeout);
+    expect(PRODUCER_REDIS_OPTIONS.maxRetriesPerRequest).toBe(1);
+  });
   it('logs a connection the server ends outside a query, as the worker does', () => {
     const logger = { warn: vi.fn() };
     // `pg.Pool` connects lazily, so a pool on an unreachable URL is fine here.

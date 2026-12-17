@@ -43,6 +43,8 @@ export interface DbOptions {
    * process (see `createDb`). Default: `DB_POOL_ACQUIRE_TIMEOUT_MS`, else 5 s.
    */
   acquireTimeoutMs?: number;
+  /** Server-side per-statement limit for request pools. Maintenance and worker pools opt out. */
+  statementTimeoutMs?: number;
   /**
    * PostgreSQL's `idle_in_transaction_session_timeout`, sent as a connection
    * option: a session that sits inside an open transaction without running a
@@ -101,6 +103,9 @@ export function createDb(url: string, options: DbOptions = {}): DbHandle {
   const pool = new pg.Pool({
     connectionString: url,
     max: options.max ?? 10,
+    ...(options.statementTimeoutMs && options.statementTimeoutMs > 0
+      ? { statement_timeout: options.statementTimeoutMs }
+      : {}),
     ...(acquireTimeoutMs > 0 ? { connectionTimeoutMillis: acquireTimeoutMs } : {}),
     ...(idleInTransactionTimeoutMs > 0
       ? { idle_in_transaction_session_timeout: idleInTransactionTimeoutMs }

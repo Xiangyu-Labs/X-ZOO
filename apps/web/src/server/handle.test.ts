@@ -366,6 +366,30 @@ describe('input parsing', () => {
     expect(await body(response)).toEqual({ code: 'FAIL', message: '签名验证失败' });
   });
 
+  it('stops an oversized JSON stream before decoding it or calling the handler', async () => {
+    const run = vi.fn(async () => ({ ok: true }));
+    const POST = handle(bodyRoute, run, { container: container() });
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(128 * 1024));
+        if (pulled >= 10) controller.close();
+      },
+    });
+    const response = await POST(
+      new Request('https://shop.example/api/v1/things', {
+        method: 'POST',
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+    );
+    expect(response.status).toBe(413);
+    expect(await body(response)).toMatchObject({ code: 'REQUEST_BODY_TOO_LARGE' });
+    expect(run).not.toHaveBeenCalled();
+    expect(pulled).toBeLessThan(6);
+  });
+
   it('rejects a body that is not JSON', async () => {
     const POST = handle(bodyRoute, async () => ({ ok: true }), { container: container() });
     const response = await POST(
@@ -395,17 +419,59 @@ describe('authentication', () => {
     expect((await body(response)).code).toBe('AUTH_SESSION_EXPIRED');
   });
 
+  it('an old business reply finishing after login cannot replace the current cookie', async () => {
+    adminSessions.set('old', { ...superSession, remember: true, ttlMs: 1000 });
+    let ready!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const GET = handle(
+      adminRoute,
+      async () => {
+        ready();
+        await release;
+        return { ok: true };
+      },
+      { container: container() },
+    );
+    const reply = GET(
+      new Request('https://shop.example/admin-api/things', {
+        headers: { cookie: ADMIN_COOKIE + '=old', 'x-admin-renew': '1' },
+      }),
+    );
+    await started;
+    adminSessions.delete('old');
+    adminSessions.set('later', { ...superSession, remember: true, ttlMs: 1000 });
+    finish();
+    expect((await reply).headers.get('set-cookie')).toBeNull();
+    expect(
+      (
+        await GET(
+          new Request('https://shop.example/admin-api/things', {
+            headers: { cookie: ADMIN_COOKIE + '=old' },
+          }),
+        )
+      ).status,
+    ).toBe(401);
+  });
+
   it('AUTH-011 — slides the cookie of a remembered session with it, and leaves a browser-session one alone', async () => {
     adminSessions.set('remembered', {
       ...superSession,
       remember: true,
       ttlMs: 7 * 24 * 60 * 60 * 1000,
     });
-    const GET = handle(adminRoute, async () => ({ ok: true }), { container: container() });
+    const GET = handle({ ...adminRoute, id: 'auth.adminMe' }, async () => ({ ok: true }), {
+      container: container(),
+    });
 
     const remembered = await GET(
-      new Request('https://shop.example/admin-api/things', {
-        headers: { cookie: `${ADMIN_COOKIE}=remembered` },
+      new Request('https://shop.example/admin-api/auth/me', {
+        headers: { 'x-admin-renew': '1', cookie: `${ADMIN_COOKIE}=remembered` },
       }),
     );
     const cookie = remembered.headers.get('set-cookie') ?? '';
@@ -415,8 +481,8 @@ describe('authentication', () => {
     expect(cookie).toContain('HttpOnly');
 
     const plain = await GET(
-      new Request('https://shop.example/admin-api/things', {
-        headers: { cookie: `${ADMIN_COOKIE}=good-super` },
+      new Request('https://shop.example/admin-api/auth/me', {
+        headers: { 'x-admin-renew': '1', cookie: `${ADMIN_COOKIE}=good-super` },
       }),
     );
     expect(plain.headers.get('set-cookie')).toBeNull();

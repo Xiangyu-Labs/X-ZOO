@@ -57,16 +57,22 @@ export async function serveAdminNotificationStream(
   let unsubscribe: (() => Promise<void>) | null = null;
   let keepalive: ReturnType<typeof setInterval> | null = null;
   let closed = false;
+  let active: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const aborted = () => void cleanup(active);
+  const gone = () => new Response(null, { status: 204 });
+  if (request.signal.aborted) return gone();
 
   // Subscribe before building the response, so a refusal is an ordinary
   // status code rather than a stream that closes at once.
   let forward: (payload: string) => void = () => undefined;
   try {
     unsubscribe = await subscribeToAdmin(container.redis, adminId, (payload) => forward(payload), {
+      signal: request.signal,
       ...(options.maxPerAdmin === undefined ? {} : { maxPerAdmin: options.maxPerAdmin }),
       onError: (err) => container.logger.warn({ err, adminId }, 'notification stream redis error'),
     });
   } catch (error) {
+    if (request.signal.aborted) return gone();
     if (error instanceof AdminStreamLimitError) {
       container.logger.warn({ adminId }, 'notification stream refused: too many open');
       return refusal('RATE_LIMITED');
@@ -78,6 +84,8 @@ export async function serveAdminNotificationStream(
   async function cleanup(controller: ReadableStreamDefaultController<Uint8Array> | null) {
     if (closed) return;
     closed = true;
+    request.signal.removeEventListener('abort', aborted);
+    forward = () => undefined;
     if (keepalive) clearInterval(keepalive);
     if (unsubscribe) await unsubscribe().catch(() => undefined);
     try {
@@ -87,47 +95,68 @@ export async function serveAdminNotificationStream(
     }
   }
 
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      const send = (chunk: string): void => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(chunk));
-        } catch {
-          // The client went away between the check and the enqueue.
-          void cleanup(null);
+  if (request.signal.aborted) {
+    await cleanup(null);
+    return gone();
+  }
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        active = controller;
+        request.signal.addEventListener('abort', aborted, { once: true });
+        if (request.signal.aborted) {
+          aborted();
+          return;
         }
-      };
 
-      // Tells the browser to wait 5 s before reconnecting, and gives the
-      // proxy something to flush so the connection is established at once.
-      send(`retry: 5000\n\n`);
-
-      // The payload is already the JSON the bell parses; forwarding it
-      // verbatim is what keeps the bell and the inbox showing one thing.
-      forward = (payload) => send(`event: notification\ndata: ${payload}\n\n`);
-
-      keepalive = setInterval(() => {
-        void (async () => {
-          const current = await container.adminAuth.peek(token).catch(() => null);
-          if (!current || current.adminId !== adminId) {
-            container.logger.info({ adminId }, 'notification stream closed: session gone');
-            await cleanup(controller);
-            return;
+        const send = (chunk: string): void => {
+          if (closed) return;
+          try {
+            // A paused tab must not accumulate unbounded notifications. Reconnect and
+            // re-read the durable inbox instead of keeping a growing backlog here.
+            if ((controller.desiredSize ?? 0) <= 0 || chunk.length > 65536) {
+              void cleanup(controller);
+              return;
+            }
+            controller.enqueue(encoder.encode(chunk));
+          } catch {
+            // The client went away between the check and the enqueue.
+            void cleanup(null);
           }
-          send(': keepalive\n\n');
-        })();
-      }, options.keepaliveMs);
+        };
 
-      request.signal.addEventListener('abort', () => {
-        void cleanup(controller);
-      });
-    },
+        // Tells the browser to wait 5 s before reconnecting, and gives the
+        // proxy something to flush so the connection is established at once.
+        send(`retry: 5000\n\n`);
 
-    async cancel() {
-      await cleanup(null);
+        // The payload is already the JSON the bell parses; forwarding it
+        // verbatim is what keeps the bell and the inbox showing one thing.
+        forward = (payload) => send(`event: notification\ndata: ${payload}\n\n`);
+
+        let checking = false;
+        keepalive = setInterval(() => {
+          if (closed || checking) return;
+          checking = true;
+          void (async () => {
+            const current = await container.adminAuth.peek(token).catch(() => null);
+            if (!current || current.adminId !== adminId) {
+              container.logger.info({ adminId }, 'notification stream closed: session gone');
+              await cleanup(controller);
+              return;
+            }
+            send(': keepalive\n\n');
+          })().finally(() => {
+            checking = false;
+          });
+        }, options.keepaliveMs);
+      },
+
+      async cancel() {
+        await cleanup(null);
+      },
     },
-  });
+    { highWaterMark: 16 },
+  );
 
   return new Response(stream, {
     status: 200,

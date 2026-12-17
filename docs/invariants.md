@@ -868,7 +868,7 @@ The mini-program replays a request that met a 401 only as the account that sent 
 
 ### AUTH-011
 
-An admin session ends after eight idle hours, or seven idle days when 「记住登录状态」 was ticked; every request slides it, and a remembered session's cookie slides with it (a plain one is a browser-session cookie). The revoke index outlives the longest session. A session that ran out sends the admin to the login page with 「登录已过期，请重新登录」.
+An admin session ends after eight idle hours, or seven idle days when 「记住登录状态」 was ticked; each authenticated request slides the server TTL. A remembered session's cookie slides only on an explicit browser-serialized identity refresh (after activity, not an idle timer). A browser without origin-wide locks retains the original cookie lifetime instead. A plain cookie is a browser-session cookie. Ordinary replies, even if delayed, must not set a session cookie. The revoke index outlives the longest session. A session that ran out sends the admin to the login page with 「登录已过期，请重新登录」.
 
 - `packages/core/src/auth/admin-session.store.test.ts::admin session lifetimes > AUTH-011: a remembered session lives and slides seven days, a plain one eight hours`
 - `packages/core/src/auth/admin-session.store.test.ts::admin session lifetimes > AUTH-011: the revoke index outlives a remembered session whichever session slid it last`

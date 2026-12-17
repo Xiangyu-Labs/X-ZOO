@@ -81,22 +81,37 @@ export function resetProcessOverrides(): void {
 export function webDbOptions(env: Env, logger: Pick<Logger, 'warn'>): DbOptions {
   return {
     max: env.DB_POOL_MAX,
+    statementTimeoutMs: 15_000,
     onConnectionError: (err) => logger.warn({ err }, 'database connection ended outside a query'),
   };
 }
 
+// Only the worker / blocking clients wait indefinitely. HTTP requests and queue
+// producers have different command budgets and must never share the same backlog.
+export const WEB_REDIS_OPTIONS = {
+  maxRetriesPerRequest: 1,
+  commandTimeout: 1500,
+  connectTimeout: 1500,
+  enableReadyCheck: true,
+  enableOfflineQueue: false,
+  autoResendUnfulfilledCommands: false,
+};
+export const PRODUCER_REDIS_OPTIONS = {
+  maxRetriesPerRequest: 1,
+  commandTimeout: 5000,
+  connectTimeout: 3000,
+  enableReadyCheck: true,
+};
+
 export function buildContainer(env: Env = loadEnv()): Container {
   const logger = createLogger({ level: env.LOG_LEVEL, pretty: env.LOG_PRETTY });
   const dbHandle = createDb(env.DATABASE_URL, webDbOptions(env, logger));
-  const redis = new Redis(env.REDIS_URL, {
-    // BullMQ requires this, and a request that is waiting on Redis should fail
-    // fast rather than retry behind the user's back.
-    maxRetriesPerRequest: null,
-    enableReadyCheck: true,
-  });
+  const redis = new Redis(env.REDIS_URL, WEB_REDIS_OPTIONS);
+  const queueRedis = new Redis(env.REDIS_URL, PRODUCER_REDIS_OPTIONS);
+  queueRedis.on('error', (err) => logger.warn({ err }, 'queue connection error'));
   redis.on('error', (err) => logger.warn({ err }, 'redis connection error'));
   const clock = systemClock;
-  const queue = createBullQueue({ connection: redis, queueName: env.QUEUE_NAME });
+  const queue = createBullQueue({ connection: queueRedis, queueName: env.QUEUE_NAME });
   const storage = createLocalStorage({
     root: env.UPLOADS_DIR,
     publicPrefix: env.UPLOADS_PUBLIC_PREFIX,
@@ -118,8 +133,12 @@ export function buildContainer(env: Env = loadEnv()): Container {
     adminAuth: new AdminAuthService({ redis, db: dbHandle.db }),
     userSessions: new UserSessionService(),
     async close() {
-      await dbHandle.close();
-      redis.disconnect();
+      try {
+        await Promise.all([queue.close(), dbHandle.close()]);
+      } finally {
+        queueRedis.disconnect();
+        redis.disconnect();
+      }
     },
   };
 }

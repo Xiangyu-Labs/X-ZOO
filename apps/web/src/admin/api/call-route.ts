@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 
+import { sessionGeneration, sessionRequest } from './session-requests';
 import { getApiConfig } from './config';
 import type { AnyRouteDef, ResponseOf } from './contracts';
 import { ApiError, CLIENT_ERROR_CODES, toApiError } from './errors';
@@ -106,9 +107,10 @@ export async function callRoute<R extends AnyRouteDef>(
   else if (hasBody) init.body = JSON.stringify(input?.body);
   if (options.signal) init.signal = options.signal;
 
+  const generation = sessionGeneration();
   let response: Response;
   try {
-    response = await cfg.fetch(url, init);
+    response = await sessionRequest(cfg, route.id, url, init, generation);
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
       throw new ApiError({ status: 0, code: CLIENT_ERROR_CODES.aborted, message: '请求已取消' });
@@ -122,6 +124,13 @@ export async function callRoute<R extends AnyRouteDef>(
   }
 
   const payload = await readJson(response);
+  if (
+    route.id !== 'auth.adminLogin' &&
+    route.id !== 'auth.adminLogout' &&
+    generation !== sessionGeneration()
+  ) {
+    throw new ApiError({ status: 0, code: CLIENT_ERROR_CODES.aborted, message: '会话已切换' });
+  }
 
   if (!response.ok) {
     const error = toApiError(response.status, payload);

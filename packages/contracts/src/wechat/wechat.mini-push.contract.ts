@@ -1,3 +1,4 @@
+import { wechatVerifyQuery, wechatEventQuery } from '../_conventions/wechat-query';
 import { z } from 'zod';
 import { defineRoute } from '../_conventions/route';
 
@@ -34,12 +35,7 @@ export const wechatMiniWebhookVerify = defineRoute({
   auth: 'webhook',
   summary: '小程序消息推送地址校验',
   tags: ['wechat', 'webhook'],
-  query: z.object({
-    signature: z.string(),
-    timestamp: z.string(),
-    nonce: z.string(),
-    echostr: z.string(),
-  }),
+  query: wechatVerifyQuery,
   response: z.string(),
   examples: [
     {
@@ -65,15 +61,7 @@ export const wechatMiniWebhookEvent = defineRoute({
   auth: 'webhook',
   summary: '小程序消息推送（发货信息管理、内容安全）',
   tags: ['wechat', 'webhook'],
-  query: z.object({
-    signature: z.string(),
-    timestamp: z.string(),
-    nonce: z.string(),
-    /** 安全模式 / 兼容模式 only: signs the encrypted envelope. */
-    msg_signature: z.string().optional(),
-    encrypt_type: z.string().optional(),
-    openid: z.string().optional(),
-  }),
+  query: wechatEventQuery,
   response: z.string(),
   examples: [
     { name: 'recorded', query: CALLBACK_QUERY, response: 'success' },

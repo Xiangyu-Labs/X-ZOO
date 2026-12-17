@@ -5,6 +5,7 @@ import { Button, Result, Spin } from 'antd';
 import { useRouter } from 'next/navigation';
 import { createContext, use, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 
+import { SESSION_CHANGE } from '../api/session-requests';
 import { isSessionExpiry, loginUrl } from '../api/config';
 import { adminLogout, adminMe, type AdminIdentity } from '../api/contracts';
 import { errorMessage } from '../api/errors';
@@ -59,6 +60,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     staleTime: 5 * 60_000,
     call: { onUnauthorized: 'throw' },
   });
+
+  useEffect(() => {
+    const switched = (event: StorageEvent) => {
+      if (event.key !== SESSION_CHANGE) return;
+      queryClient.clear();
+      window.location.reload();
+    };
+    window.addEventListener('storage', switched);
+    return () => window.removeEventListener('storage', switched);
+  }, [queryClient]);
 
   const unauthenticated = me.isError && me.error.status === 401;
   const expired = me.isError && isSessionExpiry(me.error);

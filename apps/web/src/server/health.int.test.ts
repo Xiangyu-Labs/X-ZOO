@@ -1,3 +1,4 @@
+import { createDb } from '@shop/db';
 import { migrationManifest } from '@shop/db/history';
 import { beatWorker, workerHealth, stopWorkerBeat, SCHEDULE_CHECK_MS } from '@shop/core/kernel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,9 +6,9 @@ import { AdminAuthService, UserSessionService } from '@shop/core/auth';
 import { recordEffect } from '@shop/core/effects';
 import { createTestCtx, type TestCtx } from '@shop/testing';
 import { GET as readyz } from '../../app/api/v1/readyz/route';
-import { setContainer, type Container } from './container';
+import { webDbOptions, setContainer, type Container } from './container';
 import type { Env } from './env';
-import { EXPECTED_MIGRATIONS } from './health';
+import { readinessPayload, EXPECTED_MIGRATIONS } from './health';
 
 /**
  * `/api/v1/readyz` against a real PostgreSQL and Redis.
@@ -107,6 +108,19 @@ beforeEach(async () => {
 });
 
 describe('GET /api/v1/readyz', () => {
+  it('coalesces simultaneous checks and uses actual database statement timeouts', async () => {
+    const db = createDb(harness.db.url, webDbOptions(env, harness.ctx.logger));
+    try {
+      const setting = await db.pool.query('show statement_timeout');
+      expect(setting.rows[0]).toEqual({ statement_timeout: '15s' });
+      const first = readinessPayload(harness.ctx);
+      const next = readinessPayload(harness.ctx);
+      expect(first).toBe(next);
+      await expect(first).resolves.toMatchObject({ status: 'ok' });
+    } finally {
+      await db.close();
+    }
+  });
   it('is 200 with every check ok when the stack is whole', async () => {
     const { status, body } = await readyzResponse();
 

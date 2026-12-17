@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { boundedProbe } from './probe-budget';
+import { describe, expect, it, vi } from 'vitest';
 import { EXPECTED_MIGRATIONS, expectedMigrations } from './health';
 
 /**
@@ -32,4 +33,34 @@ describe('readiness / EXPECTED_MIGRATIONS', () => {
     const source = readFileSync(fileURLToPath(new URL('./health.ts', import.meta.url)), 'utf8');
     expect(source).not.toMatch(/EXPECTED_MIGRATIONS\s*=\s*\d/);
   });
+});
+
+it('shares one budget with the backlog and frees each slot only after its command finishes', async () => {
+  vi.useFakeTimers();
+  try {
+    const db = {};
+    const deadline = Date.now() + 2000;
+    let complete!: () => void;
+    const slow = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const blocked = boundedProbe(db, 'database', deadline, slow);
+    const expired = expect(blocked).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(2001);
+    await expired;
+    await expect(boundedProbe(db, 'database', Date.now() + 2000, slow)).rejects.toThrow(
+      'unavailable',
+    );
+    await expect(boundedProbe(db, 'backlog', deadline, slow)).rejects.toThrow('unavailable');
+    expect(slow).toHaveBeenCalledOnce();
+    complete();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(boundedProbe(db, 'database', Date.now() + 2000, async () => 1)).resolves.toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -118,7 +118,7 @@ function hubFor(redis: Redis, onError?: (error: unknown) => void): Hub {
   // are refused, so the hub duplicates the shared client rather than
   // borrowing it — the one mistake that turns a notification bell into an
   // outage of everything else that uses Redis.
-  const subscriber = redis.duplicate();
+  const subscriber = redis.duplicate({ enableOfflineQueue: true, commandTimeout: 5000 });
   const hub: Hub = { subscriber, channels: new Map(), onError };
   // A duplicated ioredis client does not inherit the source client's error
   // listeners; attach one so transient Redis blips do not crash the process.
@@ -152,8 +152,10 @@ export async function subscribeToAdmin(
   redis: Redis,
   adminId: number,
   onEvent: (raw: string) => void,
-  options: { maxPerAdmin?: number; onError?: (error: unknown) => void } = {},
+  options: { maxPerAdmin?: number; onError?: (error: unknown) => void; signal?: AbortSignal } = {},
 ): Promise<() => Promise<void>> {
+  const signal = options.signal;
+  if (signal?.aborted) throw new Error('subscription cancelled');
   const hub = hubFor(redis, options.onError);
   const channel = adminChannel(adminId);
   const max = options.maxPerAdmin ?? MAX_STREAMS_PER_ADMIN;
@@ -186,11 +188,23 @@ export async function subscribeToAdmin(
     await hub.subscriber.unsubscribe(channel).catch(() => undefined);
   }
 
+  let stop: (() => void) | undefined;
   try {
-    await mine.ready;
+    if (!signal) await mine.ready;
+    else
+      await Promise.race([
+        mine.ready,
+        new Promise<never>((_, reject) => {
+          stop = () => reject(new Error('subscription cancelled'));
+          signal.addEventListener('abort', stop, { once: true });
+          if (signal.aborted) stop();
+        }),
+      ]);
   } catch (error) {
     await release();
     throw error;
+  } finally {
+    if (stop) signal?.removeEventListener('abort', stop);
   }
   return release;
 }

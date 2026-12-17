@@ -11,7 +11,7 @@ export const errorBody = z.object({
 });
 export type ErrorBody = z.infer<typeof errorBody>;
 
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 429 | 500 | 502 | 503;
+export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 502 | 503;
 
 export interface ErrorSpec {
   status: ErrorStatus;
@@ -33,6 +33,7 @@ export function defineErrors<const T extends Record<string, ErrorSpec>>(specs: T
 
 /** Codes any route may return without listing them. */
 export const commonErrors = defineErrors({
+  REQUEST_BODY_TOO_LARGE: { status: 413, message: '提交的数据过大，请减少内容后重试' },
   UNAUTHENTICATED: { status: 401, message: '请先登录' },
   FORBIDDEN: { status: 403, message: '没有权限执行此操作' },
   NOT_FOUND: { status: 404, message: '资源不存在' },

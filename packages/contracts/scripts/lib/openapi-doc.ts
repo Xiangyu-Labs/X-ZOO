@@ -23,6 +23,7 @@ function statusesFor(route: AnyRouteDef): number[] {
     if (!spec) throw new Error(`${route.id}: unknown error code ${code}`);
     codes.add(spec.status);
   }
+  if (route.body) codes.add(413);
   codes.add(422); // every route validates its input
   if (
     route.auth !== 'public' &&

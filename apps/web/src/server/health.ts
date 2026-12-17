@@ -1,3 +1,4 @@
+import { boundedProbe } from './probe-budget';
 import { verifyHistory } from '@shop/db/history';
 import type { HealthPayload, ReadinessPayload } from '@shop/contracts/health/health.contract';
 import { effectsBacklogMs } from '@shop/core/effects';
@@ -67,29 +68,16 @@ function heartbeatMaxAgeMs(): number {
   return Number.isFinite(configured) ? configured : fallback;
 }
 
-/**
- * A probe that never answers is indistinguishable from one that answers
- * "down", and it costs a connection every time it is retried.
- */
-async function within<T>(promise: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error('timed out'));
-        }, READY_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+const probing = new WeakMap<object, WeakMap<object, Promise<ReadinessPayload>>>();
 
-async function settled(check: () => Promise<unknown>): Promise<'ok' | 'failed'> {
+async function settled(
+  dependency: object,
+  name: string,
+  deadline: number,
+  check: () => Promise<unknown>,
+): Promise<'ok' | 'failed'> {
   try {
-    await within(check());
+    await boundedProbe(dependency, name, deadline, check);
     return 'ok';
   } catch {
     return 'failed';
@@ -108,18 +96,31 @@ async function settled(check: () => Promise<unknown>): Promise<'ok' | 'failed'> 
  * name. This endpoint is reachable by anyone who can reach the site, so what it
  * says has to be safe for all of them (OPS-003).
  */
-export async function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
+export function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
+  let perRedis = probing.get(ctx.db);
+  if (!perRedis) {
+    perRedis = new WeakMap();
+    probing.set(ctx.db, perRedis);
+  }
+  const running = perRedis.get(ctx.redis);
+  if (running) return running;
+  const next = probe(ctx, Date.now() + READY_TIMEOUT_MS).finally(() => perRedis.delete(ctx.redis));
+  perRedis.set(ctx.redis, next);
+  return next;
+}
+
+async function probe(ctx: Ctx, deadline: number): Promise<ReadinessPayload> {
   // Plain strings rather than drizzle's `sql` template: `apps/web` does not
   // depend on `drizzle-orm` — CONVENTIONS keeps Drizzle behind `*.repo.ts` —
   // and there is nothing to interpolate here. Two fixed literals need no
   // query builder and buy the app no new dependency.
   const [database, redis, migrations, worker] = await Promise.all([
-    settled(() => ctx.db.execute('select 1')),
-    settled(() => ctx.redis.ping()),
+    settled(ctx.db, 'database', deadline, () => ctx.db.execute('select 1')),
+    settled(ctx.redis, 'redis', deadline, () => ctx.redis.ping()),
     // Additive rollback is safe only for a true prefix, not a different
     // branch with as many rows. SQL and journal times are sealed together.
-    settled(() => verifyHistory(ctx.db, 'ready')),
-    settled(async () => {
+    settled(ctx.db, 'migrations', deadline, () => verifyHistory(ctx.db, 'ready')),
+    settled(ctx.redis, 'worker', deadline, async () => {
       const health = workerHealth(
         process.env.QUEUE_NAME ?? 'shop',
         process.env.APP_VERSION ?? 'dev',
@@ -141,7 +142,7 @@ export async function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
   if (Object.values(checks).some((value) => value !== 'ok')) {
     throw new DomainError('HEALTH_NOT_READY', { details: { checks } });
   }
-  const backlog = await effectsBacklog(ctx);
+  const backlog = await effectsBacklog(ctx, deadline);
   return {
     status: 'ok',
     time: ctx.clock.now().toISOString(),
@@ -161,9 +162,10 @@ export async function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
  */
 async function effectsBacklog(
   ctx: Ctx,
+  deadline: number,
 ): Promise<{ effectsOldestDueSeconds: number | null } | undefined> {
   try {
-    const ms = await within(effectsBacklogMs(ctx));
+    const ms = await boundedProbe(ctx.db, 'backlog', deadline, () => effectsBacklogMs(ctx));
     return { effectsOldestDueSeconds: ms === null ? null : Math.floor(ms / 1000) };
   } catch {
     return undefined;
