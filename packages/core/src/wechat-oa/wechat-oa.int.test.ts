@@ -17,6 +17,7 @@ import { wechatOaConfig } from '../system';
 import { resetWechatTokenFlight, wechatConfig } from '../wechat';
 import { encryptMessage, signatureOf } from './wechat-oa.crypto';
 import { startFakeOaServer, type FakeOaServer } from '@shop/testing/wechat';
+import { parseMaterialPage } from './wechat-oa.client';
 import * as media from './wechat-oa.media.service';
 import * as menu from './wechat-oa.menu.service';
 import * as qrcode from './wechat-oa.qrcode.service';
@@ -1015,10 +1016,85 @@ describe('the material library', () => {
     oa.material.delete(ours.mediaId);
 
     const result = await media.sync(ctx());
-    expect(result).toEqual({ removed: 1, added: 1, unchanged: 0 });
+    expect(result).toEqual({ removed: 0, added: 1, unchanged: 0, review: 1, pending: false });
 
     const listed = await media.list(ctx(), { page: 1, pageSize: 20 });
-    expect(listed.items.map((item) => item.mediaId)).toEqual(['PERM_FROM_MP']);
+    expect(listed.items.map((item) => item.mediaId)).toEqual(['PERM_FROM_MP', ours.mediaId]);
+    expect(listed.items[1]).toMatchObject({ reviewRequired: true, attachmentId });
+    expect(await reply.canSendMedia(ctx(), 'image', { mediaId: ours.mediaId })).toBe(false);
+    oa.addMaterial({ mediaId: ours.mediaId, kind: 'image', url: null });
+    await media.sync(ctx());
+    expect(await media.list(ctx(), { page: 1, pageSize: 20, permanentOnly: 'true' })).toMatchObject(
+      { total: 2 },
+    );
+    expect(await reply.canSendMedia(ctx(), 'image', { mediaId: ours.mediaId })).toBe(true);
+  });
+
+  it('preserves links across bounded continuations and keeps later uploads out of a missing set', async () => {
+    const old = await media.upload(ctx(), {
+      attachmentId: await seedAttachment(),
+      kind: 'image',
+      isPermanent: true,
+    });
+    const saved = oa.material.get(old.mediaId)!;
+    oa.material.delete(old.mediaId);
+    for (let i = 0; i < 1001; i++) oa.addMaterial({ mediaId: `MP-${i}`, kind: 'image', url: null });
+    oa.addMaterial(saved);
+    const part = await media.sync(ctx());
+    expect(part).toMatchObject({ pending: true, added: 100, removed: 0, review: 0 });
+    expect(await reply.canSendMedia(ctx(), 'image', { mediaId: old.mediaId })).toBe(true);
+    const late = await media.upload(ctx(), {
+      attachmentId: await seedAttachment(),
+      kind: 'image',
+      isPermanent: true,
+    });
+    oa.material.delete(late.mediaId);
+    let last = part;
+    for (let i = 0; last.pending && i < 12; i++) last = await media.sync(ctx());
+    expect(last).toMatchObject({ pending: false, review: 0, removed: 0 });
+    expect(await reply.canSendMedia(ctx(), 'image', { mediaId: late.mediaId })).toBe(true);
+    expect(await media.list(ctx(), { page: 1, pageSize: 20, keyword: old.mediaId })).toMatchObject({
+      items: [{ attachmentId: old.attachmentId }],
+    });
+  }, 120000);
+
+  it('requires an account-bound permanent handle of the correct type for a saved rule', async () => {
+    const useful = await media.upload(ctx(), {
+      attachmentId: await seedAttachment(),
+      kind: 'image',
+      isPermanent: true,
+    });
+    const temporary = await media.upload(ctx(), {
+      attachmentId: await seedAttachment(),
+      kind: 'image',
+      isPermanent: false,
+    });
+    const rule = { mediaId: useful.mediaId };
+    expect(await reply.canSendMedia(ctx(), 'image', rule)).toBe(true);
+    expect(await reply.canSendMedia(ctx(), 'voice', rule)).toBe(false);
+    expect(await reply.canSendMedia(ctx(), 'image', rule, 'another-app')).toBe(false);
+    for (const ms of [-1, 0, 1]) {
+      harness.clock.set(new Date(Date.parse(temporary.expiresAt!) + ms).toISOString());
+      await expect(
+        reply.validateSavedReply(ctx(), 'image', { mediaId: temporary.mediaId }),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      expect(
+        await media.list(ctx(), { page: 1, pageSize: 20, permanentOnly: 'true' }),
+      ).toMatchObject({ total: 1 });
+    }
+  });
+
+  it('does not infer absence from an inconsistent material response', () => {
+    const one = { media_id: 'MP' };
+    for (const payload of [
+      { item: [one] },
+      { total_count: 1 },
+      { total_count: 2, item_count: 1, item: [one] },
+      { total_count: 1, item_count: 1, item: [{}] },
+    ]) {
+      expect(parseMaterialPage(payload, 0, 20).total).toBeNull();
+    }
+    expect(parseMaterialPage({ total_count: 1, item_count: 1, item: [one] }, 0, 20).total).toBe(1);
   });
 
   it('drops our row when WeChat has already forgotten the handle', async () => {

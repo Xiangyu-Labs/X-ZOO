@@ -278,5 +278,10 @@
     "tag": "0055_legacy_reservations_and_reference_indexes",
     "when": 1797500536004,
     "hash": "688f75d1b835cd6cdee66a00422c6bcbf880845f40af1054634c31d5b5531227"
+  },
+  {
+    "tag": "0056_oa_material_scopes",
+    "when": 1797507053446,
+    "hash": "33b57a2a8244cddc54bd4ae023c587d703b17ae1b398bf48c07724f96c825414"
   }
 ]

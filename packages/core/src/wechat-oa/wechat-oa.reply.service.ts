@@ -12,6 +12,7 @@ import { requirePermission } from '../auth/rbac';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId } from '../kernel/ids';
+import { oaCredentials } from './wechat-oa.credentials';
 import { wechatOaPermissions } from './permissions';
 import * as repo from './wechat-oa.repo';
 
@@ -63,6 +64,31 @@ export function validateReplyPayload(
   }
 }
 
+export async function canSendMedia(
+  ctx: Ctx,
+  kind: WechatReplyType,
+  payload: WechatReplyPayload,
+  appId?: string,
+): Promise<boolean> {
+  if (kind !== 'image' && kind !== 'voice' && kind !== 'video') return true;
+  return repo.replyMedium(
+    ctx.db,
+    appId ?? (await oaCredentials(ctx)).appId,
+    kind,
+    payload.mediaId ?? '',
+  );
+}
+
+export async function validateSavedReply(
+  ctx: Ctx,
+  kind: WechatReplyType,
+  payload: WechatReplyPayload,
+) {
+  validateReplyPayload(kind, payload);
+  if (!(await canSendMedia(ctx, kind, payload)))
+    throw new DomainError('VALIDATION_FAILED', { message: '请选择当前公众号可用的同类永久素材' });
+}
+
 export async function list(
   ctx: Ctx,
   query: WechatAutoReplyListQuery,
@@ -87,7 +113,7 @@ export async function detail(ctx: Ctx, params: { id: string }): Promise<WechatAu
 
 export async function create(ctx: Ctx, body: WechatAutoReplyForm): Promise<WechatAutoReply> {
   requirePermission(ctx, wechatOaPermissions['reply:write']);
-  validateReplyPayload(body.replyType, body.payload);
+  await validateSavedReply(ctx, body.replyType, body.payload);
   await assertFree(ctx, body);
 
   try {
@@ -112,7 +138,7 @@ export async function update(
   body: WechatAutoReplyForm,
 ): Promise<WechatAutoReply> {
   requirePermission(ctx, wechatOaPermissions['reply:write']);
-  validateReplyPayload(body.replyType, body.payload);
+  await validateSavedReply(ctx, body.replyType, body.payload);
   const id = fromId(params.id);
   const existing = await repo.findReply(ctx.db, id);
   if (!existing) throw new DomainError('WECHAT_OA_REPLY_NOT_FOUND');
@@ -143,6 +169,11 @@ export async function setStatus(
 ): Promise<WechatAutoReply> {
   requirePermission(ctx, wechatOaPermissions['reply:write']);
   const id = fromId(params.id);
+  if (body.isEnabled) {
+    const rule = await repo.findReply(ctx.db, id);
+    if (!rule) throw new DomainError('WECHAT_OA_REPLY_NOT_FOUND');
+    await validateSavedReply(ctx, rule.replyType, rule.payload as WechatReplyPayload);
+  }
   const { affected } = await repo.updateReply(ctx.db, id, {
     isEnabled: body.isEnabled,
     now: ctx.clock.now(),

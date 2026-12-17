@@ -19,7 +19,7 @@ import { fromId, toId, toIdOrNull } from '../kernel/ids';
 import { wechatOaPermissions } from './permissions';
 import { createQrcode as createRemoteQrcode, qrcodeImageUrl } from './wechat-oa.client';
 import { requireOaCredentials } from './wechat-oa.credentials';
-import { validateReplyPayload } from './wechat-oa.reply.service';
+import { validateSavedReply } from './wechat-oa.reply.service';
 import * as repo from './wechat-oa.repo';
 
 /**
@@ -196,7 +196,7 @@ export async function create(ctx: Ctx, body: WechatQrcodeForm): Promise<WechatQr
   await requireOaCredentials(ctx);
 
   if (body.replyType !== undefined) {
-    validateReplyPayload(body.replyType, body.replyPayload ?? {});
+    await validateSavedReply(ctx, body.replyType, body.replyPayload ?? {});
   }
   if (body.categoryId !== undefined) {
     const category = await repo.findQrcodeCategory(ctx.db, fromId(body.categoryId));
@@ -258,7 +258,7 @@ export async function update(
   if (!existing) throw new DomainError('WECHAT_OA_QRCODE_NOT_FOUND');
 
   if (body.replyType !== undefined) {
-    validateReplyPayload(body.replyType, body.replyPayload ?? {});
+    await validateSavedReply(ctx, body.replyType, body.replyPayload ?? {});
   }
   if (body.categoryId !== undefined) {
     const category = await repo.findQrcodeCategory(ctx.db, fromId(body.categoryId));
@@ -283,6 +283,15 @@ export async function setStatus(
 ): Promise<WechatQrcode> {
   requirePermission(ctx, wechatOaPermissions['qrcode:write']);
   const id = fromId(params.id);
+  if (body.status === 'active') {
+    const previous = await repo.findQrcode(ctx.db, id);
+    if (previous?.replyType)
+      await validateSavedReply(
+        ctx,
+        previous.replyType,
+        (previous.replyPayload ?? {}) as WechatReplyPayload,
+      );
+  }
   const { affected } = await repo.updateQrcode(ctx.db, id, {
     status: body.status,
     now: ctx.clock.now(),

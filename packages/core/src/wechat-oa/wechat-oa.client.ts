@@ -39,8 +39,13 @@ export function expectOk<T extends Envelope>(ctx: Pick<Ctx, 'logger'>, result: T
   return result;
 }
 
-async function oaCall<T extends Envelope>(ctx: Ctx, req: WechatCall, what: string): Promise<T> {
-  const result = await getWechatClient(ctx).call<T>('oa', req);
+async function oaCall<T extends Envelope>(
+  ctx: Ctx,
+  req: WechatCall,
+  what: string,
+  client: WechatCoreClient = getWechatClient(ctx),
+): Promise<T> {
+  const result = await client.call<T>('oa', req);
   return expectOk(ctx, result, what);
 }
 
@@ -187,6 +192,7 @@ export interface UploadedMedium {
  */
 export async function uploadMedium(
   ctx: Ctx,
+  client: WechatCoreClient,
   args: {
     kind: 'image' | 'voice' | 'video' | 'thumb';
     bytes: Uint8Array;
@@ -195,7 +201,7 @@ export async function uploadMedium(
     isPermanent: boolean;
   },
 ): Promise<UploadedMedium> {
-  const parsed = await getWechatClient(ctx).upload<
+  const parsed = await client.upload<
     Envelope & { media_id?: string; url?: string; thumb_media_id?: string }
   >('oa', {
     path: args.isPermanent ? '/cgi-bin/material/add_material' : '/cgi-bin/media/upload',
@@ -217,11 +223,16 @@ export async function uploadMedium(
   return { mediaId, url: parsed.url ?? null };
 }
 
-export async function deleteRemoteMedium(ctx: Ctx, mediaId: string): Promise<void> {
+export async function deleteRemoteMedium(
+  ctx: Ctx,
+  client: WechatCoreClient,
+  mediaId: string,
+): Promise<void> {
   await oaCall(
     ctx,
     { method: 'POST', path: '/cgi-bin/material/del_material', body: { media_id: mediaId } },
     '删除素材',
+    client,
   );
 }
 
@@ -234,11 +245,13 @@ export interface RemoteMaterial {
 /** One page of permanent material of one kind. WeChat caps `count` at 20. */
 export async function listRemoteMaterial(
   ctx: Ctx,
+  client: WechatCoreClient,
   args: { kind: 'image' | 'voice' | 'video' | 'news'; offset: number; count: number },
-): Promise<{ items: RemoteMaterial[]; total: number }> {
+): Promise<{ items: RemoteMaterial[]; total: number | null }> {
   const result = await oaCall<
     Envelope & {
       total_count?: number;
+      item_count?: number;
       item?: { media_id?: string; url?: string; update_time?: number }[];
     }
   >(
@@ -249,19 +262,44 @@ export async function listRemoteMaterial(
       body: { type: args.kind, offset: args.offset, count: Math.min(args.count, 20) },
     },
     '读取素材列表',
+    client,
   );
-  return {
-    items: (result.item ?? [])
-      .filter((item): item is { media_id: string; url?: string; update_time?: number } =>
-        Boolean(item.media_id),
-      )
-      .map((item) => ({
-        mediaId: item.media_id,
-        url: item.url ?? null,
-        updateTime: item.update_time ?? null,
-      })),
-    total: result.total_count ?? 0,
-  };
+  return parseMaterialPage(result, args.offset, args.count);
+}
+
+/** Useful additions survive an incomplete response. Null total forbids inference of absence. */
+export function parseMaterialPage(
+  result: {
+    total_count?: number;
+    item_count?: number;
+    item?: { media_id?: string; url?: string; update_time?: number }[];
+  },
+  offset: number,
+  count: number,
+): { items: RemoteMaterial[]; total: number | null } {
+  const raw = Array.isArray(result.item) ? result.item : [];
+  const items = raw.slice(0, count).flatMap((entry) => {
+    const mediaId = entry?.media_id;
+    if (typeof mediaId !== 'string' || !mediaId.trim() || mediaId.length > 128) return [];
+    return [
+      {
+        mediaId,
+        url: typeof entry.url === 'string' ? entry.url : null,
+        updateTime: typeof entry.update_time === 'number' ? entry.update_time : null,
+      },
+    ];
+  });
+  const total = result.total_count;
+  const complete =
+    Array.isArray(result.item) &&
+    total !== undefined &&
+    Number.isSafeInteger(total) &&
+    total >= offset &&
+    total <= 2147483647 &&
+    result.item_count === raw.length &&
+    items.length === raw.length &&
+    items.length === Math.min(total - offset, count);
+  return { items, total: complete ? total : null };
 }
 
 // ---------------------------------------------------------------------------

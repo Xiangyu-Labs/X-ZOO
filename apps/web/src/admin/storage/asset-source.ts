@@ -76,7 +76,7 @@ export function createStorageAssetSource(): AssetSource {
         { query: categoryId ? { categoryId } : {} },
         file,
       );
-      return toAssetItem(result.attachment);
+      return { ...toAssetItem(result.attachment), deduped: result.deduped };
     },
 
     async remove(ids) {

@@ -123,6 +123,67 @@ describe('an admin without the whole material library', () => {
     };
   };
 
+  it('offers reused files from other folders and retries only failed entries in order', async () => {
+    const stub = createStubAssetSource(3);
+    const choose = vi.fn();
+    const attempts: string[] = [];
+    const source: AssetSource = {
+      ...stub,
+      listAssets: vi.fn(stub.listAssets),
+      upload: async (file) => {
+        attempts.push(file.name);
+        if (file.name === 'b.png' && attempts.length === 2) throw new Error('offline');
+        return {
+          id: file.name,
+          url: '/uploads/' + file.name,
+          mime: file.type,
+          name: file.name,
+          size: file.size,
+          deduped: file.name === 'c.png',
+        };
+      },
+    };
+    renderAdmin(
+      <AssetSourceProvider source={source}>
+        <AssetPicker open onClose={() => {}} onSelect={choose} />
+      </AssetSourceProvider>,
+    );
+    await waitFor(() => expect(source.listAssets).toHaveBeenCalled());
+    const files = ['a.png', 'b.png', 'c.png'].map(
+      (name) => new File(['x'], name, { type: 'image/png' }),
+    );
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files } });
+    const retry = await screen.findByRole('button', { name: /仅重试失败项/ });
+    await waitFor(() => expect(retry).not.toBeDisabled());
+    expect(attempts).toEqual(['a.png', 'b.png', 'c.png']);
+    expect(source.listAssets).toHaveBeenCalledTimes(2);
+    const results = screen.getByLabelText('本次上传');
+    expect(results).toHaveTextContent('c.png：复用');
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(attempts).toEqual(['a.png', 'b.png', 'c.png', 'b.png']);
+    fireEvent.click(within(results).getAllByRole('button', { name: /选择此素材/ })[2]!);
+    fireEvent.click(screen.getByRole('button', { name: /确\s*定/ }));
+    expect(choose).toHaveBeenCalledWith([expect.objectContaining({ id: 'c.png' })]);
+  });
+
+  it.each([
+    ['audio/mpeg,audio/amr', 'audio'],
+    ['video/mp4', 'video'],
+    ['image/*', 'image'],
+  ] as const)('filters by %s', async (accept, kind) => {
+    const stub = createStubAssetSource(1);
+    const source: AssetSource = { ...stub, listAssets: vi.fn(stub.listAssets) };
+    renderAdmin(
+      <AssetSourceProvider source={source}>
+        <AssetPicker accept={accept} open onClose={() => {}} onSelect={() => {}} />
+      </AssetSourceProvider>,
+    );
+    await waitFor(() =>
+      expect(source.listAssets).toHaveBeenCalledWith(expect.objectContaining({ kind })),
+    );
+  });
+
   it('browses without folders or upload when it may only read files', async () => {
     const source = permissioned();
     renderAdmin(

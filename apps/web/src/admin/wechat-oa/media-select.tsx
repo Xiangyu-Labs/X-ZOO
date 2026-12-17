@@ -37,23 +37,29 @@ export function MediaSelect({ kind, value, onChange, disabled = false }: MediaSe
     query: {
       page: 1,
       pageSize: 50,
+      permanentOnly: 'true',
       kind,
       ...(term === '' ? {} : { keyword: term }),
     },
   });
-  const items = list.data?.items ?? [];
+  const items = (list.data?.items ?? []).filter(
+    (item) => item.isPermanent && !item.expiresAt && !item.reviewRequired,
+  );
 
   // Where the current value's name and preview come from, even when it is not
   // in the page the search is showing.
   const selectedLookup = useRouteQuery(
     wechatOaMediaList,
-    { query: { page: 1, pageSize: 10, kind, keyword: value ?? '' } },
+    { query: { page: 1, pageSize: 10, kind, permanentOnly: 'true', keyword: value ?? '' } },
     { enabled: value !== undefined, presentError: false },
   );
   const selected =
     value === undefined
       ? undefined
-      : selectedLookup.data?.items.find((item) => item.mediaId === value);
+      : selectedLookup.data?.items.find(
+          (item) =>
+            item.mediaId === value && item.isPermanent && !item.expiresAt && !item.reviewRequired,
+        );
   const missing =
     value !== undefined && selectedLookup.data !== undefined && selected === undefined;
 
@@ -79,7 +85,7 @@ export function MediaSelect({ kind, value, onChange, disabled = false }: MediaSe
         notFoundContent={
           list.isPending ? null : list.isError ? '素材加载失败，请重新输入以重试' : '没有匹配的素材'
         }
-        placeholder="搜索并选择已上传到微信的素材"
+        placeholder="搜索并选择已上传到微信的永久素材"
         style={{ width: '100%' }}
         options={visible.map((item) => ({
           value: item.mediaId,
@@ -90,7 +96,7 @@ export function MediaSelect({ kind, value, onChange, disabled = false }: MediaSe
           asset WeChat has already expired, and the reply would fail silently. */}
       {missing ? (
         <Typography.Text type="warning">
-          素材 {value} 不在当前素材库里，可能已过期，建议重新选择。
+          素材 {value} 不可用，请选择当前公众号的永久素材。
         </Typography.Text>
       ) : null}
       {selected?.url ? (

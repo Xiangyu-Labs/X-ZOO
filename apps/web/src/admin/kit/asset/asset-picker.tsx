@@ -1,7 +1,7 @@
 'use client';
 
 import { CheckOutlined, InboxOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App,
   Button,
@@ -108,6 +108,13 @@ export function selectRange(
  * Talks to an `AssetSource`, not to routes directly, so it works today against
  * the in-memory stub and unchanged against the real storage API.
  */
+interface BatchFile {
+  file: File;
+  folder: string | undefined;
+  saved?: { item: AssetItem; reused: boolean };
+  error?: string;
+}
+
 export function AssetPicker({
   open,
   onClose,
@@ -127,6 +134,9 @@ export function AssetPicker({
   const [keyword, setKeyword] = useState('');
   const [selected, setSelected] = useState<AssetItem[]>([]);
   const [uploading, setUploading] = useState(false);
+  const client = useQueryClient();
+  const [batch, setBatch] = useState<BatchFile[]>([]);
+  const sequence = useRef(0);
   const [creatingCategory, setCreatingCategory] = useState(false);
   // `null` until the operator folds something: every folder open, including
   // ones that arrive after the first render (antd's `defaultExpandAll` only
@@ -209,7 +219,54 @@ export function AssetPicker({
     [selected, items, max, warnMax, isTaken],
   );
 
+  const uploadBatch = async (rows: BatchFile[]) => {
+    const generation = ++sequence.current;
+    const receipts = rows.slice();
+    const saved = new Set(rows.flatMap((row) => (row.saved ? [row.saved.item.id] : [])));
+    let written = 0;
+    setUploading(true);
+    setBatch(receipts.slice());
+    try {
+      for (const [index, row] of rows.entries()) {
+        if (row.saved) continue;
+        if (sequence.current !== generation) break;
+        const { file, folder } = row;
+        try {
+          const { deduped, ...item } = await source.upload(file, folder);
+          receipts[index] = {
+            file,
+            folder,
+            saved: { item, reused: deduped === true || saved.has(item.id) },
+          };
+          saved.add(item.id);
+          written++;
+        } catch (error) {
+          receipts[index] = {
+            file,
+            folder,
+            error: ApiError.is(error) ? error.message : '上传失败',
+          };
+        }
+        if (sequence.current === generation) setBatch(receipts.slice());
+      }
+    } finally {
+      if (written) void client.invalidateQueries({ queryKey: ['kit.assets.list'] });
+      if (sequence.current === generation) {
+        setUploading(false);
+        const reused = receipts.filter((r) => r.saved?.reused).length;
+        const added = receipts.filter((r) => r.saved && !r.saved.reused).length;
+        const failed = receipts.filter((r) => r.error).length;
+        const summary = `新增 ${added}，复用 ${reused}，失败 ${failed}`;
+        if (failed) void message.warning(summary);
+        else void message.success(summary);
+      }
+    }
+  };
+
   const reset = useCallback(() => {
+    sequence.current++;
+    setUploading(false);
+    setBatch([]);
     setExpanded(null);
     setSelected([]);
     setKeyword('');
@@ -291,23 +348,44 @@ export function AssetPicker({
               <UploadArea
                 accept={accept}
                 uploading={uploading}
-                onUpload={async (files) => {
-                  setUploading(true);
-                  try {
-                    for (const file of files) await source.upload(file, categoryId);
-                    await list.refetch();
-                    void message.success(`已上传 ${files.length} 个文件`);
-                  } catch (error) {
-                    // A server refusal is written for the operator; anything else is not.
-                    void message.error(ApiError.is(error) ? error.message : '上传失败，请重试');
-                  } finally {
-                    setUploading(false);
-                  }
-                }}
+                onUpload={(files) =>
+                  uploadBatch(files.map((file) => ({ file, folder: categoryId })))
+                }
               />
             ) : null}
           </div>
 
+          {batch.length ? (
+            <div aria-label="本次上传" style={{ maxHeight: 144, overflowY: 'auto' }}>
+              {batch.map(({ file, error, saved }, index) => (
+                <div key={index}>
+                  {file.name}：
+                  {error
+                    ? error
+                    : saved
+                      ? saved.reused
+                        ? '复用（保留原目录）'
+                        : '新增'
+                      : '等待处理'}
+                  {saved ? (
+                    <Button
+                      type="link"
+                      size="small"
+                      disabled={isTaken(saved.item)}
+                      onClick={() => toggle(saved.item)}
+                    >
+                      {selected.some((i) => i.id === saved.item.id) ? '取消选择' : '选择此素材'}
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+              {batch.some((row) => row.error) ? (
+                <Button disabled={uploading} onClick={() => uploadBatch(batch)}>
+                  仅重试失败项
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <Spin spinning={list.isFetching}>
             {list.data && list.data.items.length > 0 ? (
               <div
@@ -353,7 +431,9 @@ export function AssetPicker({
                           display: 'block',
                         }}
                       >
-                        {item.mime.startsWith('video/') ? (
+                        {item.mime.startsWith('audio/') ? (
+                          <span aria-label="音频素材">音频</span>
+                        ) : item.mime.startsWith('video/') ? (
                           // A video's first frame, muted and paused; only its metadata loads.
                           <video
                             src={item.url}
@@ -513,6 +593,13 @@ function UploadArea({
 }) {
   const buffer = useRef<File[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
 
   // antd calls `beforeUpload` once per file; batch them into a single flush so
   // "drop 10 images" is one refetch and one toast, not ten.

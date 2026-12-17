@@ -393,6 +393,13 @@
       "when": 1797500536004,
       "tag": "0055_legacy_reservations_and_reference_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797507053446,
+      "tag": "0056_oa_material_scopes",
+      "breakpoints": true
     }
   ]
 }

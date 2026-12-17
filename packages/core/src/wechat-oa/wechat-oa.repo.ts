@@ -6,6 +6,7 @@ import {
   wechatOaDeliveryReceipts as deliveries,
   wechatIdentities,
   wechatMedia,
+  wechatMediaScans,
   wechatOaMenus,
   wechatOaMenuReceipts as receipts,
   wechatQrcodeCategories,
@@ -627,6 +628,8 @@ export async function singletonTaken(
 export async function listMedia(
   db: DbOrTx,
   filter: {
+    appId: string;
+    permanentOnly?: boolean | undefined;
     kind?: 'image' | 'voice' | 'video' | 'thumb' | 'news';
     keyword?: string | undefined;
     offset: number;
@@ -634,6 +637,9 @@ export async function listMedia(
   },
 ): Promise<{ rows: WechatMedium[]; total: number }> {
   const where = allOf(
+    filter.permanentOnly
+      ? usableForReply(filter.appId)
+      : or(eq(wechatMedia.appId, filter.appId), isNull(wechatMedia.appId)),
     filter.kind === undefined ? undefined : eq(wechatMedia.kind, filter.kind),
     filter.keyword ? ilike(wechatMedia.mediaId, containsPattern(filter.keyword)) : undefined,
   );
@@ -665,13 +671,18 @@ export type NewMedium = typeof wechatMedia.$inferInsert;
  * not the idempotency mechanism — it is what keeps a sync that re-reports a
  * handle we already hold from failing on the unique index.
  */
-export async function upsertMedium(db: DbOrTx, values: NewMedium): Promise<WechatMedium> {
+export async function upsertMedium(
+  db: DbOrTx,
+  values: NewMedium & { appId: string },
+): Promise<WechatMedium | undefined> {
   const [row] = await db
     .insert(wechatMedia)
     .values(values)
     .onConflictDoUpdate({
       target: [wechatMedia.kind, wechatMedia.mediaId],
+      setWhere: eq(wechatMedia.appId, values.appId),
       set: {
+        missingSince: null,
         url: sql`excluded.url`,
         attachmentId: sql`excluded.attachment_id`,
         isPermanent: sql`excluded.is_permanent`,
@@ -680,7 +691,7 @@ export async function upsertMedium(db: DbOrTx, values: NewMedium): Promise<Wecha
       },
     })
     .returning();
-  return row!;
+  return row;
 }
 
 export async function deleteMedium(db: DbOrTx, id: number): Promise<number> {
@@ -690,23 +701,127 @@ export async function deleteMedium(db: DbOrTx, id: number): Promise<number> {
   return rows.length;
 }
 
-export async function listPermanentMediaIds(
-  db: DbOrTx,
-  kind: 'image' | 'voice' | 'video' | 'thumb' | 'news',
-): Promise<{ id: number; mediaId: string }[]> {
-  return db
-    .select({ id: wechatMedia.id, mediaId: wechatMedia.mediaId })
-    .from(wechatMedia)
-    .where(and(eq(wechatMedia.kind, kind), eq(wechatMedia.isPermanent, true)));
+function usableForReply(appId: string) {
+  return and(
+    eq(wechatMedia.appId, appId),
+    eq(wechatMedia.isPermanent, true),
+    isNull(wechatMedia.expiresAt),
+    isNull(wechatMedia.missingSince),
+  );
 }
 
-export async function deleteMediaByIds(db: DbOrTx, ids: readonly number[]): Promise<number> {
-  if (ids.length === 0) return 0;
-  const rows = await db
-    .delete(wechatMedia)
-    .where(inArray(wechatMedia.id, [...ids]))
-    .returning({ id: wechatMedia.id });
-  return rows.length;
+export async function replyMedium(
+  db: DbOrTx,
+  appId: string,
+  kind: 'image' | 'voice' | 'video',
+  mediaId: string,
+): Promise<boolean> {
+  if (!appId || !mediaId) return false;
+  const [row] = await db
+    .select({ id: wechatMedia.id })
+    .from(wechatMedia)
+    .where(and(usableForReply(appId), eq(wechatMedia.kind, kind), eq(wechatMedia.mediaId, mediaId)))
+    .limit(1);
+  return !!row;
+}
+
+type MaterialKind = 'image' | 'video' | 'voice';
+type Scan = typeof wechatMediaScans.$inferSelect;
+const scans = wechatMediaScans;
+export async function mediaScan(
+  db: DbOrTx,
+  appId: string,
+  kind: MaterialKind,
+  epoch: string,
+): Promise<Scan> {
+  const [top] = await db
+    .select({ id: wechatMedia.id })
+    .from(wechatMedia)
+    .where(and(eq(wechatMedia.appId, appId), eq(wechatMedia.kind, kind)))
+    .orderBy(desc(wechatMedia.id))
+    .limit(1);
+  await db
+    .insert(scans)
+    .values({ appId, kind, epoch, throughId: top?.id ?? 0 })
+    .onConflictDoNothing();
+  const [scan] = await db
+    .select()
+    .from(scans)
+    .where(and(eq(scans.appId, appId), eq(scans.kind, kind)))
+    .limit(1);
+  if (!scan) throw new Error('素材同步进度已变化，请重试');
+  return scan;
+}
+
+export async function recordMaterialPage(
+  tx: Tx,
+  scan: Scan,
+  page: { items: { mediaId: string; url: string | null }[]; total: number | null },
+  now: Date,
+) {
+  const { appId, kind, epoch, nextOffset } = scan;
+  const [current] = await tx
+    .select()
+    .from(scans)
+    .where(and(eq(scans.id, scan.id), eq(scans.nextOffset, nextOffset)))
+    .for('update');
+  const retry = { added: 0, unchanged: 0, review: 0, state: 'retry' as const };
+  if (!current) return retry;
+  const t = wechatMedia;
+  const scoped = and(eq(t.appId, appId), eq(t.kind, kind), eq(t.isPermanent, true));
+  const items = [...new Map(page.items.map((item) => [item.mediaId, item])).values()];
+  const inserted = items.length
+    ? await tx
+        .insert(t)
+        .values(items.map((item) => ({ ...item, kind, appId, isPermanent: true, seenScan: epoch })))
+        .onConflictDoNothing()
+        .returning({ id: t.id })
+    : [];
+  const found = items.length
+    ? await tx
+        .update(t)
+        .set({ seenScan: epoch, missingSince: null, updatedAt: now })
+        .where(
+          and(
+            scoped,
+            inArray(
+              t.mediaId,
+              items.map((item) => item.mediaId),
+            ),
+          ),
+        )
+        .returning({ id: t.id })
+    : [];
+  const counts = { added: inserted.length, unchanged: Math.max(0, found.length - inserted.length) };
+  const total = page.total;
+  const offset = nextOffset + items.length;
+  const consistent =
+    total !== null &&
+    found.length === page.items.length &&
+    (scan.remoteTotal === null || scan.remoteTotal === total) &&
+    offset <= total;
+  if (consistent && offset < total) {
+    await tx
+      .update(scans)
+      .set({ nextOffset: offset, remoteTotal: total })
+      .where(eq(scans.id, scan.id));
+    return { ...counts, review: 0, state: 'more' as const };
+  }
+  await tx.delete(scans).where(eq(scans.id, scan.id));
+  if (!consistent) return { ...retry, ...counts };
+  // Repeated IDs across pages, local removal, a legacy or other-account collision:
+  // keep all history and retry. Never infer absence from them.
+  const [seen] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(t)
+    .where(and(scoped, eq(t.seenScan, epoch)));
+  if (seen?.n !== total) return { ...retry, ...counts };
+  const pending = await tx
+    .update(t)
+    .set({ missingSince: sql`coalesce(${t.missingSince}, ${now.toISOString()}::timestamptz)` })
+    .where(and(scoped, lte(t.id, scan.throughId), sql`${t.seenScan} is distinct from ${epoch}`))
+    .returning({ id: t.id });
+  return { ...counts, review: pending.length, state: 'done' as const };
 }
 
 export async function findAttachment(

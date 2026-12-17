@@ -11,13 +11,12 @@ import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId, toIdOrNull } from '../kernel/ids';
 import { wechatOaPermissions } from './permissions';
-import {
-  deleteRemoteMedium,
-  listRemoteMaterial,
-  uploadMedium,
-  type RemoteMaterial,
-} from './wechat-oa.client';
-import { requireOaCredentials } from './wechat-oa.credentials';
+import { deleteRemoteMedium, listRemoteMaterial, uploadMedium } from './wechat-oa.client';
+import { oaCredentials } from './wechat-oa.credentials';
+import { createWechatClient, wechatConfig } from '../wechat';
+import { wechatOaConfig } from '../system';
+import { randomUUID } from 'node:crypto';
+
 import * as repo from './wechat-oa.repo';
 
 /**
@@ -27,9 +26,8 @@ import * as repo from './wechat-oa.repo';
  * and a second multipart endpoint would be a second place to get the MIME check
  * and the size limit wrong. An operator picks a picture they can see.
  *
- * WeChat's store is authoritative for what exists — material can be deleted
- * from 公众平台 and our row then points at a handle that produces an empty
- * bubble. `sync` reconciles in that direction only.
+ * A remote page proves presence, not absence. Preserve historical links and
+ * flag missing handles for review only after a complete, account-bound scan.
  */
 
 interface Paged<T> {
@@ -60,9 +58,23 @@ const RULES: Record<
   news: undefined,
 };
 
+async function account(ctx: Ctx) {
+  const [oa, config] = await Promise.all([
+    ctx.config.get(wechatOaConfig),
+    ctx.config.get(wechatConfig),
+  ]);
+  const appId = config.oaAppId.trim();
+  if (!oa.enabled || !appId || !config.oaAppSecret.trim())
+    throw new DomainError('WECHAT_OA_NOT_CONFIGURED');
+  return { appId, client: createWechatClient(ctx, config) };
+}
+
 export async function list(ctx: Ctx, query: WechatMediaListQuery): Promise<Paged<WechatMedium>> {
   requirePermission(ctx, wechatOaPermissions['media:read']);
+  const { appId } = await oaCredentials(ctx);
   const { rows, total } = await repo.listMedia(ctx.db, {
+    appId,
+    permanentOnly: query.permanentOnly === 'true',
     ...(query.kind === undefined ? {} : { kind: query.kind }),
     keyword: query.keyword,
     offset: (query.page - 1) * query.pageSize,
@@ -73,7 +85,7 @@ export async function list(ctx: Ctx, query: WechatMediaListQuery): Promise<Paged
 
 export async function upload(ctx: Ctx, body: WechatMediaUploadBody): Promise<WechatMedium> {
   requirePermission(ctx, wechatOaPermissions['media:write']);
-  await requireOaCredentials(ctx);
+  const { client, appId } = await account(ctx);
 
   const kind = body.kind;
   const rule = kind === 'news' ? undefined : RULES[kind];
@@ -97,7 +109,7 @@ export async function upload(ctx: Ctx, body: WechatMediaUploadBody): Promise<Wec
   }
 
   const bytes = await readAttachment(ctx, attachment);
-  const uploaded = await uploadMedium(ctx, {
+  const uploaded = await uploadMedium(ctx, client, {
     kind,
     bytes,
     filename: attachment.name,
@@ -107,6 +119,7 @@ export async function upload(ctx: Ctx, body: WechatMediaUploadBody): Promise<Wec
 
   const now = ctx.clock.now();
   const row = await repo.upsertMedium(ctx.db, {
+    appId,
     kind,
     mediaId: uploaded.mediaId,
     attachmentId: attachment.id,
@@ -116,97 +129,69 @@ export async function upload(ctx: Ctx, body: WechatMediaUploadBody): Promise<Wec
     // so the expiry is computed here rather than left to a cron nobody wrote.
     ...(body.isPermanent ? {} : { expiresAt: new Date(now.getTime() + 3 * 24 * 3600 * 1000) }),
   });
+  if (!row)
+    throw new DomainError('WECHAT_OA_API_FAILED', {
+      message: '素材归属需核对，请先到公众平台确认，勿重复上传',
+    });
   return toMedium(row);
 }
 
 export async function remove(ctx: Ctx, params: { id: string }): Promise<void> {
   requirePermission(ctx, wechatOaPermissions['media:write']);
   const row = await repo.findMedium(ctx.db, fromId(params.id));
-  if (!row) throw new DomainError('WECHAT_OA_MEDIA_NOT_FOUND');
+  const { appId, client } = await account(ctx);
+  if (!row || row.appId !== appId) throw new DomainError('WECHAT_OA_MEDIA_NOT_FOUND');
 
   if (row.isPermanent) {
-    await requireOaCredentials(ctx);
     try {
-      await deleteRemoteMedium(ctx, row.mediaId);
+      await deleteRemoteMedium(ctx, client, row.mediaId);
     } catch (error) {
       // WeChat has already forgotten it (`40007 invalid media_id`): dropping our
       // row is then the *correction*, not a second failure.
       const errcode = errcodeOf(error);
       if (errcode !== 40007) throw error;
-      ctx.logger.warn(
-        { mediaId: row.mediaId },
-        'wechat already lost this material; dropping the row',
-      );
+      ctx.logger.warn({ id: row.id }, 'wechat already lost this material; dropping the row');
     }
   }
   await repo.deleteMedium(ctx.db, row.id);
 }
 
-/**
- * Reconciles our rows with WeChat's permanent material.
- *
- * One direction only: WeChat is the truth about what exists. A row whose handle
- * WeChat no longer knows is removed (it renders as an empty bubble), and a
- * handle WeChat has that we do not is recorded with no attachment — an operator
- * can then use it in a reply even though it was uploaded from 公众平台.
- */
+// Bounded per request. Each continuation resumes the same account + kind;
+// incomplete or changing remote sets add known entries but never delete.
+const SYNC_PAGE = 20;
+const PAGE_BUDGET = 5;
 export async function sync(ctx: Ctx): Promise<WechatMediaSyncResult> {
   requirePermission(ctx, wechatOaPermissions['media:write']);
-  await requireOaCredentials(ctx);
-
-  let removed = 0;
-  let added = 0;
-  let unchanged = 0;
-
+  const { appId, client } = await account(ctx);
+  let added = 0,
+    unchanged = 0,
+    review = 0,
+    pending = false;
   for (const kind of ['image', 'voice', 'video'] as const) {
-    const remote = await readAllMaterial(ctx, kind);
-    const remoteIds = new Set(remote.map((item) => item.mediaId));
-    const local = await repo.listPermanentMediaIds(ctx.db, kind);
-    const localIds = new Set(local.map((row) => row.mediaId));
-
-    const stale = local.filter((row) => !remoteIds.has(row.mediaId));
-    removed += await repo.deleteMediaByIds(
-      ctx.db,
-      stale.map((row) => row.id),
-    );
-
-    for (const item of remote) {
-      if (localIds.has(item.mediaId)) {
-        unchanged += 1;
-        continue;
-      }
-      await repo.upsertMedium(ctx.db, {
+    for (let page = 0; page < PAGE_BUDGET; page++) {
+      const scan = await repo.mediaScan(ctx.db, appId, kind, randomUUID());
+      const remote = await listRemoteMaterial(ctx, client, {
         kind,
-        mediaId: item.mediaId,
-        url: item.url,
-        isPermanent: true,
+        offset: scan.nextOffset,
+        count: SYNC_PAGE,
       });
-      added += 1;
+      const current = await oaCredentials(ctx);
+      if (!current.enabled || current.appId !== appId)
+        return { removed: 0, added, unchanged, review, pending: true };
+      const recorded = await ctx.withTx((tx) =>
+        repo.recordMaterialPage(tx, scan, remote, ctx.clock.now()),
+      );
+      added += recorded.added;
+      unchanged += recorded.unchanged;
+      review += recorded.review;
+      if (recorded.state === 'done') break;
+      if (recorded.state === 'retry' || page === PAGE_BUDGET - 1) {
+        pending = true;
+        break;
+      }
     }
   }
-
-  return { removed, added, unchanged };
-}
-
-/** WeChat pages material 20 at a time; the cap keeps a runaway account from stalling the request. */
-const SYNC_PAGE = 20;
-const SYNC_MAX_PAGES = 50;
-
-async function readAllMaterial(
-  ctx: Ctx,
-  kind: 'image' | 'voice' | 'video',
-): Promise<RemoteMaterial[]> {
-  const out: RemoteMaterial[] = [];
-  for (let page = 0; page < SYNC_MAX_PAGES; page += 1) {
-    const { items, total } = await listRemoteMaterial(ctx, {
-      kind,
-      offset: page * SYNC_PAGE,
-      count: SYNC_PAGE,
-    });
-    out.push(...items);
-    if (items.length < SYNC_PAGE || out.length >= total) break;
-  }
-  return out;
+  return { removed: 0, added, unchanged, review, pending };
 }
 
 async function readAttachment(
@@ -239,6 +224,8 @@ function toMedium(row: repo.WechatMedium): WechatMedium {
     attachmentId: toIdOrNull(row.attachmentId),
     url: row.url,
     isPermanent: row.isPermanent,
+    unattributed: !row.appId,
+    reviewRequired: !row.appId || row.missingSince !== null,
     expiresAt: row.expiresAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };

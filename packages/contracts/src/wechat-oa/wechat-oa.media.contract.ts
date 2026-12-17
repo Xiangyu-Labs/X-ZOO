@@ -96,5 +96,7 @@ export const wechatOaMediaSync = defineRoute({
   tags: ['wechat-oa'],
   response: wechatMediaSyncResult,
   errors: ['WECHAT_OA_NOT_CONFIGURED', 'WECHAT_OA_API_FAILED'],
-  examples: [{ name: 'ok', response: { removed: 2, added: 5, unchanged: 31 } }],
+  examples: [
+    { name: 'ok', response: { removed: 0, added: 5, unchanged: 31, pending: false, review: 2 } },
+  ],
 });

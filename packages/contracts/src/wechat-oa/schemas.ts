@@ -325,6 +325,8 @@ export const wechatMediaKind = z.enum(['image', 'voice', 'video', 'thumb', 'news
 export type WechatMediaKind = z.infer<typeof wechatMediaKind>;
 
 export const wechatMedium = z.object({
+  reviewRequired: z.boolean().optional(),
+  unattributed: z.boolean().optional(),
   id,
   kind: wechatMediaKind,
   mediaId: z.string(),
@@ -337,6 +339,7 @@ export const wechatMedium = z.object({
 export type WechatMedium = z.infer<typeof wechatMedium>;
 
 export const wechatMediaListQuery = pageQuery.extend({
+  permanentOnly: z.enum(['true', 'false']).optional(),
   kind: wechatMediaKind.optional(),
   /** The picker's search; matches the media id the reply carries. */
   keyword: z.string().trim().max(64).optional(),
@@ -356,13 +359,15 @@ export const pagedWechatMedia = paged(wechatMedium);
 export const wechatMediaUploadBody = z.object({
   attachmentId: id,
   kind: wechatMediaKind.default('image'),
-  /** `false` produces a three-day temporary asset — cheaper, and enough for a reply. */
+  /** `false` produces a three-day temporary asset, never eligible for persistent rules. */
   isPermanent: z.boolean().default(true),
 });
 export type WechatMediaUploadBody = z.infer<typeof wechatMediaUploadBody>;
 
 export const wechatMediaSyncResult = z.object({
-  /** Rows whose WeChat handle no longer exists and were removed. */
+  review: z.number().int().nonnegative().optional(),
+  pending: z.boolean().optional(),
+  /** Kept for existing consoles. New scans never delete mappings. */
   removed: z.number().int().min(0),
   /** Rows WeChat knows about that we did not, now recorded. */
   added: z.number().int().min(0),

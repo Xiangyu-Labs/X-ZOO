@@ -1,13 +1,19 @@
 'use client';
 
-import { Button, Tag, Typography, message } from 'antd';
+import { useEffect, useRef } from 'react';
+import { useAssetPicker } from '@/admin/kit/asset/asset-picker';
+import { Button, Form, Tag, Typography, message } from 'antd';
 import {
   wechatOaMediaDelete,
   wechatOaMediaList,
   wechatOaMediaSync,
   wechatOaMediaUpload,
 } from '@shop/contracts/wechat-oa/wechat-oa.media.contract';
-import { wechatMediaUploadBody, type WechatMedium } from '@shop/contracts/wechat-oa/schemas';
+import {
+  wechatMediaUploadBody,
+  type WechatMedium,
+  type WechatMediaUploadBody,
+} from '@shop/contracts/wechat-oa/schemas';
 
 import { ConfirmButton } from '@/admin/kit/confirm-button';
 import { formatInstant } from '@/admin/kit/instant';
@@ -40,6 +46,50 @@ import { MEDIA_KIND } from '../wechat-oa-enums';
  * from the 公众平台 by somebody who never opened this screen — without the
  * reconcile, the first symptom is an auto-reply that silently stops arriving.
  */
+function MediaFile({
+  value,
+  onChange,
+  disabled,
+  id,
+}: {
+  value: unknown;
+  onChange: (v: unknown) => void;
+  disabled: boolean;
+  id?: string | undefined;
+}) {
+  const form = Form.useFormInstance<WechatMediaUploadBody>();
+  const kind = Form.useWatch('kind', form) ?? 'image';
+  const previous = useRef(kind);
+  const picker = useAssetPicker();
+  useEffect(() => {
+    if (previous.current !== kind) {
+      previous.current = kind;
+      form.resetFields(['attachmentId']);
+    }
+  }, [form, kind]);
+  const accept =
+    kind === 'voice'
+      ? 'audio/mpeg,audio/amr,audio/mp3,audio/x-mpeg'
+      : kind === 'video'
+        ? 'video/mp4'
+        : 'image/*';
+  return (
+    <>
+      <Button
+        id={id}
+        disabled={disabled}
+        onClick={async () => {
+          const [chosen] = await picker.pick({ multiple: false, accept });
+          if (chosen && form.getFieldValue('kind') === kind) onChange(chosen.id);
+        }}
+      >
+        {typeof value === 'string' ? `已选素材 #${value}，重新选择` : '选择素材'}
+      </Button>
+      {picker.holder}
+    </>
+  );
+}
+
 export function WechatMediaPage() {
   const modal = useFormModal<WechatMedium>();
 
@@ -56,14 +106,15 @@ export function WechatMediaPage() {
             <ConfirmButton
               route={wechatOaMediaSync}
               title="确认与微信同步？"
-              description="以微信为准：它已经没有的条目会被移除，它有而这里没有的会被补上。"
+              description="同步会补全永久素材，不会自动删除。本轮缺失的条目保留并标为待核对。"
               invalidate={[wechatOaMediaList]}
               permission="wechat-oa:media:write"
-              onSuccess={(result) =>
-                void message.success(
-                  `同步完成：新增 ${result.added}，移除 ${result.removed}，未变 ${result.unchanged}`,
-                )
-              }
+              onSuccess={(result) => {
+                const counts = `新增 ${result.added}，移除 ${result.removed}，未变 ${result.unchanged}，待核对 ${result.review ?? 0}`;
+                if (result.pending)
+                  void message.warning(`本次进度：${counts}。清单尚不完整，请再点同步继续。`);
+                else void message.success(`同步完成：${counts}`);
+              }}
             >
               与微信同步
             </ConfirmButton>
@@ -87,12 +138,19 @@ export function WechatMediaPage() {
             key: 'isPermanent',
             width: 160,
             render: (_value: unknown, row: WechatMedium) =>
-              row.isPermanent ? (
+              row.reviewRequired ? (
+                <Tag color="warning">待核对</Tag>
+              ) : row.isPermanent ? (
                 <Tag color="success">永久</Tag>
               ) : (
-                <Typography.Text type="secondary">
-                  临时{row.expiresAt ? `，至 ${formatInstant(row.expiresAt, 'date')}` : ''}
-                </Typography.Text>
+                <>
+                  <Typography.Text type="secondary">
+                    临时{row.expiresAt ? `，至 ${formatInstant(row.expiresAt, 'date')}` : ''}
+                  </Typography.Text>
+                  {row.expiresAt && Date.parse(row.expiresAt) <= Date.now() ? (
+                    <Tag>已过期</Tag>
+                  ) : null}
+                </>
               ),
           },
           instantColumn<WechatMedium>({ title: '上传时间', dataIndex: 'createdAt' }),
@@ -107,7 +165,12 @@ export function WechatMediaPage() {
                 invalidate={[wechatOaMediaList]}
                 successMessage="已删除"
                 permission="wechat-oa:media:write"
-                buttonProps={{ type: 'link', size: 'small', danger: true }}
+                buttonProps={{
+                  type: 'link',
+                  size: 'small',
+                  danger: true,
+                  disabled: !!row.unattributed,
+                }}
               >
                 删除
               </ConfirmButton>
@@ -120,19 +183,21 @@ export function WechatMediaPage() {
         {...modal.props}
         title="把素材库里的文件上传到微信"
         schema={wechatMediaUploadBody}
+        initialValues={{ kind: 'image', isPermanent: true }}
         fields={[
-          {
-            kind: 'asset',
-            name: 'attachmentId',
-            label: '选择文件',
-            valueType: 'id',
-            help: '从商城素材库里选；文件本身不会被复制一份。',
-          },
           {
             kind: 'select',
             name: 'kind',
             label: '微信素材类型',
-            options: statusOptions(MEDIA_KIND),
+            options: statusOptions(MEDIA_KIND).filter((option) => option.value !== 'news'),
+            help: '图文请到公众平台编辑。切换类型后需重新选择文件。',
+          },
+          {
+            kind: 'custom',
+            name: 'attachmentId',
+            label: '选择文件',
+            render: (props) => <MediaFile {...props} />,
+            help: '从商城素材库里选；文件本身不会被复制一份。',
           },
           {
             kind: 'switch',
@@ -140,7 +205,7 @@ export function WechatMediaPage() {
             label: '永久素材',
             checkedText: '永久',
             uncheckedText: '临时',
-            help: '临时素材三天后由微信自动清除，够用就不必占永久配额。',
+            help: '临时素材三天后失效，不能用于自动回复或渠道码。',
           },
         ]}
         route={wechatOaMediaUpload}

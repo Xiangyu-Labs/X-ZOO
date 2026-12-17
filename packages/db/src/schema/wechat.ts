@@ -389,6 +389,10 @@ export const wechatMedia = pgTable(
   {
     id: pk(),
     kind: wechatMediaKind().notNull(),
+    /** Null on historical handles. Never silently assign them to today's account. */
+    appId: varchar({ length: 128 }),
+    seenScan: varchar({ length: 36 }),
+    missingSince: instant(),
     /** WeChat's own handle. */
     mediaId: varchar({ length: 128 }).notNull(),
     attachmentId: fk().references(() => attachments.id, { onDelete: 'set null' }),
@@ -401,9 +405,27 @@ export const wechatMedia = pgTable(
   },
   (t) => [
     uniqueIndex('wechat_media_uq').on(t.kind, t.mediaId),
+    index('wechat_media_account_scan_idx').on(t.appId, t.kind, t.seenScan),
     index('wechat_media_attachment_idx').on(t.attachmentId),
     check('wechat_media_temporary_expires', sql`${t.isPermanent} or ${t.expiresAt} is not null`),
   ],
+);
+
+// Network calls never hold a database lock. Each verified page advances this
+// account-specific cursor by compare-and-set in the same transaction as its rows.
+export const wechatMediaScans = pgTable(
+  'wechat_media_scans',
+  {
+    id: pk(),
+    appId: varchar({ length: 128 }).notNull(),
+    kind: wechatMediaKind().notNull(),
+    epoch: varchar({ length: 36 }).notNull(),
+    nextOffset: integer().notNull().default(0),
+    remoteTotal: integer(),
+    throughId: fk().notNull(),
+    startedAt: createdAt(),
+  },
+  (t) => [uniqueIndex('wechat_media_scans_scope_uq').on(t.appId, t.kind)],
 );
 
 export type WechatMedium = typeof wechatMedia.$inferSelect;

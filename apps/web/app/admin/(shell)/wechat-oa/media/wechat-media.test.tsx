@@ -103,6 +103,9 @@ describe('微信素材', () => {
     await userEvent.click(screen.getByRole('button', { name: zhName('上传到微信') }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText(/图文请到公众平台编辑/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '选择文件' })).toBeInTheDocument();
 
     // The bytes live in `attachments`; this route takes the id of one.
     expect(screen.getByText('从商城素材库里选；文件本身不会被复制一份。')).toBeInTheDocument();

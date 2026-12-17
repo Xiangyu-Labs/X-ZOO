@@ -13,6 +13,7 @@ import {
   verifySignature,
   WechatOaCryptoError,
 } from './wechat-oa.crypto';
+import { canSendMedia } from './wechat-oa.reply.service';
 import * as repo from './wechat-oa.repo';
 
 /**
@@ -232,7 +233,14 @@ async function handleSignedEvent(ctx: Ctx, req: OaWebhookRequest): Promise<OaWeb
   }
   const work = (async (): Promise<OaWebhookResult> => {
     try {
-      const reply = await respond(ctx, message, credentials.appId, digest);
+      let reply = await respond(ctx, message, credentials.appId, digest);
+      if (reply && !(await canSendMedia(ctx, reply.replyType, reply.payload, credentials.appId))) {
+        ctx.logger.warn(
+          { requestId: ctx.requestId, kind: reply.replyType },
+          '公众号自动回复素材不可用，已停止发送并保留原配置',
+        );
+        reply = null;
+      }
       const body =
         reply === null
           ? 'success'

@@ -21,11 +21,12 @@ export interface AssetListQuery {
   kind?: AssetKind | undefined;
 }
 
-export type AssetKind = 'image' | 'video';
+export type AssetKind = 'image' | 'video' | 'audio';
 
-/** The kind a picker's `accept` asks for: `video/*`, `video/mp4` → videos; anything else pictures. */
+/** The kind a picker's `accept` asks for: `video/*`, `video/mp4` → videos; audio MIME types → voice; otherwise pictures. */
 export function assetKindOf(accept: string | undefined): AssetKind {
-  return accept !== undefined && accept.trim().startsWith('video/') ? 'video' : 'image';
+  if (accept?.trim().startsWith('audio/')) return 'audio';
+  return accept?.trim().startsWith('video/') ? 'video' : 'image';
 }
 
 export interface AssetListResult {
@@ -70,6 +71,6 @@ export interface AssetSource {
     | undefined;
   listAssets(query: AssetListQuery): Promise<AssetListResult>;
   /** Resolves with the stored asset. Throw to surface an upload failure. */
-  upload(file: File, categoryId?: string | undefined): Promise<AssetItem>;
+  upload(file: File, categoryId?: string | undefined): Promise<AssetItem & { deduped?: boolean }>;
   remove(ids: string[]): Promise<void>;
 }
