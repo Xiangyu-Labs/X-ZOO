@@ -428,6 +428,21 @@ export async function listOrderGifts(
   return { items: rows.map((row) => toUserCoupon(row, termsOf(terms, row.templateId))) };
 }
 
+export async function manualOfferStates(ctx: Ctx, ids: readonly string[]) {
+  const rows = await repo.manualOfferStates(ctx.db, {
+    userId: requireUserId(ctx),
+    templateIds: [...new Set(ids.map(Number))],
+    now: ctx.clock.now(),
+  });
+  return rows.map(({ id, claimedCount, active, supplied, perUserLimit, hasUsable }) => ({
+    templateId: String(id),
+    claimedCount,
+    hasUsable,
+    canClaim: active && supplied && (perUserLimit === null || claimedCount < perUserLimit),
+    soldOut: active && !supplied,
+  }));
+}
+
 /**
  * The 领券中心, and a DIY component's picked coupons when `ids` is given. Either
  * way it is the same claimable filter, so a picked template that has stopped

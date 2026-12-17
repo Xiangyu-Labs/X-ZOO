@@ -182,6 +182,16 @@ export const defaultResolvers: DataResolvers = {
   },
 };
 
+export async function availableGuestCoupons(ctx: Ctx, ids: readonly string[]) {
+  const unique = [...new Set(ids)];
+  const { items } = await coupon.listClaimable(ctx, {
+    page: 1,
+    pageSize: unique.length,
+    ids: unique,
+  });
+  return new Map(items.map((item) => [item.templateId, toCouponSummary(item)]));
+}
+
 /**
  * Per-shopper coupon state for the templates a page shows, in one call per
  * list (DECOR-015). `ctx` is the shopper's own; never cached.
@@ -200,9 +210,8 @@ export async function couponStatesFor(
     });
   };
   if (input.claimable.length > 0) {
-    const ids = [...new Set(input.claimable)];
-    const { items } = await coupon.listClaimable(ctx, { page: 1, pageSize: ids.length, ids });
-    items.forEach(record);
+    for (const state of await coupon.manualOfferStates(ctx, input.claimable))
+      states.set(state.templateId, state);
   }
   if (input.newUser.length > 0) {
     const { items } = await coupon.listNewUser(ctx);

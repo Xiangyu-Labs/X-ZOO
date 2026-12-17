@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { color, imageUrl } from './base';
 import { decorBlocks } from './all-blocks';
 import { DECOR_LIMITS, DOCUMENT_KINDS, type DocumentKind } from './constants';
+import { linkTarget } from './link';
+import { linkTargetRoute } from './link-route';
 import { ui, unwrapSchema, type EditorFieldKind } from './meta';
 import { migrateBlockProps, type BlockRegistry } from './registry';
 
@@ -64,7 +66,13 @@ export const pageRootProps = z.object({
   shareEnabled: z
     .boolean()
     .default(true)
-    .meta(ui({ label: '允许分享', group: '分享' })),
+    .meta(
+      ui({
+        label: '允许分享',
+        group: '分享',
+        help: '关闭后隐藏小程序转发和朋友圈入口。此设置不会限制访问；个人中心和草稿预览始终不分享。',
+      }),
+    ),
   shareTitle: z
     .string()
     .max(40)
@@ -249,6 +257,15 @@ export function checkDocument(input: unknown, options: CheckOptions = {}): Docum
     root: { props: root.success ? root.data : envelope.data.root.props },
     blocks,
   };
+  if (documentBytes(document) > DECOR_LIMITS.documentBytes) {
+    return {
+      ok: false,
+      issues: [
+        { path: '', message: `页面数据过大（上限 ${DECOR_LIMITS.documentBytes / 1024} KB）` },
+      ],
+    };
+  }
+
   return { ok: true, document, issues, warnings, unknownBlocks };
 }
 
@@ -325,6 +342,7 @@ export type ReferenceKind =
   | 'presale';
 
 export interface Reference {
+  link?: boolean;
   kind: ReferenceKind;
   id: string;
   path: string;
@@ -345,20 +363,33 @@ type Source = { mode: string; ids?: string[]; categoryId?: string; labelId?: str
 function referencesOf(field: CollectedField): Reference[] {
   const path = field.path;
   if (field.kind === 'link') {
-    const link = field.value as {
-      kind: string;
-      id?: string;
-      to?: { route: string; params: Record<string, unknown> };
+    const parsed = linkTarget.safeParse(field.value);
+    if (!parsed.success) return [];
+    const target = linkTargetRoute(parsed.data);
+    if (!target) return [];
+    const refs: Reference[] = [];
+    const add = (kind: ReferenceKind, id: unknown) => {
+      if (typeof id === 'string' && id) refs.push({ kind, id, path, link: true });
     };
-    const byKind: Record<string, ReferenceKind> = {
-      product: 'product',
-      category: 'productCategory',
-      article: 'article',
-      page: 'page',
-    };
-    const kind = byKind[link.kind];
-    if (kind && link.id) return [{ kind, id: link.id, path }];
-    return [];
+    switch (target.route) {
+      case 'product':
+      case 'article':
+      case 'page':
+        add(target.route, target.params.id);
+        break;
+      case 'articleList':
+        add('articleCategory', target.params.categoryId);
+        break;
+      case 'category':
+        add('productCategory', target.params.categoryId);
+        break;
+      case 'productList':
+        add('productCategory', target.params.categoryId);
+        add('productLabel', target.params.labelId);
+        add('coupon', target.params.couponId);
+        break;
+    }
+    return refs;
   }
   const source = field.value as Source;
   const record: Record<string, ReferenceKind> = {

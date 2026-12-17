@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { routeQueryKey } from '@shop/api-client/react';
 import { useAppConfigStore } from '@/app-config';
 import { startSession, useSession } from '@/session/session';
 import { appConfigFixture } from '@/test/app-config-fixture';
@@ -248,7 +249,7 @@ describe('首页', () => {
     expect(taroFake.shareHandlers.message?.()).toMatchObject({ title: '好物一站购齐' });
   });
 
-  it('is fetched again on show after a claim elsewhere marked it stale, not merely as it ages', async () => {
+  it('revalidates after a minute or an explicit change but not on every short return', async () => {
     let served = 0;
     serveApi({
       ...visits,
@@ -271,6 +272,22 @@ describe('首页', () => {
     expect(served).toBe(1);
     taroFake.showPage();
     await waitFor(() => expect(served).toBe(2));
+    client.setQueryData(routeQueryKey('decor.pageHome'), resolvedPageFixture(), {
+      updatedAt: Date.now() - 61000,
+    });
+    taroFake.showPage();
+    await waitFor(() => expect(served).toBe(3));
+  });
+
+  it('keeps a disabled home share out of both menus and the fallback free of custom information', async () => {
+    const page = resolvedPageFixture();
+    page.root.props = { ...page.root.props, shareEnabled: false, shareTitle: '不分享的标题' };
+    serveApi({ ...visits, 'GET /api/v1/pages/home': () => ({ body: page }) });
+    await renderPage(<Home />);
+    await screen.findByText('柔雾丝绒礼盒');
+    expect(taroFake.calls.some((call) => call.api === 'showShareMenu')).toBe(false);
+    expect(taroFake.shareHandlers.timeline?.()).toEqual({});
+    expect(taroFake.shareHandlers.message?.()).not.toMatchObject({ title: '不分享的标题' });
   });
 
   it('records the visit', async () => {

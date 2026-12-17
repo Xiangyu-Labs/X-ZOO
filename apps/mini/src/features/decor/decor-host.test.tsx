@@ -98,6 +98,32 @@ describe('DecorPage host (decor.md §2.4)', () => {
     vi.unstubAllEnvs();
   });
 
+  it('shows intents without real account actions or native business controls while previewing', async () => {
+    shopper();
+    const seen = serveApi({});
+    const preview = pageOf([couponBlock, floatingBlock, officialBlock], {
+      'b-coupons': {
+        coupons: {
+          kind: 'coupons',
+          items: [{ templateId: '21', claimedCount: 0, canClaim: true }],
+        },
+      },
+    });
+    const reload = await draw({ ...preview, preview: true });
+    expect(ticket().getAttribute('data-action')).toBe('claim');
+    fireEvent.click(ticket());
+    await waitFor(() =>
+      expect(taroFake.calls).toContainEqual({
+        api: 'showToast',
+        args: expect.objectContaining({ title: '草稿预览不执行操作' }),
+      }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(0);
+    expect(document.querySelector('[data-open-type="contact"]')).toBeNull();
+    expect(screen.queryByTestId('official-account')).toBeNull();
+  });
+
   describe('claimCoupon', () => {
     it('DECOR-015 — claims for a shopper, says so, and reloads the page rather than flipping the button', async () => {
       shopper();
@@ -134,6 +160,15 @@ describe('DecorPage host (decor.md §2.4)', () => {
       expect(ticket().getAttribute('data-action')).toBe('claim');
     });
 
+    it('offers no claim during a signed-in state lookup failure', async () => {
+      shopper();
+      const seen = serveApi({});
+      await draw(pageOf([couponBlock]));
+      expect(ticket().getAttribute('data-action')).toBe('unknown');
+      fireEvent.click(ticket());
+      expect(seen).toHaveLength(0);
+    });
+
     it('shows the refusal and still reloads, since the coupon’s state has moved', async () => {
       shopper();
       serveApi({
@@ -142,7 +177,16 @@ describe('DecorPage host (decor.md §2.4)', () => {
           body: { code: 'COUPON_SOLD_OUT', message: '优惠券已领完' },
         }),
       });
-      const reload = await draw(pageOf([couponBlock]));
+      const reload = await draw(
+        pageOf([couponBlock], {
+          'b-coupons': {
+            coupons: {
+              kind: 'coupons',
+              items: [{ templateId: '21', claimedCount: 0, canClaim: true }],
+            },
+          },
+        }),
+      );
 
       fireEvent.click(ticket());
 
@@ -165,7 +209,16 @@ describe('DecorPage host (decor.md §2.4)', () => {
           },
         }),
       });
-      const reload = await draw(pageOf([couponBlock]));
+      const reload = await draw(
+        pageOf([couponBlock], {
+          'b-coupons': {
+            coupons: {
+              kind: 'coupons',
+              items: [{ templateId: '21', claimedCount: 0, canClaim: true }],
+            },
+          },
+        }),
+      );
 
       fireEvent.click(ticket());
       fireEvent.click(ticket());

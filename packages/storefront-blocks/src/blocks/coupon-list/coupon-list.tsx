@@ -26,17 +26,14 @@ export function couponValidity(coupon: CouponSummary): string {
   return coupon.validTo ? `${formatMonthDay(coupon.validTo)} 前有效` : '';
 }
 
-type Action = 'claim' | 'again' | 'use' | 'gone';
+type Action = 'claim' | 'again' | 'use' | 'gone' | 'disabled' | 'unknown';
 
-/**
- * What the button offers, from the shopper's own state. Without it (a guest,
- * or a lookup that failed) every coupon offers 领取; the host signs a guest in
- * before claiming, and the server has the last word either way.
- */
-export function couponAction(state: CouponUserState | undefined): Action {
-  if (!state) return 'claim';
+// Count limits new issues; only an unused coupon inside its spending window offers 去使用.
+export function couponAction(state: CouponUserState | undefined, signedIn = false): Action {
+  if (!state) return signedIn ? 'unknown' : 'claim';
   if (state.canClaim) return state.claimedCount > 0 ? 'again' : 'claim';
-  return state.claimedCount > 0 ? 'use' : 'gone';
+  if (state.hasUsable) return 'use';
+  return state.soldOut ? 'gone' : 'disabled';
 }
 
 const ACTION_TEXT: Record<Action, string> = {
@@ -44,6 +41,8 @@ const ACTION_TEXT: Record<Action, string> = {
   again: '再领一张',
   use: '去使用',
   gone: '已抢光',
+  disabled: '不可领取',
+  unknown: '状态待刷新',
 };
 
 /**
@@ -66,17 +65,18 @@ export function CouponList({
   if (coupons.length === 0 && !host?.canvas) return null;
   const states = couponStatesIn(personal);
   const tickets = coupons.map((coupon) => {
-    const action = couponAction(states.get(coupon.templateId));
+    const action = couponAction(states.get(coupon.templateId), host?.signedIn);
+    const inactive = action === 'gone' || action === 'disabled' || action === 'unknown';
     const tap =
       action === 'use'
         ? onLink && (() => onLink(routeLink('myCoupons')))
-        : action === 'gone'
+        : inactive
           ? undefined
           : onIntent && (() => onIntent({ kind: 'claimCoupon', templateId: coupon.templateId }));
     return (
       <View
         key={coupon.templateId}
-        className={cx(styles.ticket, action === 'gone' && styles.spent)}
+        className={cx(styles.ticket, inactive && styles.spent)}
         data-coupon={coupon.templateId}
         data-action={action}
         {...tapProps(tap || undefined)}

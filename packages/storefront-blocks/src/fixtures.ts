@@ -662,7 +662,7 @@ export const fixturePersonalG2: {
     coupons: {
       kind: 'coupons',
       items: [
-        { templateId: '21', claimedCount: 1, canClaim: false },
+        { templateId: '21', claimedCount: 1, canClaim: false, hasUsable: true },
         { templateId: '22', claimedCount: 1, canClaim: true },
         { templateId: '23', claimedCount: 0, canClaim: true },
       ],

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { View } from '@tarojs/components';
 import { isApiError } from '@shop/api-client';
 import { routeKey, useRouteQuery } from '@shop/api-client/react';
@@ -15,9 +15,8 @@ import { useSignedIn } from '@/session/session';
 import { Button } from '@/ui/button';
 import { Empty } from '@/ui/empty';
 import { ErrorBlock } from '@/ui/error-block';
-import { NavBar, NavBarLead } from '@/ui/nav-bar';
+import { HomeNav, useHomeLayout } from '@/features/decor/decor-nav';
 import { PageShell } from '@/ui/page-shell';
-import { SearchBar } from '@/ui/search-bar';
 import './index.scss';
 
 /**
@@ -43,18 +42,7 @@ export default function Home() {
   const signedIn = useSignedIn();
   const home = useRouteQuery('decor.pageHome');
   const root = home.data?.root.props;
-  // The page's own 搜索框 block is the search entry: in the bar when it asks to be, else further
-  // down, and the bar then only says where you are.
-  const searchBlock = home.data?.blocks.find((block) => block.type === 'searchBar');
-  const navSearch = searchBlock?.props.inNavBar === true ? searchBlock : null;
-  const page = useMemo(
-    () =>
-      home.data && navSearch
-        ? { ...home.data, blocks: home.data.blocks.filter((block) => block !== navSearch) }
-        : home.data,
-    [home.data, navSearch],
-  );
-
+  const layout = useHomeLayout(home.data);
   const lastSignedIn = useRef(signedIn);
   const { refetch } = home;
   useEffect(() => {
@@ -64,43 +52,27 @@ export default function Home() {
   }, [signedIn, refetch]);
 
   // A claim made on another page marks it stale: its 优惠券 block says 已领取 once back here.
-  useRefetchOnShow(routeKey('decor.pageHome'), { when: 'invalidated' });
+  useRefetchOnShow(routeKey('decor.pageHome'), { when: 'invalidated', maxAge: 60_000 });
   usePullToRefresh(() => home.refetch());
   // The page's own title, unless it is the generic 「首页」 every new page starts with: a friend
   // sent a card titled 首页 learns nothing, so the shop's name stands in.
   const ownTitle = root?.title?.trim() && root.title.trim() !== '首页' ? root.title.trim() : null;
   const shopName = config?.name?.trim() || null;
-  useShare(root?.shareEnabled === true ? { route: 'home', params: {} } : null, {
-    title: root?.shareTitle || ownTitle || config?.share.title || shopName || undefined,
-    imageUrl: assetUrl(root?.shareImage) ?? undefined,
-  });
+  useShare(
+    !home.isError && !home.data?.preview && root?.shareEnabled === true
+      ? { route: 'home', params: {} }
+      : null,
+    {
+      title: root?.shareTitle || ownTitle || config?.share.title || shopName || undefined,
+      imageUrl: assetUrl(root?.shareImage) ?? undefined,
+    },
+  );
 
   const title = ownTitle ?? shopName ?? '首页';
-  const logo = root?.navStyle === 'logo' ? (root.navLogo ?? null) : null;
-  const placeholder = navSearch?.props.placeholder;
-  const openSearch = () => navigate({ route: 'search', params: {} });
   return (
     <PageShell title={title}>
-      <NavBar background={root?.navBackground}>
-        {navSearch ? (
-          <>
-            <NavBarLead logo={logo} title={title} beside />
-            <SearchBar
-              className="home__search"
-              placeholder={typeof placeholder === 'string' && placeholder ? placeholder : undefined}
-              onOpen={openSearch}
-            />
-          </>
-        ) : searchBlock ? (
-          <NavBarLead logo={logo} title={title} />
-        ) : (
-          <>
-            {logo ? <NavBarLead logo={logo} title={title} beside /> : null}
-            <SearchBar className="home__search" onOpen={openSearch} />
-          </>
-        )}
-      </NavBar>
-      <Body query={home} page={page} />
+      <HomeNav title={title} layout={layout} />
+      <Body query={home} page={layout.page} />
       <SplashOverlay />
     </PageShell>
   );

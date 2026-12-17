@@ -108,8 +108,16 @@ describe('CouponList', () => {
     expect(couponAction(undefined)).toBe('claim');
     expect(couponAction({ templateId: '1', claimedCount: 0, canClaim: true })).toBe('claim');
     expect(couponAction({ templateId: '1', claimedCount: 2, canClaim: true })).toBe('again');
-    expect(couponAction({ templateId: '1', claimedCount: 1, canClaim: false })).toBe('use');
-    expect(couponAction({ templateId: '1', claimedCount: 0, canClaim: false })).toBe('gone');
+    expect(
+      couponAction({ templateId: '1', claimedCount: 1, canClaim: false, hasUsable: true }),
+    ).toBe('use');
+    expect(couponAction({ templateId: '1', claimedCount: 0, canClaim: false, soldOut: true })).toBe(
+      'gone',
+    );
+    expect(
+      couponAction({ templateId: '1', claimedCount: 1, canClaim: false, hasUsable: false }),
+    ).toBe('disabled');
+    expect(couponAction(undefined, true)).toBe('unknown');
     expect(couponValidity({ ...fixtureCoupons[1]!, validFrom: null })).toBe('06.30 前有效');
   });
 

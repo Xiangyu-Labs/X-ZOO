@@ -299,6 +299,20 @@ describe('checkDocument — DECOR-003', () => {
     );
   });
 
+  it('counts migrated props and UTF-8 defaults against the same storage limit on every save', () => {
+    const draft = doc([
+      { id: 'a', type: 'carousel', v: 1, props: carousel },
+      { id: 'b', type: 'legacy', v: 1, props: { pad: '' } },
+    ]);
+    const extra = Math.floor((DECOR_LIMITS.documentBytes - documentBytes(draft)) / 3);
+    draft.blocks[1]!.props.pad = '中'.repeat(extra);
+    expect(documentBytes(draft)).toBeLessThanOrEqual(DECOR_LIMITS.documentBytes);
+    expect(checkDocument(draft).ok).toBe(false);
+    draft.blocks[1]!.props.pad = '中'.repeat(extra - 1000);
+    const saved = checked(draft);
+    expect(checked(saved.document).document).toEqual(saved.document);
+  });
+
   it('refuses the envelope outright: schema version, block count, byte size', () => {
     expect(checkDocument({ ...doc([]), schemaVersion: 1 }).ok).toBe(false);
     const many = Array.from({ length: DECOR_LIMITS.blocks + 1 }, (_, index) => ({
@@ -335,6 +349,39 @@ describe('checkDocument — DECOR-003', () => {
 });
 
 describe('collectReferences — DECOR-004', () => {
+  it('normalises route targets and direct links, including list filters', () => {
+    const links = [
+      { kind: 'route', to: { route: 'product', params: { id: '12' } } },
+      { kind: 'route', to: { route: 'page', params: { id: '4' } } },
+      { kind: 'route', to: { route: 'article', params: { id: '22' } } },
+      {
+        kind: 'route',
+        to: { route: 'productList', params: { categoryId: '2', labelId: '3', couponId: '4' } },
+      },
+      { kind: 'route', to: { route: 'articleList', params: { categoryId: '8' } } },
+    ];
+    const result = checked(
+      doc([
+        {
+          id: 'a',
+          type: 'carousel',
+          v: 1,
+          props: { slides: links.map((link) => ({ image: IMAGE, link })) },
+        },
+      ]),
+    );
+    expect(result.issues).toEqual([]);
+    expect(collectReferences(result.document).map((ref) => [ref.kind, ref.id, ref.link])).toEqual([
+      ['product', '12', true],
+      ['page', '4', true],
+      ['article', '22', true],
+      ['productCategory', '2', true],
+      ['productLabel', '3', true],
+      ['coupon', '4', true],
+      ['articleCategory', '8', true],
+    ]);
+  });
+
   it('finds links and sources through the editor metadata, not by block name', () => {
     const result = checked(
       doc([
@@ -367,8 +414,8 @@ describe('collectReferences — DECOR-004', () => {
       ]),
     );
     expect(collectReferences(result.document)).toEqual([
-      { kind: 'product', id: '12', path: 'blocks.0.props.slides.0.link' },
-      { kind: 'page', id: '4', path: 'blocks.0.props.slides.1.link' },
+      { kind: 'product', id: '12', path: 'blocks.0.props.slides.0.link', link: true },
+      { kind: 'page', id: '4', path: 'blocks.0.props.slides.1.link', link: true },
       { kind: 'product', id: '5', path: 'blocks.1.props.source.ids.0' },
       { kind: 'product', id: '6', path: 'blocks.1.props.source.ids.1' },
       { kind: 'productLabel', id: '2', path: 'blocks.2.props.source.labelId' },

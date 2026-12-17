@@ -18,6 +18,8 @@ export interface RefetchOnShowOptions {
    * - `invalidated`: only a read a change marked stale (`markStale`), for a heavy page that
    *   should not be fetched again merely because 30 s went by (a decorated 首页).
    */
+  /** Revalidate on return even without explicit invalidation past this age. */
+  maxAge?: number;
   when?: 'stale' | 'always' | 'invalidated' | undefined;
   /**
    * For a page-by-page list (`useInfiniteRouteQuery`) that has only aged past its staleTime:
@@ -80,7 +82,14 @@ export function useRefetchOnShow(queryKey: QueryKey, options: RefetchOnShowOptio
       queryKey,
       type: 'active',
       ...(when === 'stale' ? { stale: true } : {}),
-      ...(when === 'invalidated' ? { predicate: (query) => query.state.isInvalidated } : {}),
+      ...(when === 'invalidated'
+        ? {
+            predicate: (query) =>
+              query.state.isInvalidated ||
+              (options.maxAge !== undefined &&
+                Date.now() - query.state.dataUpdatedAt >= options.maxAge),
+          }
+        : {}),
     });
   });
 }

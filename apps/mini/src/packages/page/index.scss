@@ -1,6 +1,13 @@
 @use '../../ui/tokens' as *;
 
 .micro-page {
+  &__back {
+    display: flex;
+    align-items: center;
+    flex: none;
+    padding: $space-2;
+  }
+
   &__preview {
     display: block;
     padding: $space-3 $space-5;

@@ -320,6 +320,42 @@ function coversProduct(productId: number): SQL {
   )`;
 }
 
+function manualClaimWindow(now: Date) {
+  return and(
+    eq(couponTemplates.status, 'active'),
+    eq(couponTemplates.claimMode, 'manual'),
+    or(isNull(couponTemplates.claimFrom), lte(couponTemplates.claimFrom, now)),
+    or(isNull(couponTemplates.claimTo), gte(couponTemplates.claimTo, now)),
+    // A fixed window that has already closed would issue a dead coupon.
+    or(isNull(couponTemplates.validTo), gte(couponTemplates.validTo, now)),
+  );
+}
+
+/** Wallet ownership, lifetime quota and current spendability are different facts.
+ * Keep this one statement: a final claim moves stock and issues the coupon together. */
+export async function manualOfferStates(
+  db: DbOrTx,
+  args: { now: Date; userId: number; templateIds: number[] },
+) {
+  if (!args.templateIds.length) return [];
+  return db
+    .select({
+      id: couponTemplates.id,
+      perUserLimit: couponTemplates.perUserLimit,
+      active: sql<boolean>`(${and(liveTemplate(), manualClaimWindow(args.now))})`,
+      supplied: sql<boolean>`(${couponTemplates.isUnlimitedSupply} or coalesce(${couponTemplates.remainingCount},0) > 0)`,
+      claimedCount: sql<number>`(count(${userCoupons.id}) filter (where ${userCoupons.status} <> 'revoked'))::int`,
+      hasUsable: sql<boolean>`coalesce(bool_or(${and(eq(userCoupons.status, 'unused'), lte(userCoupons.validFrom, args.now), gte(userCoupons.validTo, args.now))}),false)`,
+    })
+    .from(couponTemplates)
+    .leftJoin(
+      userCoupons,
+      and(eq(userCoupons.templateId, couponTemplates.id), eq(userCoupons.userId, args.userId)),
+    )
+    .where(inArray(couponTemplates.id, args.templateIds))
+    .groupBy(couponTemplates.id);
+}
+
 /**
  * Templates a shopper may claim by hand right now, ignoring their own limit.
  * With `ids`, only those templates, in that order.
@@ -338,13 +374,8 @@ export async function listClaimable(
     liveTemplate(),
     args.ids === undefined ? undefined : inArray(couponTemplates.id, [...args.ids]),
     args.productId === undefined ? undefined : coversProduct(args.productId),
-    eq(couponTemplates.status, 'active'),
-    eq(couponTemplates.claimMode, 'manual'),
-    or(isNull(couponTemplates.claimFrom), lte(couponTemplates.claimFrom, args.now)),
-    or(isNull(couponTemplates.claimTo), gte(couponTemplates.claimTo, args.now)),
+    manualClaimWindow(args.now),
     or(eq(couponTemplates.isUnlimitedSupply, true), gt(couponTemplates.remainingCount, 0)),
-    // A fixed window that has already closed would issue a dead coupon.
-    or(isNull(couponTemplates.validTo), gte(couponTemplates.validTo, args.now)),
   );
   const [rows, counted] = await Promise.all([
     db

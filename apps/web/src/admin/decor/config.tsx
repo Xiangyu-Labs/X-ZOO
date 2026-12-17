@@ -404,6 +404,9 @@ export function buildDecorConfig({
   const rootFields = zodToPuckFields(pageRootProps, custom);
   // Only 首页 draws its own bar; elsewhere the 顶部导航栏 settings would do nothing.
   if (kind !== 'home') for (const key of NAV_ROOT_KEYS) delete rootFields[key];
+  if (kind === 'user_center') {
+    for (const key of ['shareEnabled', 'shareTitle', 'shareImage']) delete rootFields[key];
+  }
   const allowed = registry
     .list()
     .filter((definition) => definition.meta.pages.includes(kind))

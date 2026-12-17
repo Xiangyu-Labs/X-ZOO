@@ -245,6 +245,9 @@ export const couponUserState = z.object({
   claimedCount: z.number().int().min(0),
   /** A 新人券 is never claimable by hand: `false` there, and `claimedCount` says whether it was granted. */
   canClaim: z.boolean(),
+  /** Positive wallet evidence only, never inferred from quota usage. */
+  hasUsable: z.boolean().optional(),
+  soldOut: z.boolean().optional(),
 });
 export type CouponUserState = z.infer<typeof couponUserState>;
 

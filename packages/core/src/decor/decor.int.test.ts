@@ -18,7 +18,7 @@ import {
 import { flashSaleActivities, flashSaleActivitySkus } from '@shop/db/schema/flash-sale';
 import { productPromotions } from '@shop/db/schema/catalog-promotion';
 import { articles } from '@shop/db/schema/cms';
-import { couponTemplates } from '@shop/db/schema/coupon';
+import { couponTemplates, userCoupons } from '@shop/db/schema/coupon';
 import { decorDocuments, decorRevisions } from '@shop/db/schema/decor';
 import { groupbuyActivities } from '@shop/db/schema/groupbuy';
 import { orders } from '@shop/db/schema/order';
@@ -360,18 +360,26 @@ describe('references — DECOR-004', () => {
       id: created.id,
       document: doc([
         grid('g', { mode: 'manual', ids: [onShelf, offShelf] }),
-        carousel('c', [{ ...slide, link: { kind: 'page', id: '999' } }]),
+        carousel('c', [
+          { ...slide, link: { kind: 'page', id: '999' } },
+          { ...slide, link: { kind: 'route', to: { route: 'page', params: { id: '999' } } } },
+        ]),
       ]),
       version: created.draftVersion,
     });
     expect(saved.issues).toEqual([]);
     expect(saved.warnings.map((warning) => warning.path).sort()).toEqual(
-      ['blocks.0.props.source.ids.1', 'blocks.1.props.slides.0.link'].sort(),
+      [
+        'blocks.0.props.source.ids.1',
+        'blocks.1.props.slides.0.link',
+        'blocks.1.props.slides.1.link',
+      ].sort(),
     );
     // Warnings do not block publishing.
     const published = await decor.publish(ctx, { id: created.id, note: '' });
     expect(published.revision.number).toBe(1);
-    expect(published.warnings).toHaveLength(2);
+    expect(published.warnings).toHaveLength(3);
+    expect(published.warnings.filter((w) => w.message.includes('链接目标不可用'))).toHaveLength(2);
   });
 
   it('DECOR-004: each picked label is checked on its own; one with nothing on sale is the warning', async () => {
@@ -920,7 +928,15 @@ describe('per-shopper state — DECOR-015', () => {
       c: {
         coupons: {
           kind: 'coupons',
-          items: [{ templateId: claimable, claimedCount: 1, canClaim: true }],
+          items: [
+            {
+              templateId: claimable,
+              claimedCount: 1,
+              canClaim: true,
+              hasUsable: true,
+              soldOut: false,
+            },
+          ],
         },
       },
     });
@@ -1353,6 +1369,35 @@ describe('the batch-2 blocks (G2)', () => {
     expect(page.personal).toBeNull();
   });
 
+  it('rechecks a cached final offer without treating a spent quota as a usable coupon', async () => {
+    const id = await template({ remainingCount: 1, totalCount: 1 });
+    await live(
+      'home',
+      [block('c', 'couponList', { source: { mode: 'manual', ids: [id] } })],
+      'home',
+    );
+    expect((await decor.resolveHome(anonymous(), NO_CLIENT)).blocks[0]!.data.coupons).toHaveLength(
+      1,
+    );
+    const own = harness.as(shopper(await user('sole-owner')));
+    const other = harness.as(shopper(await user('latecomer')));
+    const issued = await coupon.claim(own, { id });
+    expect((await decor.resolveHome(anonymous(), NO_CLIENT)).blocks[0]!.data.coupons).toEqual([]);
+    expect((await decor.resolveHome(other, NO_CLIENT)).personal?.c?.coupons).toMatchObject({
+      items: [{ canClaim: false, soldOut: true, hasUsable: false }],
+    });
+    expect((await decor.resolveHome(own, NO_CLIENT)).personal?.c?.coupons).toMatchObject({
+      items: [{ canClaim: false, hasUsable: true }],
+    });
+    await ctx.db
+      .update(userCoupons)
+      .set({ status: 'used', usedAt: ctx.clock.now() })
+      .where(eq(userCoupons.id, Number(issued.coupon.id)));
+    expect((await decor.resolveHome(own, NO_CLIENT)).personal?.c?.coupons).toMatchObject({
+      items: [{ claimedCount: 1, canClaim: false, hasUsable: false }],
+    });
+  });
+
   it('DECOR-015: 优惠券 claim state is each shopper’s own, and never in the cached page', async () => {
     const limited = await template({ perUserLimit: 1 });
     const twice = await template({ perUserLimit: 2 });
@@ -1368,14 +1413,14 @@ describe('the batch-2 blocks (G2)', () => {
     const one = await decor.resolveHome(harness.as(shopper(first)), NO_CLIENT);
     const two = await decor.resolveHome(harness.as(shopper(second)), NO_CLIENT);
     expect(one.version).toBe(two.version);
-    expect(one.personal?.c?.coupons).toEqual({
+    expect(one.personal?.c?.coupons).toMatchObject({
       kind: 'coupons',
       items: [
         { templateId: limited, claimedCount: 1, canClaim: false },
         { templateId: twice, claimedCount: 1, canClaim: true },
       ],
     });
-    expect(two.personal?.c?.coupons).toEqual({
+    expect(two.personal?.c?.coupons).toMatchObject({
       kind: 'coupons',
       items: [
         { templateId: limited, claimedCount: 0, canClaim: true },

@@ -34,6 +34,7 @@ import { DomainError } from '../kernel/errors';
 import { readCachedPage, writeCachedPage } from './decor.cache';
 import { assertPreviewToken } from './decor.preview';
 import {
+  availableGuestCoupons,
   couponStatesFor,
   defaultResolvers,
   heldNewcomerCouponsFor,
@@ -387,6 +388,30 @@ async function refreshPrices(ctx: Ctx, page: PublicPage): Promise<void> {
   }
 }
 
+async function refreshGuestCoupons(ctx: Ctx, page: PublicPage) {
+  if (isSignedIn(ctx)) return;
+  const slots = page.blocks.flatMap((block) =>
+    Object.entries(block.kinds).flatMap(([key, kind]) => {
+      const rows = block.data[key];
+      return kind === 'coupons' && rows?.length
+        ? [{ block, key, ids: rows.map((row) => (row as { templateId: string }).templateId) }]
+        : [];
+    }),
+  );
+  if (!slots.length) return;
+  try {
+    const fresh = await availableGuestCoupons(
+      ctx.as(anonymousActor),
+      slots.flatMap((slot) => slot.ids),
+    );
+    for (const { block, key, ids } of slots)
+      block.data[key] = ids.flatMap((id) => fresh.get(id) ?? []);
+  } catch (error) {
+    ctx.logger.warn({ err: error }, 'decor: guest offers unavailable');
+    for (const { block, key } of slots) block.data[key] = null;
+  }
+}
+
 /** A published revision, through the cache. */
 async function servePublished(
   ctx: Ctx,
@@ -415,7 +440,7 @@ async function servePublished(
     );
     if (cacheable) await writeCachedPage(ctx, revisionId, page);
   } else {
-    await refreshPrices(ctx, page);
+    await Promise.all([refreshPrices(ctx, page), refreshGuestCoupons(ctx, page)]);
   }
   return finish(ctx, page, input, options);
 }

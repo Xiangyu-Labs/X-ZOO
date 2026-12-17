@@ -155,7 +155,7 @@ export async function referenceWarnings(
         if (!visible.has(ref.id)) {
           warnings.push({
             path: ref.path,
-            message: `${checker.label} ${ref.id} ${checker.unavailable}，商城中不会显示`,
+            message: `${checker.label} ${ref.id} ${checker.unavailable}，${ref.link ? '链接目标不可用' : '商城中不会显示'}`,
           });
         }
       }

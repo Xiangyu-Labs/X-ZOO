@@ -38,6 +38,7 @@ export {
   adminUpdate,
   claim,
   listApplicable,
+  manualOfferStates,
   listClaimable,
   listHeldNewUser,
   listMine,
