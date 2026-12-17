@@ -115,30 +115,65 @@ export function NotificationLogsPage() {
             width: 100,
             fixed: 'right' as const,
             render: (_value: unknown, row: NotificationLog) => (
-              <ConfirmButton
-                route={notificationAdminLogRetry}
-                input={{ params: { id: row.id }, body: {} }}
-                title="重新发送该通知？"
-                // Worth saying out loud: the claim keys mean a retry is not a
-                // duplicate, and an operator who believes otherwise will not
-                // press the button when they should.
-                description="已成功的渠道不会重复发送，只会重试失败的那些。"
-                invalidate={[notificationAdminLogList]}
-                onSuccess={(result) =>
-                  tellOutcome(
-                    queuedRetryOutcome({
-                      succeeded: result.succeeded,
-                      message: result.message,
-                      status: result.log.status,
-                      lastErrorSummary: result.log.lastErrorSummary,
-                    }),
-                  )
-                }
-                permission="notification:log:handle"
-                buttonProps={{ type: 'link', size: 'small', disabled: row.status === 'done' }}
-              >
-                重试
-              </ConfirmButton>
+              <Space orientation="vertical" size="small">
+                {row.channels.flatMap((item) => {
+                  const version = item.reviewVersion;
+                  const channel = item.channel;
+                  if (!version || channel === 'inApp') return [];
+                  const label = NOTIFICATION_CHANNEL[channel].label;
+                  return (['confirmedSent', 'confirmedNotSent'] as const).map((decision) => {
+                    const sent = decision === 'confirmedSent';
+                    return (
+                      <ConfirmButton
+                        key={channel + decision}
+                        route={notificationAdminLogRetry}
+                        input={{
+                          params: { id: row.id },
+                          body: { review: { channel, version, decision } },
+                        }}
+                        title={
+                          sent ? `已向服务商确认${label}送达？` : `已向服务商确认${label}未发出？`
+                        }
+                        description={
+                          sent
+                            ? '登记为已发送，不会再发此渠道。'
+                            : '仅当服务商明确未受理时解除锁定并重新排队；结果不明请取消。'
+                        }
+                        invalidate={[notificationAdminLogList]}
+                        permission="notification:log:handle"
+                        buttonProps={{ type: 'link', size: 'small', danger: !sent }}
+                      >
+                        {label}
+                        {sent ? '已核实送达' : '已核实未发'}
+                      </ConfirmButton>
+                    );
+                  });
+                })}
+                <ConfirmButton
+                  route={notificationAdminLogRetry}
+                  input={{ params: { id: row.id }, body: {} }}
+                  title="重新发送该通知？"
+                  // Worth saying out loud: the claim keys mean a retry is not a
+                  // duplicate, and an operator who believes otherwise will not
+                  // press the button when they should.
+                  description="只重试可恢复的失败。已发送、已跳过及尚未核实的渠道不会补发。"
+                  invalidate={[notificationAdminLogList]}
+                  onSuccess={(result) =>
+                    tellOutcome(
+                      queuedRetryOutcome({
+                        succeeded: result.succeeded,
+                        message: result.message,
+                        status: result.log.status,
+                        lastErrorSummary: result.log.lastErrorSummary,
+                      }),
+                    )
+                  }
+                  permission="notification:log:handle"
+                  buttonProps={{ type: 'link', size: 'small', disabled: row.status === 'done' }}
+                >
+                  重试
+                </ConfirmButton>
+              </Space>
             ),
           },
         ]}

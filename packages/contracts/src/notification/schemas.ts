@@ -376,6 +376,9 @@ export const notificationChannelOutcome = z.enum(['sent', 'skipped', 'failed', '
 export type NotificationChannelOutcome = z.infer<typeof notificationChannelOutcome>;
 
 export const notificationLogChannel = z.object({
+  /** Opaque version of an unconfirmed ticket. Not a provider id or authorization. */
+  reviewVersion: z.string().length(64).optional(),
+
   channel: notificationChannel,
   outcome: notificationChannelOutcome,
   /** Why it did not go out, in Chinese and safe to show. `null` when it was sent. */
@@ -419,6 +422,13 @@ export const notificationLogListQuery = pageQuery.extend({
 export type NotificationLogListQuery = z.infer<typeof notificationLogListQuery>;
 
 export const pagedNotificationLogs = paged(notificationLog);
+
+export const notificationReceiptReview = z.object({
+  channel: z.enum(['wechatOa', 'wechatMini', 'sms']),
+  version: z.string().length(64),
+  decision: z.enum(['confirmedSent', 'confirmedNotSent']),
+});
+export type NotificationReceiptReview = z.infer<typeof notificationReceiptReview>;
 
 export const notificationLogRetryResult = z.object({
   log: notificationLog,

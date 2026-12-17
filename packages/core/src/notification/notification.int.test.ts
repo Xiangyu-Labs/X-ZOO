@@ -1,3 +1,5 @@
+import { notificationConfig } from './notification.config';
+import { pruneInbox } from './notification.service';
 import { NotificationPreparationError } from './notification.prepare';
 import { channelProblems } from './notification.channels';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -310,6 +312,39 @@ describe('fan-out', () => {
   });
 });
 
+describe('inbox retention', () => {
+  it('previews by default, respects the exact cutoff and keeps receipts', async () => {
+    const userId = await makeUser(),
+      adminId = await makeAdmin();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 56 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    const now = harness.clock.now();
+    const cutoff = new Date(now.getTime() - 180 * 86400000);
+    const early = new Date(cutoff.getTime() - 1);
+    await harness.ctx.db.insert(notificationMessages).values([
+      { audience: 'admin', adminId, title: '测试', content: '未读', createdAt: early },
+      {
+        audience: 'user',
+        userId,
+        title: '测试',
+        content: '已删除',
+        deletedAt: now,
+        createdAt: early,
+      },
+      { audience: 'user', userId, title: '测试', content: '边界', createdAt: cutoff },
+    ]);
+    expect(await pruneInbox(harness.ctx, 1)).toEqual({ eligible: 2, removed: 0, preview: true });
+    await harness.ctx.config.set(notificationConfig, { retentionDays: 0, cleanupEnabled: true });
+    expect((await pruneInbox(harness.ctx, 1)).removed).toBe(0);
+    await harness.ctx.config.set(notificationConfig, { retentionDays: 180, cleanupEnabled: true });
+    expect((await pruneInbox(harness.ctx, 1)).removed).toBe(1);
+    expect((await pruneInbox(harness.ctx, 1)).removed).toBe(1);
+    expect((await pruneInbox(harness.ctx, 1)).removed).toBe(0);
+    expect(await messagesFor('userId', userId)).toHaveLength(2);
+    expect(await harness.ctx.db.select().from(notificationDeliveries)).toHaveLength(1);
+  });
+});
+
 describe('a channel that fails', () => {
   it('does not send to a previously skipped channel or erase delivery when the switch changes', async () => {
     const userId = await makeUser();
@@ -467,6 +502,53 @@ describe('a channel that fails', () => {
     expect(port.calls).toBe(0);
   });
 
+  it.each(['confirmedSent', 'confirmedNotSent'] as const)(
+    'only reconciles the reviewed ticket: %s',
+    async (decision) => {
+      const userId = await makeUser();
+      await record({ event: 'order_paid', subject: { scope: 'order', id: 96 }, userId });
+      await dispatchEffectsOnce(harness.ctx);
+      await enableSms('order_paid');
+      registerSmsPort(smsPort(() => ({ ok: false, errorCode: 'TRANSPORT' })));
+      await record({ event: 'order_paid', subject: { scope: 'order', id: 97 }, userId });
+      expect(await dispatchEffectsOnce(harness.ctx, { maxAttempts: 1 })).toMatchObject({
+        parked: 1,
+      });
+      const admin = harness.as({
+        kind: 'admin',
+        id: 1,
+        permissions: ['notification:log:handle', 'notification:log:read'],
+        isSuper: true,
+      });
+      const [entry] = (
+        await notificationAdmin.listLogs(admin, { page: 1, pageSize: 10, status: 'unknown' })
+      ).items;
+      const id = entry!.id;
+      const version = entry!.channels.find((ch) => ch.channel === 'sms')?.reviewVersion;
+      expect(version).toHaveLength(64);
+      await expect(
+        notificationAdmin.retryLog(
+          admin,
+          { id },
+          { channel: 'sms', decision, version: '0'.repeat(64) },
+        ),
+      ).rejects.toMatchObject({ code: 'NOTIFICATION_LOG_NOT_RETRYABLE' });
+      expect(
+        (
+          await notificationAdmin.retryLog(
+            admin,
+            { id },
+            { channel: 'sms', decision, version: version! },
+          )
+        ).succeeded,
+      ).toBe(true);
+      const recovered = smsPort(() => ({ ok: true }));
+      registerSmsPort(recovered);
+      expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+      expect(recovered.calls).toBe(decision === 'confirmedSent' ? 0 : 1);
+      expect(await messagesFor('userId', userId)).toHaveLength(2);
+    },
+  );
   it('does not replay a provider call whose response was lost', async () => {
     const userId = await makeUser();
     await record({ event: 'order_paid', subject: { scope: 'order', id: 94 }, userId });

@@ -1,3 +1,4 @@
+import { notificationConfig } from './notification.config';
 import { currentData, type FanOutPayload } from './notification.delivery';
 import { NotificationPreparationError } from './notification.prepare';
 import { WechatPreparationError } from '../wechat';
@@ -256,16 +257,26 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
     report.skipped.push(...event.channels.filter(open).map((channel) => ({ channel, reason })));
   // Before durable receipts a partial send could outlive its Redis marker.
   // Resetting attempts is not a fresh dispatch. Hold undocumented recipients for review.
+  if (effect.previouslyDispatched && event.audience === 'user') {
+    const confirmed = await readClaimedChannels(
+      ctx,
+      effect.scopeId,
+      [payload?.userId ?? null],
+      event.channels,
+    );
+    for (const channel of confirmed.filter(open)) report.sent.push(channel);
+    const uncertain = await repo.uncertainReceipts(ctx.db, [effect.id]);
+    for (const channel of event.channels.filter(open)) {
+      if (
+        uncertain.some((r) => r.key === claimKey(effect.scopeId, channel, payload?.userId ?? null))
+      )
+        report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
+    }
+  }
   const legacy = payload?.deliveryVersion !== 2 && effect.previouslyDispatched === true;
   if (legacy) {
-    const claimed =
-      event.audience === 'user'
-        ? await readClaimedChannels(ctx, effect.scopeId, [payload?.userId ?? null], event.channels)
-        : [];
-    for (const channel of event.channels.filter(open)) {
-      if (claimed.includes(channel)) report.sent.push(channel);
-      else report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
-    }
+    for (const channel of event.channels.filter(open))
+      report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
     return report;
   }
   const template = await ensureTemplate(ctx, event);
@@ -489,6 +500,14 @@ async function deliverInApp(
     };
     await publishToAdmin(ctx, row.adminId, streamEvent);
   }
+}
+
+export async function pruneInbox(ctx: Ctx, limit: number) {
+  const { retentionDays, cleanupEnabled } = await ctx.config.get(notificationConfig);
+  if (!retentionDays) return { eligible: 0, removed: 0, preview: true };
+  const cutoff = new Date(ctx.clock.now().getTime() - retentionDays * 86400_000);
+  const counts = await ctx.withTx((tx) => repo.pruneMessages(tx, cutoff, limit, !cleanupEnabled));
+  return { ...counts, preview: !cleanupEnabled };
 }
 
 /**

@@ -31,8 +31,16 @@ export const notificationConfig = defineConfigGroup({
     miniProgramState: z.enum(['developer', 'trial', 'formal']).default('formal'),
     /** In-app messages older than this are pruned by the nightly job. 0 keeps them forever. */
     retentionDays: z.number().int().min(0).max(3650).default(180),
+    cleanupEnabled: z.boolean().default(false),
   }),
   ui: {
+    cleanupEnabled: {
+      label: '自动清理过期站内信',
+      type: 'switch',
+      help: '默认关闭。请先核对夜间任务日志里的预计删除量，启用后会永久删除过期站内信（含未读及已软删除），不影响投递凭据。',
+      order: 5,
+    },
+
     miniProgramState: {
       label: '小程序版本',
       type: 'select',
@@ -47,7 +55,7 @@ export const notificationConfig = defineConfigGroup({
       label: '站内信保留天数',
       type: 'number',
       unit: 'days',
-      help: '0 表示永久保留',
+      help: '0 表示永久保留；默认只统计，启用清理后按发送时间计算',
       order: 4,
     },
   },

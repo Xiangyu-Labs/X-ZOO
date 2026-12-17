@@ -76,6 +76,40 @@ export async function shipmentState(db: DbOrTx, id: number, userId: number) {
   return row;
 }
 
+// Hard-delete only inbox content, never the delivery proofs or the outbox.
+export async function pruneMessages(tx: Tx, cutoff: Date, limit: number, preview: boolean) {
+  const t = notificationMessages;
+  const expired = sql`${t.createdAt}<${cutoff}`;
+  if (preview) {
+    const [estimate] = await tx
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(t)
+      .where(expired);
+    return { eligible: estimate?.count ?? 0, removed: 0 };
+  }
+  const batch = await tx
+    .select({ id: t.id })
+    .from(t)
+    .where(expired)
+    .orderBy(asc(t.createdAt), asc(t.id))
+    .limit(limit)
+    .for('update', { skipLocked: true });
+  if (!batch.length) return { eligible: 0, removed: 0 };
+  const rows = await tx
+    .delete(t)
+    .where(
+      and(
+        inArray(
+          t.id,
+          batch.map((item) => item.id),
+        ),
+        expired,
+      ),
+    )
+    .returning({ id: t.id });
+  return { eligible: batch.length, removed: rows.length };
+}
+
 type Receipt = typeof notificationDeliveries.$inferInsert;
 export async function reserveDeliveries(db: DbOrTx, receipts: Receipt[]): Promise<Set<string>> {
   if (!receipts.length) return new Set();
@@ -96,6 +130,14 @@ export async function sentKeys(db: DbOrTx, keys: string[]): Promise<Set<string>>
   return new Set(rows.map((row) => row.key));
 }
 
+export async function uncertainReceipts(db: DbOrTx, ids: number[]) {
+  const t = notificationDeliveries;
+  if (ids.length === 0) return [];
+  return db
+    .select({ effectId: t.effectId, key: t.key, ticket: t.ticket })
+    .from(t)
+    .where(and(inArray(t.effectId, ids), eq(t.state, 'uncertain')));
+}
 export async function priorDelivery(
   db: DbOrTx,
   key: string,

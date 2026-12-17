@@ -27,6 +27,7 @@
 
 export {
   notify,
+  pruneInbox,
   notificationKey,
   NOTIFICATION_SCOPE,
   type NotifyInput,

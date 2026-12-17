@@ -9,6 +9,7 @@ import {
   notificationLogExample,
   notificationLogListQuery,
   notificationLogRetryResult,
+  notificationReceiptReview,
   notificationMessageListQuery,
   notificationTemplate,
   notificationTemplateExample,
@@ -314,7 +315,7 @@ export const notificationAdminLogRetry = defineRoute({
   summary: '重试通知发送',
   tags: ['notification'],
   params: messageParams,
-  body: z.object({}),
+  body: z.object({ review: notificationReceiptReview.optional() }),
   response: notificationLogRetryResult,
   errors: ['NOTIFICATION_LOG_NOT_RETRYABLE', 'NOT_FOUND'],
   examples: [

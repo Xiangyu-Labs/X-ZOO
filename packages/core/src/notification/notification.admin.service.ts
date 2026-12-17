@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   NotificationChannel,
   NotificationChannelToggleBody,
@@ -5,6 +6,7 @@ import type {
   NotificationLogChannel,
   NotificationLogListQuery,
   NotificationLogRetryResult,
+  NotificationReceiptReview,
   NotificationTemplate,
   NotificationTemplateForm,
   NotificationTemplateListQuery,
@@ -178,6 +180,9 @@ export async function toggleChannel(
  */
 const LOG_SCOPES = [NOTIFICATION_SCOPE] as const;
 
+function receiptVersion(ticket: string) {
+  return createHash('sha256').update(ticket).digest('hex');
+}
 export async function listLogs(
   ctx: Ctx,
   query: NotificationLogListQuery,
@@ -208,8 +213,14 @@ export async function listLogs(
       : [];
   });
   const sent = await repo.sentKeys(ctx.db, keys);
+  const unresolved = await repo.uncertainReceipts(
+    ctx.db,
+    rows.filter((row) => row.status === 'unknown').map((row) => row.id),
+  );
+  const reviews = new Map(unresolved.map((item) => [item.key, receiptVersion(item.ticket)]));
+
   return {
-    items: await Promise.all(rows.map((row) => toLog(ctx, row, sent))),
+    items: await Promise.all(rows.map((row) => toLog(ctx, row, sent, reviews))),
     total,
     page: query.page,
     pageSize: query.pageSize,
@@ -225,13 +236,41 @@ export async function listLogs(
 export async function retryLog(
   ctx: Ctx,
   input: { id: string },
+  review?: NotificationReceiptReview,
 ): Promise<NotificationLogRetryResult> {
   requirePermission(ctx, notificationPermissions['log:handle']);
   const id = Number(input.id);
   const row = await findEffectById(ctx.db, id, LOG_SCOPES);
   if (!row) throw new DomainError('NOT_FOUND');
 
-  const { won } = await retryEffect(ctx.db, id, ctx.clock.now(), LOG_SCOPES);
+  // Re-queuing and an explicit operator decision must either both commit or
+  // neither commit. A stale dialog can never release a later delivery ticket.
+  const { won } = await ctx.withTx(async (tx) => {
+    const now = ctx.clock.now();
+    const retry = await retryEffect(tx, id, now, LOG_SCOPES);
+    if (!review) return retry;
+    requirePermission(ctx, notificationPermissions['log:read']);
+    const payload = row.payload as { deliveryVersion?: number; userId?: number } | null;
+    if (!retry.won || row.status !== 'unknown' || payload?.deliveryVersion !== 2 || !payload.userId)
+      throw new DomainError('NOTIFICATION_LOG_NOT_RETRYABLE');
+    const key = claimKey(row.scopeId, review.channel, payload.userId);
+    const receipt = (await repo.uncertainReceipts(tx, [id])).find((r) => r.key === key);
+    if (
+      !receipt ||
+      receiptVersion(receipt.ticket) !== review.version ||
+      !(await repo.finishDelivery(
+        tx,
+        key,
+        receipt.ticket,
+        review.decision === 'confirmedSent' ? 'sent' : null,
+        now,
+      ))
+    )
+      throw new DomainError('NOTIFICATION_LOG_NOT_RETRYABLE', {
+        message: '投递凭据已变化，请重新核对',
+      });
+    return retry;
+  });
   const fresh = (await findEffectById(ctx.db, id, LOG_SCOPES)) ?? row;
   return {
     log: await toLog(ctx, fresh),
@@ -352,6 +391,7 @@ async function toLog(
   ctx: Ctx,
   row: EffectDetailRow,
   sent?: ReadonlySet<string>,
+  reviews?: ReadonlyMap<string, string>,
 ): Promise<NotificationLog> {
   const { code, subject } = splitScopeId(row.scopeId);
   const event = findNotificationEvent(code);
@@ -364,7 +404,20 @@ async function toLog(
     subject,
     status: row.status === 'done' ? 'done' : row.status === 'unknown' ? 'unknown' : 'pending',
     attempts: row.attempts,
-    channels: event ? await logChannels(ctx, row, event, sent) : [],
+    channels: event
+      ? (await logChannels(ctx, row, event, sent)).map((channel) => {
+          const payload = row.payload as { deliveryVersion?: number; userId?: number } | null;
+          if (
+            row.status !== 'unknown' ||
+            payload?.deliveryVersion !== 2 ||
+            !payload.userId ||
+            channel.channel === 'inApp'
+          )
+            return channel;
+          const version = reviews?.get(claimKey(row.scopeId, channel.channel, payload.userId));
+          return version ? { ...channel, reviewVersion: version } : channel;
+        })
+      : [],
     lastError: row.lastError,
     // A row from before `last_error_summary` reads from its raw text.
     lastErrorSummary: row.lastErrorSummary ?? readableError(row.lastError),
