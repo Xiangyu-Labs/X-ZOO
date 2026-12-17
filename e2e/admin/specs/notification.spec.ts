@@ -1,7 +1,8 @@
-import { getEffectHandler } from '@shop/core/effects';
+import { dispatchEffectsOnce } from '@shop/core/effects';
 import { withTx } from '@shop/core/kernel';
 import {
   notificationKey,
+  NOTIFICATION_SCOPE,
   notify,
   registerNotificationDomain,
   type NotifyInput,
@@ -18,13 +19,9 @@ import type { Stack } from '../src/stack';
  * 通知 (N1) — a 退款申请 notification, from the effect row to the admin who
  * may act on it, and to nobody else.
  *
- * The suite runs no worker, so the arrangement plays the dispatcher's part in
- * the open: `notify` writes the effect row inside a transaction exactly as the
- * refund domain does, and the registered handler for that row is then run once
- * and the row marked `done` — which is all `dispatchEffectsOnce` does for it.
- * Running the real dispatcher instead would also claim every other due row in
- * this database (the refund spec's execution effect among them) and turn this
- * spec into a side effect of that one.
+ * The suite runs no worker. The arrangement records the send exactly as the
+ * refund domain does and lets the real dispatcher claim and complete just
+ * that effect. An unscoped pass would also run other specs' due effects.
  *
  * Everything after the arrangement is asserted where an operator would meet
  * it: the inbox API behind the bell, the send log, the template screen, and
@@ -56,35 +53,22 @@ function refundApplied(title = 'E2E'): NotifyInput {
   };
 }
 
-/** `notify` in a transaction, then the handler once, then `done` — the dispatcher's one pass. */
+/** Record the event, then claim, deliver and settle only its own effect. */
 async function notifyAndDispatch(shop: Stack, input: NotifyInput): Promise<void> {
   registerNotificationDomain();
-  await withTx(shop.db, (tx) => notify(tx, shop.ctx, input));
-  const [row] = await shop.db
-    .select()
+  const created = await withTx(shop.db, (tx) => notify(tx, shop.ctx, input));
+  expect(created, 'notify did not create this send').toBe(true);
+  const [only] = await shop.db
+    .select({ scope: effects.scope, scopeId: effects.scopeId, eventType: effects.eventType })
     .from(effects)
-    .where(and(eq(effects.scope, 'notification'), eq(effects.scopeId, notificationKey(input))));
-  expect(row, 'notify wrote no effect row — is the event still registered?').toBeDefined();
-  const handler = getEffectHandler(row!.scope, row!.eventType);
-  expect(handler, `${row!.scope}/${row!.eventType} has no handler`).toBeDefined();
-  await handler!(shop.ctx, {
-    id: row!.id,
-    scope: row!.scope,
-    scopeId: row!.scopeId,
-    eventType: row!.eventType,
-    payload: row!.payload,
-    attempts: row!.attempts + 1,
+    .where(and(eq(effects.scope, NOTIFICATION_SCOPE), eq(effects.scopeId, notificationKey(input))));
+  expect(only, 'notify wrote no effect row').toBeDefined();
+  expect(await dispatchEffectsOnce(shop.ctx, { only: only! })).toEqual({
+    claimed: 1,
+    done: 1,
+    retried: 0,
+    parked: 0,
   });
-  await shop.db
-    .update(effects)
-    .set({
-      status: 'done',
-      attempts: row!.attempts + 1,
-      lastError: null,
-      lastErrorSummary: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(effects.id, row!.id));
 }
 
 interface InboxItem {

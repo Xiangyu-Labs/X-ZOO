@@ -1,7 +1,7 @@
 import type { APIRequestContext } from '@playwright/test';
-import { wechatMiniCodes } from '@shop/db/schema/wechat';
-import { eq } from 'drizzle-orm';
+import { miniCodeResult } from '@shop/contracts/wechat/schemas';
 
+import { miniCodeRequests, type MiniCodeRequest } from '../src/gateway-control';
 import { test, expect } from '../src/mini';
 import type { Stack } from '../src/stack';
 import {
@@ -19,40 +19,42 @@ import { openFresh, shown } from '../src/mini-pages/shown';
  * A 小程序码 opens the page it was made for (SHARE-001). The shopper's app asks for a code
  * (`GET /api/v1/share/mini-codes`, what the poster draws); the server takes the page from the
  * route catalogue and the scene from `encodeScene`, and asks WeChat (the fake
- * `api.weixin.qq.com`) for the picture. What WeChat would encode into that picture is the
- * `(page, scene)` the server cached in `wechat_mini_codes`; scanning it starts the app on that
- * page with `scene` URI-encoded in the query, which is what the phone here is handed. The app
- * decodes the scene back into the route's params (`readRouteParams`).
+ * `api.weixin.qq.com`) for the picture. The fixture captures the actual `(page, scene)`
+ * sent to WeChat; the DB cache key isn't a page path. Scanning starts the app on that page
+ * with `scene` URI-encoded in the query. The app decodes it back into the route's params.
  */
 
-interface Code {
-  page: string;
-  scene: string;
-}
-
-/** Asks for the code of `route` as the shopper, and reads back what WeChat was asked to encode. */
-async function miniCode(
+async function requestMiniCode(
   api: APIRequestContext,
-  shop: Stack,
   route: string,
   id?: string | number,
-): Promise<Code> {
+): Promise<string> {
   const query = new URLSearchParams({ route, ...(id === undefined ? {} : { id: String(id) }) });
   const response = await api.get(`/api/v1/share/mini-codes?${query.toString()}`);
   expect(response.status(), await response.text()).toBe(200);
-  const { url } = (await response.json()) as { url: string };
-  const rows = await shop.db
-    .select({ page: wechatMiniCodes.page, scene: wechatMiniCodes.scene })
-    .from(wechatMiniCodes)
-    .where(eq(wechatMiniCodes.url, url));
-  expect(rows, `no cached code for ${url}`).toHaveLength(1);
-  return rows[0]!;
+  return miniCodeResult.parse(await response.json()).url;
+}
+
+/** Read the real provider request, including when an opt-in warm stack already has the code. */
+async function issueCode(
+  api: APIRequestContext,
+  shop: Stack,
+  route: string,
+  expected: MiniCodeRequest,
+  id?: string | number,
+): Promise<{ url: string; code: MiniCodeRequest }> {
+  const before = await miniCodeRequests(shop.gatewayControlUrl);
+  const matches = (code: MiniCodeRequest) =>
+    code.page === expected.page && code.scene === expected.scene;
+  const cached = before.find(matches);
+  const url = await requestMiniCode(api, route, id);
+  const after = await miniCodeRequests(shop.gatewayControlUrl);
+  expect(after.slice(before.length)).toEqual(cached ? [] : [expected]);
+  return { url, code: cached ?? after[before.length]! };
 }
 
 /** Scanning `code`: WeChat starts the app on its page with the scene, URI-encoded. */
-function scanned(code: Code): string {
-  // The release version's cache key is the bare page; another version prefixes `<env>:`.
-  expect(code.page).not.toContain(':');
+function scanned(code: MiniCodeRequest): string {
   return `/#/${code.page}?scene=${encodeURIComponent(code.scene)}`;
 }
 
@@ -68,18 +70,23 @@ test('SHARE-001: a 小程序码 opens the product, coupon or decor page it was m
   const shopper = await returningShopper(page, wechatUser, shop, playwright);
 
   // 商品详情: `id=<n>`.
-  const product = await miniCode(shopper.api, shop, 'product', shop.fixtures.postageProductId);
-  expect(product).toEqual({
-    page: 'pages/product/index',
-    scene: `id=${shop.fixtures.postageProductId}`,
-  });
-  await openFresh(page, scanned(product));
+  const productId = shop.fixtures.postageProductId;
+  const product = await issueCode(
+    shopper.api,
+    shop,
+    'product',
+    { page: 'pages/product/index', scene: `id=${productId}` },
+    productId,
+  );
+  await openFresh(page, scanned(product.code));
   await expect(new ProductPage(page).name()).toHaveText('E2E 运费商品');
 
   // 领券中心 takes no params: its scene is `_`, which WeChat requires to be non-empty.
-  const coupons = await miniCode(shopper.api, shop, 'couponCenter');
-  expect(coupons.scene).toBe('_');
-  await openFresh(page, scanned(coupons));
+  const coupons = await issueCode(shopper.api, shop, 'couponCenter', {
+    page: 'packages/promo/coupons/index',
+    scene: '_',
+  });
+  await openFresh(page, scanned(coupons.code));
   await expect(page).toHaveURL(/packages\/promo\/coupons\/index/);
   await expect(shown(page).locator('#coupon-center')).toBeVisible();
 
@@ -97,13 +104,20 @@ test('SHARE-001: a 小程序码 opens the product, coupon or decor page it was m
     ]),
   );
   await publishDecorPage(adminApi, draft, 'e2e 分享');
-  const micro = await miniCode(shopper.api, shop, 'page', draft.id);
-  await openFresh(page, scanned(micro));
+  const micro = await issueCode(
+    shopper.api,
+    shop,
+    'page',
+    { page: 'packages/page/index', scene: `id=${draft.id}` },
+    draft.id,
+  );
+  await openFresh(page, scanned(micro.code));
   await expect(new MicroPage(page).block('titleBar')).toContainText('扫码打开的微页面');
 
   // The same page and scene again is the cached code, not a new WeChat call.
-  const again = await miniCode(shopper.api, shop, 'product', shop.fixtures.postageProductId);
-  expect(again).toEqual(product);
+  const beforeRepeat = await miniCodeRequests(shop.gatewayControlUrl);
+  expect(await requestMiniCode(shopper.api, 'product', productId)).toBe(product.url);
+  expect(await miniCodeRequests(shop.gatewayControlUrl)).toEqual(beforeRepeat);
 
   expect(consoleErrors).toEqual([]);
   expect(failedRequests).toEqual([]);
