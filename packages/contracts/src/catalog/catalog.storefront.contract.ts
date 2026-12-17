@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { id } from '../_conventions/common';
+import { id, pageQuery } from '../_conventions/common';
 import { defineRoute } from '../_conventions/route';
 import {
   favoriteAddBatchBody,
@@ -298,10 +298,7 @@ export const catalogFavoriteList = defineRoute({
   auth: 'user',
   summary: '我的收藏',
   tags: ['catalog'],
-  query: z.object({
-    page: z.coerce.number().int().min(1).default(1),
-    pageSize: z.coerce.number().int().min(1).max(100).default(20),
-  }),
+  query: pageQuery,
   response: pagedFavorites,
   examples: [
     {
@@ -427,10 +424,7 @@ export const catalogHistoryList = defineRoute({
   auth: 'user',
   summary: '我的足迹',
   tags: ['catalog'],
-  query: z.object({
-    page: z.coerce.number().int().min(1).default(1),
-    pageSize: z.coerce.number().int().min(1).max(100).default(20),
-  }),
+  query: pageQuery,
   response: pagedHistory,
   examples: [
     {

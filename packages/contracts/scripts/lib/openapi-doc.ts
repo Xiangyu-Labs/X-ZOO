@@ -6,7 +6,7 @@
  * document — they are tagged and their paths never collide.
  */
 import { OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { errorRegistry } from '../../src/errors.gen';
 import { errorBody } from '../../src/_conventions/errors';
 import { surfaceOf, type AnyRouteDef } from '../../src/_conventions/route';
@@ -37,6 +37,45 @@ function statusesFor(route: AnyRouteDef): number[] {
   return [...codes].sort((a, b) => a - b);
 }
 
+const cacheHeaders = {
+  ETag: { schema: { type: 'string' } },
+  'X-Server-Time': { schema: { type: 'string', format: 'date-time' } },
+};
+
+function requestBody(route: AnyRouteDef) {
+  if (route.filePart)
+    return {
+      required: true,
+      content: {
+        'multipart/form-data': {
+          schema: {
+            type: 'object' as const,
+            required: [route.filePart],
+            properties: { [route.filePart]: { type: 'string' as const, format: 'binary' } },
+          },
+        },
+      },
+    };
+  if (route.rawBody)
+    return {
+      required: true,
+      content: {
+        [route.rawBody]: {
+          schema:
+            route.rawBody === 'text/xml'
+              ? { type: 'string' as const }
+              : { type: 'object' as const, additionalProperties: true },
+        },
+      },
+    };
+  if (route.body)
+    return {
+      required: !route.body.safeParse(undefined).success,
+      content: { 'application/json': { schema: route.body } },
+    };
+  return undefined;
+}
+
 export function buildDocument(routes: readonly AnyRouteDef[]) {
   const registry = new OpenAPIRegistry();
 
@@ -45,18 +84,24 @@ export function buildDocument(routes: readonly AnyRouteDef[]) {
     in: 'cookie',
     name: 'admin_session',
   });
+  const adminBearer = registry.registerComponent('securitySchemes', 'adminBearer', {
+    type: 'http',
+    scheme: 'bearer',
+  });
   const userBearer = registry.registerComponent('securitySchemes', 'userBearer', {
     type: 'http',
     scheme: 'bearer',
   });
 
   for (const route of routes) {
-    const security =
-      route.auth === 'admin' || route.auth === 'admin-optional'
-        ? [{ [adminSession.name]: [] }]
-        : route.auth === 'user' || route.auth === 'user-optional'
-          ? [{ [userBearer.name]: [] }]
-          : [];
+    const security: Record<string, string[]>[] = [];
+    if (route.auth === 'admin' || route.auth === 'admin-optional') {
+      security.push({ [adminSession.name]: [] });
+      if (route.auth === 'admin' && !route.consoleOnly) security.push({ [adminBearer.name]: [] });
+    }
+    if (route.auth === 'user' || route.auth === 'user-optional')
+      security.push({ [userBearer.name]: [] });
+    if (route.auth.endsWith('-optional')) security.push({});
 
     const status = route.status ?? 200;
     const responses: Record<string, unknown> = {
@@ -65,15 +110,29 @@ export function buildDocument(routes: readonly AnyRouteDef[]) {
           ? { description: '无内容' }
           : {
               description: route.summary,
-              content: { 'application/json': { schema: route.response } },
+              content: { [route.replyMedia ?? 'application/json']: { schema: route.response } },
+              ...(route.conditionalGet ? { headers: cacheHeaders } : {}),
             },
     };
-    for (const errStatus of statusesFor(route)) {
-      responses[errStatus] = {
-        description: '错误',
-        content: { 'application/json': { schema: errorBody } },
-      };
+    if (route.conditionalGet)
+      responses['304'] = { description: '内容未变化', headers: cacheHeaders };
+    if (route.replyMedia) {
+      for (const code of route.method === 'POST' ? [403, 413, 503] : [403, 503])
+        responses[code] = {
+          description: '回调错误',
+          content: {
+            [code === 413 ? 'text/plain' : route.replyMedia]: { schema: { type: 'string' } },
+          },
+        };
+    } else {
+      for (const errStatus of statusesFor(route)) {
+        responses[errStatus] = {
+          description: '错误',
+          content: { 'application/json': { schema: errorBody } },
+        };
+      }
     }
+    const body = requestBody(route);
 
     registry.registerPath({
       operationId: route.id,
@@ -93,8 +152,11 @@ export function buildDocument(routes: readonly AnyRouteDef[]) {
       request: {
         ...(route.params ? { params: route.params as z.ZodObject } : {}),
         ...(route.query ? { query: route.query as z.ZodObject } : {}),
-        ...(route.body
-          ? { body: { content: { 'application/json': { schema: route.body } } } }
+        ...(body ? { body } : {}),
+        ...(route.conditionalGet
+          ? {
+              headers: z.object({ 'If-None-Match': z.string().optional() }),
+            }
           : {}),
       },
       responses: responses as never,

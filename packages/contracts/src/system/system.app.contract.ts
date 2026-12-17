@@ -25,6 +25,7 @@ import {
  */
 export const systemAppConfigGet = defineRoute({
   id: 'system.appConfigGet',
+  conditionalGet: true,
   method: 'GET',
   path: '/api/v1/app/config',
   auth: 'public',

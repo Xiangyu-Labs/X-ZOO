@@ -53,6 +53,12 @@ export interface RouteDef<
   params?: TParams;
   query?: TQuery;
   body?: TBody;
+  /** A required binary part instead of a JSON body. */
+  filePart?: 'file';
+  /** Raw webhook bytes: the handler verifies the original body, not a re-serialization. */
+  rawBody?: 'text/xml' | 'application/json';
+  replyMedia?: 'text/plain' | 'text/xml';
+  conditionalGet?: boolean;
   response: TResponse;
   /** Success status. Defaults to 200; use 201 for creation, 204 with `z.void()` for no content. */
   status?: 200 | 201 | 202 | 204;
@@ -88,6 +94,12 @@ export function defineRoute<
   if (!PATH_PREFIXES.some((p) => def.path.startsWith(p))) {
     throw new Error(`${def.id}: path must start with ${PATH_PREFIXES.join(' or ')}`);
   }
+  if ([def.filePart, def.body, def.rawBody].filter(Boolean).length > 1)
+    throw new Error(def.id + ': request representations conflict');
+  if ((def.rawBody || def.replyMedia) && def.auth !== 'webhook')
+    throw new Error(def.id + ': raw wire data is for callbacks');
+  if (def.conditionalGet && def.method !== 'GET')
+    throw new Error(def.id + ': conditional reads require GET');
   const surface = surfaceOf(def.path);
   if (
     surface === 'admin' &&

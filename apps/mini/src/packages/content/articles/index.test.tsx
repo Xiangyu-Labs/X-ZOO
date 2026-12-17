@@ -45,6 +45,38 @@ describe('资讯', () => {
     });
   });
 
+  it.each([99, 100, 101])('asks for a single page source across %i visible categories', (size) => {
+    const children = Array.from({ length: size - 1 }, (_, i) => ({
+      id: String(100 + i),
+      title: '子类',
+      imageUrl: null,
+    }));
+    const query = categoryFilter([{ id: '5', title: '父类', imageUrl: null, children }], '5');
+    if (size > 100) expect(query).toEqual({ categoryRootId: '5' });
+    else expect(query.categoryIds?.split(',')).toHaveLength(size);
+  });
+
+  it('paginates the entire section even with 100 children', async () => {
+    const children = Array.from({ length: 100 }, (_, i) => ({
+      id: String(100 + i),
+      title: '子类',
+      imageUrl: null,
+    }));
+    const seen = serveApi({
+      'GET /api/v1/article-categories': () => ({
+        body: { items: [{ id: '5', title: '全分类', imageUrl: null, children }] },
+      }),
+      'GET /api/v1/articles': () => ({ body: page([articleFixture]) }),
+    });
+    await renderPage(<ArticlesPage />);
+    fireEvent.click(await screen.findByRole('tab', { name: '全分类' }));
+    await waitFor(() =>
+      expect(seen.filter((r) => r.key === 'GET /api/v1/articles').at(-1)?.query).toMatchObject({
+        categoryRootId: '5',
+      }),
+    );
+  });
+
   it('builds the category filter', () => {
     expect(categoryFilter(categories, 'all')).toEqual({});
     expect(categoryFilter(categories, '5')).toEqual({ categoryIds: '5,6' });

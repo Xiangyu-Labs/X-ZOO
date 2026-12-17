@@ -68,6 +68,10 @@ describe('the aggregated contract surface', () => {
       'cart.updateItemPut.skuId',
       'cart.updateItemPut.quantity',
       'cart.updateItemPut.isSelected',
+      // Compare-and-set tokens, not editable fields. Null would bypass version checks.
+      'catalog.adminProductUpdate.expectedEditVersion',
+      'system.adminUpdate.expectedVersion',
+      'system.roleUpdate.expectedVersion',
       'groupbuy.adminActivityUpdate.expectedStock',
       'presale.adminActivityUpdate.expectedStock',
       'order.adminUpdateShipment.expressCompanyId',
@@ -173,7 +177,49 @@ describe('openapi', () => {
   it('attaches the cookie scheme to admin routes and the bearer scheme to user routes', () => {
     const doc = buildDocument(allRoutes);
     const me = (doc.paths?.['/admin-api/auth/me'] as { get?: { security?: unknown[] } })?.get;
-    expect(me?.security).toEqual([{ adminSession: [] }]);
+    expect(me?.security).toEqual([{ adminSession: [] }, { adminBearer: [] }]);
+    expect(doc.paths?.['/admin-api/api-tokens']).toMatchObject({
+      get: { security: [{ adminSession: [] }] },
+    });
+    expect(doc.paths?.['/api/v1/coupons']).toMatchObject({
+      get: { security: [{ userBearer: [] }, {}] },
+    });
+    expect(doc.paths?.['/api/v1/uploads']).toMatchObject({
+      post: {
+        requestBody: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: {
+                required: ['file'],
+                properties: { file: { type: 'string', format: 'binary' } },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(doc.paths?.['/api/v1/webhooks/wechat-oa']).toMatchObject({
+      get: { responses: { 200: { content: { 'text/plain': {} } } } },
+      post: {
+        requestBody: { content: { 'text/xml': {} } },
+        responses: { 200: { content: { 'text/xml': {} } } },
+      },
+    });
+    expect(doc.paths?.['/api/v1/webhooks/wechat-mini']).toMatchObject({
+      post: {
+        requestBody: { content: { 'application/json': {} } },
+        responses: { 200: { content: { 'text/plain': {} } } },
+      },
+    });
+    expect(doc.paths?.['/api/v1/app/config']).toMatchObject({
+      get: {
+        parameters: expect.arrayContaining([
+          expect.objectContaining({ name: 'If-None-Match', in: 'header' }),
+        ]),
+        responses: { 304: { headers: { ETag: {}, 'X-Server-Time': {} } } },
+      },
+    });
   });
 });
 

@@ -171,6 +171,7 @@ export const storageAttachmentUpdate = defineRoute({
 
 export const storageAttachmentUpload = defineRoute({
   id: 'storage.attachmentUpload',
+  filePart: 'file',
   method: 'POST',
   path: '/admin-api/attachments',
   auth: 'admin',

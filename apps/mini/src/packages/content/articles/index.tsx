@@ -23,11 +23,11 @@ const ALL = 'all';
 export function categoryFilter(
   categories: readonly Category[],
   key: string,
-): { categoryIds?: string } {
+): { categoryIds?: string; categoryRootId?: string } {
   if (key === ALL) return {};
   const category = categories.find((c) => c.id === key);
   const ids = category ? [category.id, ...category.children.map((c) => c.id)] : [key];
-  return { categoryIds: ids.join(',') };
+  return ids.length > 100 ? { categoryRootId: key } : { categoryIds: ids.join(',') };
 }
 
 /**
@@ -67,7 +67,7 @@ export default function ArticlesPage() {
   );
 }
 
-function ArticleList({ filter }: { filter: { categoryIds?: string } }) {
+function ArticleList({ filter }: { filter: { categoryIds?: string; categoryRootId?: string } }) {
   const list = useInfiniteRouteQuery('cms.articleList', { query: { pageSize: 10, ...filter } });
   return (
     <View className="articles">

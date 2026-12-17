@@ -60,6 +60,7 @@ const PLAIN_CALLBACK_QUERY = {
 
 export const wechatOaWebhookVerify = defineRoute({
   id: 'wechatOa.webhookVerify',
+  replyMedia: 'text/plain',
   method: 'GET',
   path: '/api/v1/webhooks/wechat-oa',
   auth: 'webhook',
@@ -111,6 +112,8 @@ export const wechatOaWebhookVerify = defineRoute({
  */
 export const wechatOaWebhookEvent = defineRoute({
   id: 'wechatOa.webhookEvent',
+  replyMedia: 'text/xml',
+  rawBody: 'text/xml',
   method: 'POST',
   path: '/api/v1/webhooks/wechat-oa',
   auth: 'webhook',

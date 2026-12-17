@@ -207,6 +207,8 @@ export const articleDetail = articleCore.extend({
 export type ArticleDetail = z.infer<typeof articleDetail>;
 
 export const articleListQuery = pageQuery.extend({
+  /** A visible category and its visible descendants, filtered before count and pagination. */
+  categoryRootId: id.optional(),
   categoryId: id.optional(),
   /** Articles filed under any of these categories — a DIY component's 筛选数据. */
   categoryIds: idList.optional(),

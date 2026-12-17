@@ -1,3 +1,4 @@
+import { clientCommonErrors, clientDeclaredErrors } from './routes.gen';
 import type { ClientErrorCode, ErrorCodeOf, RouteId } from './types';
 
 export interface ApiErrorInit<C extends string = string> {
@@ -46,7 +47,8 @@ export class ApiError<C extends string = string> extends Error {
 /**
  * `true` for an `ApiError`. Given the route id it came from, narrows `code` to
  * that route's declared codes, so a typo in `error.code === 'CART_…'` is a
- * compile error:
+ * compile error. An unknown future error still passes the unqualified guard,
+ * but does not enter branches that assume a known code:
  *
  * ```ts
  * catch (error) {
@@ -60,14 +62,19 @@ export function isApiError<K extends RouteId>(
 ): value is ApiError<ErrorCodeOf<K>>;
 export function isApiError(value: unknown): value is ApiError;
 export function isApiError(value: unknown, routeId?: string): value is ApiError {
-  if (value instanceof ApiError) return routeId === undefined || value.routeId === routeId;
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Partial<ApiError>;
   return (
     v.isApiError === true &&
     typeof v.status === 'number' &&
     typeof v.code === 'string' &&
-    (routeId === undefined || v.routeId === routeId)
+    (routeId === undefined ||
+      (v.routeId === routeId &&
+        (/^HTTP_\d+$/.test(v.code) ||
+          (Object.values(CLIENT_ERROR_CODES) as string[]).includes(v.code) ||
+          clientCommonErrors.includes(v.code) ||
+          (Object.prototype.hasOwnProperty.call(clientDeclaredErrors, routeId) &&
+            clientDeclaredErrors[routeId]?.includes(v.code) === true))))
   );
 }
 

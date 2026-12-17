@@ -38,6 +38,7 @@ import {
  */
 export const storageUserUpload = defineRoute({
   id: 'storage.userUpload',
+  filePart: 'file',
   method: 'POST',
   path: '/api/v1/uploads',
   auth: 'user',
@@ -76,6 +77,7 @@ export const storageUserUpload = defineRoute({
 
 export const storageScanUpload = defineRoute({
   id: 'storage.scanUpload',
+  filePart: 'file',
   method: 'POST',
   path: '/api/v1/attachments/scan-uploads/:token',
   auth: 'public',

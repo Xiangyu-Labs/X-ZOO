@@ -26,7 +26,14 @@ describe('ImageUploader', () => {
     let n = 0;
     taroFake.upload = () => ({
       statusCode: 201,
-      data: JSON.stringify({ url: `/uploads/${(n += 1)}.jpg` }),
+      data: JSON.stringify({
+        size: 1,
+        width: 1,
+        height: 1,
+        name: 'x.jpg',
+        mime: 'image/jpeg',
+        url: `/uploads/${(n += 1)}.jpg`,
+      }),
     });
     const onBusy = vi.fn();
     render(<Harness onBusy={onBusy} />);
@@ -65,7 +72,10 @@ describe('ImageUploader', () => {
       api: 'showToast',
       args: expect.objectContaining({ title: '保存失败' }),
     });
-    taroFake.upload = { statusCode: 201, data: '{"url":"/uploads/ok.jpg"}' };
+    taroFake.upload = {
+      statusCode: 201,
+      data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/ok.jpg"}',
+    };
     fireEvent.click(retry);
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/uploads/ok.jpg'));
     expect(screen.queryByRole('button', { name: '上传失败，点击重试' })).toBeNull();

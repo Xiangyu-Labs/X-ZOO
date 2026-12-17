@@ -482,6 +482,8 @@ export const authResetPassword = defineRoute({
   body: resetPasswordBody,
   response: okResult,
   errors: [
+    'USER_NOT_FOUND',
+    'USER_DISABLED',
     'AUTH_SMS_CODE_INVALID',
     'AUTH_SMS_CODE_ATTEMPTS_EXCEEDED',
     'AUTH_INVALID_CREDENTIALS',
@@ -506,6 +508,10 @@ export const authChangePassword = defineRoute({
   body: changePasswordBody,
   response: okResult,
   errors: [
+    'USER_NOT_FOUND',
+    'USER_DISABLED',
+    'AUTH_INVALID_CREDENTIALS',
+    'AUTH_PASSWORD_NOT_SET',
     'AUTH_OLD_PASSWORD_INVALID',
     'AUTH_PASSWORD_UNCHANGED',
     'AUTH_SMS_CODE_INVALID',

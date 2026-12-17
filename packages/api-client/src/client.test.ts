@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApiClient, routeMeta, type ApiClientOptions } from './client';
+import { errorReplyProblem } from './validate';
 import { ApiError, isApiError, parseFieldErrors, toApiError } from './errors';
 import { storefrontRouteList } from './routes.gen';
 import { deferred, fakeTransport, json } from './test-support/fake-transport';
@@ -223,6 +224,15 @@ describe('client.call — the response', () => {
 });
 
 describe('client.call — errors', () => {
+  it.each([
+    ['auth.resetPassword', 404, 'USER_NOT_FOUND'],
+    ['auth.changePassword', 409, 'AUTH_PASSWORD_NOT_SET'],
+  ] as const)('recognises %s errors', (id, status, code) => {
+    const body = { code, message: '操作失败' };
+    expect(errorReplyProblem(id, status, body)).toBeNull();
+    expect(errorReplyProblem(id, 500, body)).not.toBeNull();
+    expect(isApiError(toApiError(status, body, id), id)).toBe(true);
+  });
   it('maps an error body to an ApiError carrying status, code, message, details and route', async () => {
     const { client } = clientWith(() =>
       json(409, {
@@ -395,7 +405,8 @@ describe('toApiError / parseFieldErrors', () => {
   it('recognises an ApiError without instanceof (a transpiler that broke the prototype chain)', () => {
     const plain = { isApiError: true, status: 409, code: 'X', message: 'm', routeId: 'cart.count' };
     expect(isApiError(plain)).toBe(true);
-    expect(isApiError(plain, 'cart.count')).toBe(true);
+    expect(isApiError(plain, 'cart.count')).toBe(false);
+    expect(isApiError({ ...plain, code: 'UNAUTHENTICATED' }, 'cart.count')).toBe(true);
     expect(isApiError({ status: 409, code: 'X' })).toBe(false);
     expect(isApiError(null)).toBe(false);
   });

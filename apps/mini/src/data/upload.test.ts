@@ -29,6 +29,22 @@ describe('uploadImage', () => {
     });
   });
 
+  it('rejects a missing file and does not accept a partial reply as session evidence', async () => {
+    const accepted = vi.fn();
+    installAuth({ ...noAuth, getToken: () => 'fresh', accepted });
+    await expect(uploadImage('', 'avatar')).rejects.toMatchObject({ code: 'STORAGE_NO_FILE' });
+    expect(taroFake.calls).toHaveLength(0);
+    taroFake.upload = { statusCode: 201, data: '{"url":"/uploads/x.jpg"}' };
+    await expect(uploadImage('wxfile://tmp/x.jpg', 'avatar')).rejects.toMatchObject({
+      code: 'RESPONSE_PARSE_FAILED',
+    });
+    taroFake.upload = { statusCode: 503, data: '' };
+    await expect(uploadImage('wxfile://tmp/x.jpg', 'avatar')).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(accepted).not.toHaveBeenCalled();
+  });
+
   it('renews an expired session once and sends again', async () => {
     const renew = vi.fn(() => Promise.resolve('fresh'));
     installAuth({ ...noAuth, getToken: () => 'old', renew });

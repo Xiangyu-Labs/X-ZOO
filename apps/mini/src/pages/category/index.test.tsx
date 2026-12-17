@@ -13,6 +13,7 @@ import {
   singleSkuMatrix,
   skuMatrixFixture,
 } from '@/test/catalog-fixture';
+import { subtreeFilter, subtreeIds, topLevelOf } from '@/features/catalog/category-tree';
 import { FIRST_CATEGORY_KEY } from '@/features/catalog/first-category';
 import { holdRequests, serveApi } from '@/test/fake-api';
 import { renderPage } from '@/test/render';
@@ -33,6 +34,21 @@ describe('分类', () => {
   beforeEach(() => {
     useSession.setState({ session: { status: 'idle' } });
     useAppConfigStore.setState({ config: appConfigFixture, source: 'network' });
+  });
+
+  it.each([99, 100, 101])('keeps the last shared link across %i nodes', (size) => {
+    const children = Array.from({ length: size - 1 }, (_, i) => ({
+      id: String(i + 50),
+      name: '子类',
+      iconUrl: null,
+      bannerUrl: null,
+      children: [],
+    }));
+    const root = { id: '3', name: '商品', iconUrl: null, bannerUrl: null, children };
+    expect(topLevelOf([...categoryTreeFixture.items, root], children.at(-1)?.id)).toBe(root);
+    const ids = subtreeIds(root);
+    expect(ids).toHaveLength(size);
+    expect(subtreeFilter(ids)).toEqual(size > 100 ? { categoryRootId: '3' } : { categoryIds: ids });
   });
 
   it('lists level-1 categories and shows the first one’s banner, subcategories and products', async () => {

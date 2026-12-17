@@ -622,6 +622,9 @@ describe('changePassword', () => {
     const userId = Number(login.user.id);
     expect(login.user.hasPassword).toBe(false);
 
+    await expect(
+      auth.changePassword(asUser(userId), { oldPassword: 'old-pass', password: 'xzoo654321' }),
+    ).rejects.toMatchObject({ code: 'AUTH_PASSWORD_NOT_SET' });
     const code = await codeFor('reset-password');
     await auth.changePassword(asUser(userId), { code, password: 'xzoo654321' });
     await expect(

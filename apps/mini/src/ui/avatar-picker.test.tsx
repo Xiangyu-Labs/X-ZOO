@@ -8,7 +8,10 @@ import { AvatarPicker } from './avatar-picker';
 
 describe('AvatarPicker', () => {
   it("uploads WeChat's avatar and saves it to the profile", async () => {
-    taroFake.upload = { statusCode: 201, data: '{"url":"/uploads/avatar/x.png"}' };
+    taroFake.upload = {
+      statusCode: 201,
+      data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/avatar/x.png"}',
+    };
     const seen = serveApi({ 'PUT /api/v1/profile': () => ({ body: profileFixture }) });
     const onChange = vi.fn();
     await renderPage(<AvatarPicker src={null} onChange={onChange} />);

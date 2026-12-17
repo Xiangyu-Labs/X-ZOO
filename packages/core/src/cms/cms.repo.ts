@@ -164,6 +164,7 @@ const ARTICLE_SORT = {
 } as const;
 
 export interface ArticleFilter {
+  categoryRootId?: number | undefined;
   keyword?: string | undefined;
   categoryId?: number | undefined;
   /** Any of these categories. */
@@ -191,6 +192,20 @@ function articleWhere(filter: ArticleFilter): SQL[] {
     if (match !== undefined) where.push(match);
   }
   if (filter.categoryId !== undefined) where.push(eq(articles.categoryId, filter.categoryId));
+  if (filter.categoryRootId !== undefined) {
+    // CMS is two levels deep. Test visibility on both sides of the edge; an article
+    // matches once, including when it is filed directly under the parent.
+    where.push(sql`exists (
+      select 1 from ${articleCategories} as root
+      join ${articleCategories} as leaf on (leaf.id=root.id or leaf.parent_id=root.id)
+      where root.id=${filter.categoryRootId}
+        and root.status='visible' and root.deleted_at is null
+        and (root.parent_id is null or exists (
+          select 1 from ${articleCategories} as parent where parent.id=root.parent_id and parent.deleted_at is null and parent.status='visible'
+        ))
+        and leaf.id=${articles.categoryId} and leaf.status='visible' and leaf.deleted_at is null
+    )`);
+  }
   if (filter.categoryIds !== undefined) {
     where.push(inArray(articles.categoryId, [...filter.categoryIds]));
   }

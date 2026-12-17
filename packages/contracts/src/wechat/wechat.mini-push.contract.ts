@@ -28,6 +28,7 @@ const CALLBACK_QUERY = {
 
 export const wechatMiniWebhookVerify = defineRoute({
   id: 'wechat.miniWebhookVerify',
+  replyMedia: 'text/plain',
   method: 'GET',
   path: '/api/v1/webhooks/wechat-mini',
   auth: 'webhook',
@@ -57,6 +58,8 @@ export const wechatMiniWebhookVerify = defineRoute({
 /** No `body` schema: the signature covers the exact bytes, which `handle()` would consume. */
 export const wechatMiniWebhookEvent = defineRoute({
   id: 'wechat.miniWebhookEvent',
+  replyMedia: 'text/plain',
+  rawBody: 'application/json',
   method: 'POST',
   path: '/api/v1/webhooks/wechat-mini',
   auth: 'webhook',

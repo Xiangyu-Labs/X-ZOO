@@ -133,7 +133,10 @@ export const taroFake = {
   /** Whether 相册 is allowed after `openSetting` (the shopper flipped the switch). */
   albumSettingGranted: true,
   /** `uploadFile` answers this (a function: called per upload, for a sequence). */
-  upload: { statusCode: 201, data: '{"url":"/uploads/a.png"}' } as
+  upload: {
+    statusCode: 201,
+    data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/a.png"}',
+  } as
     | UploadAnswer
     | ((args: { filePath: string; url: string }) => UploadAnswer | Promise<UploadAnswer>),
   /** `getEnterOptionsSync()` / the next `onAppShow` payload. */
@@ -193,7 +196,10 @@ export const taroFake = {
     this.album = 'ok';
     this.albumSettingGranted = true;
     this.businessViewStatus = 'success';
-    this.upload = { statusCode: 201, data: '{"url":"/uploads/a.png"}' };
+    this.upload = {
+      statusCode: 201,
+      data: '{"size":1,"width":1,"height":1,"name":"x.png","mime":"image/png","url":"/uploads/a.png"}',
+    };
     this.enterOptions = { path: 'pages/index/index', query: {}, scene: 1001 };
     this.shareHandlers = { message: null, timeline: null };
     storageMap.clear();

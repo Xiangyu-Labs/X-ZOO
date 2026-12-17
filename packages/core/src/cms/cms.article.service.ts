@@ -158,6 +158,7 @@ export async function publicList(
     status: 'published',
     keyword: query.keyword,
     categoryId: query.categoryId === undefined ? undefined : fromId(query.categoryId),
+    categoryRootId: query.categoryRootId === undefined ? undefined : fromId(query.categoryRootId),
     categoryIds: query.categoryIds?.map(fromId),
     ids: query.ids?.map(fromId),
     ...(query.feature === 'hot' ? { isHot: true } : {}),

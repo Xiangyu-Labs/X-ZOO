@@ -297,6 +297,34 @@ describe('文章 storefront', () => {
     }
   });
 
+  it('filters the visible subtree before sorting, counting and paging', async () => {
+    const make = (
+      title: string,
+      parentId: string | null,
+      status: 'visible' | 'hidden' = 'visible',
+    ) =>
+      categories.create(harness.ctx, {
+        title,
+        parentId,
+        intro: null,
+        imageUrl: null,
+        status,
+        sortOrder: 0,
+      });
+    const root = await make('栏目', null);
+    const child = await make('分栏', root.id);
+    const hidden = await make('隐藏', root.id, 'hidden');
+    const create = (categoryId: string, sortOrder: number) =>
+      articles.create(harness.ctx, articleForm({ categoryId, status: 'published', sortOrder }));
+    const onRoot = await create(root.id, 1);
+    const onChild = await create(child.id, 2);
+    await create(hidden.id, 3);
+    const list = (page: number) =>
+      articles.publicList(harness.ctx, { page, pageSize: 1, categoryRootId: root.id });
+    expect(await list(1)).toMatchObject({ total: 2, items: [{ id: onChild.id }] });
+    expect(await list(2)).toMatchObject({ total: 2, items: [{ id: onRoot.id }] });
+  });
+
   it('filters by category and by feature', async () => {
     const category = await categories.create(harness.ctx, {
       title: '公告',

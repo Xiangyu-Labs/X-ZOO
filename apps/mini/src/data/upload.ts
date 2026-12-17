@@ -5,6 +5,22 @@ import { authHooks, CLIENT_VERSION } from './api';
 
 const ROUTE_ID = 'storage.userUpload';
 
+function uploadReceipt(value: unknown): value is UserUploadResult {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.url === 'string' &&
+    obj.url.length > 0 &&
+    typeof obj.name === 'string' &&
+    typeof obj.mime === 'string' &&
+    typeof obj.size === 'number' &&
+    Number.isSafeInteger(obj.size) &&
+    obj.size >= 0 &&
+    (obj.width === null || Number.isSafeInteger(obj.width)) &&
+    (obj.height === null || Number.isSafeInteger(obj.height))
+  );
+}
+
 /**
  * `POST /api/v1/uploads?purpose=…` with one multipart part named `file` (the storage contract).
  * `wx.uploadFile` is not a `Taro.request`, so the client's transport cannot carry it: this
@@ -15,6 +31,13 @@ export async function uploadImage(
   filePath: string,
   purpose: UserUploadPurpose,
 ): Promise<UserUploadResult> {
+  if (!filePath.trim())
+    throw new ApiError({
+      status: 0,
+      code: 'STORAGE_NO_FILE',
+      message: '请选择图片',
+      routeId: ROUTE_ID,
+    });
   const url = buildUrl(platform.api.baseUrl, '/api/v1/uploads', undefined, { purpose });
   const send = async (token: string | null) => {
     const headers: Record<string, string> = {
@@ -52,12 +75,7 @@ export async function uploadImage(
     if (response.status === 401 && sent && sent === hooks.getToken()) hooks.onUnauthorized();
     throw toApiError(response.status, payload, ROUTE_ID);
   }
-  if (
-    response.status !== 201 ||
-    !payload ||
-    typeof payload !== 'object' ||
-    typeof (payload as { url?: unknown }).url !== 'string'
-  ) {
+  if (response.status !== 201 || !uploadReceipt(payload)) {
     throw new ApiError({
       status: response.status,
       code: CLIENT_ERROR_CODES.parse,
@@ -66,7 +84,7 @@ export async function uploadImage(
     });
   }
   if (sent) hooks.accepted(sent);
-  return payload as UserUploadResult;
+  return payload;
 }
 
 function parse(body: string): unknown {

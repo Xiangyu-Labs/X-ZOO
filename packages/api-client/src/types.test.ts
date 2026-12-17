@@ -109,6 +109,8 @@ describe('response', () => {
 
 describe('error codes', () => {
   it("are the route's declared codes plus the common and client ones", () => {
+    expectTypeOf<'USER_NOT_FOUND'>().toExtend<ErrorCodeOf<'auth.resetPassword'>>();
+    expectTypeOf<'AUTH_PASSWORD_NOT_SET'>().toExtend<ErrorCodeOf<'auth.changePassword'>>();
     expectTypeOf<'PAYMENT_ORDER_EXPIRED'>().toExtend<ErrorCodeOf<'payment.start'>>();
     expectTypeOf<'UNAUTHENTICATED'>().toExtend<ErrorCodeOf<'payment.start'>>();
     expectTypeOf<'NETWORK_ERROR'>().toExtend<ErrorCodeOf<'payment.start'>>();
@@ -142,6 +144,25 @@ describe('paged routes', () => {
     expectTypeOf<NonNullable<InputOf<'order.list'>['query']>['page']>().toEqualTypeOf<
       number | string | undefined
     >();
+    // @ts-expect-error file uploads require a dedicated multipart transport
+    void client.call('storage.userUpload', { query: { purpose: 'avatar' } });
+    // @ts-expect-error scanner uploads are also multipart
+    void client.call('storage.scanUpload', { params: { token: 'token' } });
+    expectTypeOf<NonNullable<InputOf<'catalog.favoriteList'>['query']>['page']>().toEqualTypeOf<
+      number | string | undefined
+    >();
+    // @ts-expect-error not a page number
+    void client.call('catalog.favoriteList', { query: { page: {} } });
+    expectTypeOf<NonNullable<InputOf<'catalog.historyList'>['query']>['page']>().toEqualTypeOf<
+      number | string | undefined
+    >();
+    // @ts-expect-error not a page number
+    void client.call('catalog.historyList', { query: { page: {} } });
+    expectTypeOf<NonNullable<InputOf<'catalog.myReviews'>['query']>['page']>().toEqualTypeOf<
+      number | string | undefined
+    >();
+    // @ts-expect-error not a page number
+    void client.call('catalog.myReviews', { query: { page: {} } });
     void client.call('order.list', { query: { page: 2, pageSize: '20' } });
     // @ts-expect-error an object is not a page number
     void client.call('order.list', { query: { page: {} } });
