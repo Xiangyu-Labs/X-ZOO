@@ -1,6 +1,6 @@
 import type { DbOrTx, Tx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
-import { summaryOf, UNEXPLAINED } from '../kernel/error-summary';
+import { SummarizedError, summaryOf, UNEXPLAINED } from '../kernel/error-summary';
 import { withTx } from '../kernel/tx';
 import {
   claimDue,
@@ -45,6 +45,10 @@ import {
  * non-overlapping, but a crash between "handler succeeded" and "marked done"
  * will replay. Handlers must be idempotent. This is written on the wall.
  */
+
+/** A terminal business result, not a transient transport fault. Keep it visible
+ * in the operator's existing review queue without redelivering it on a timer. */
+export class NeedsReview extends SummarizedError {}
 
 export interface EffectKey {
   /** Aggregate kind: `order`, `refund`, `user`, … */
@@ -346,7 +350,7 @@ export async function dispatchEffectsOnce(
         'effect handler failed',
       );
       await settleFailure(ctx.db, effect, describeError(error), {
-        maxAttempts: row.attemptLimit,
+        maxAttempts: error instanceof NeedsReview ? effect.attempts : row.attemptLimit,
         options,
         now: ctx.clock.now(),
         report,

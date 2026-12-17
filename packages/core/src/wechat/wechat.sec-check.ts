@@ -1,6 +1,6 @@
 import type { DbOrTx, Tx } from '@shop/db';
 import type { ContentSecurityCheck } from './wechat.sec-check.repo';
-import { recordEffect, registerEffectHandler, type Effect } from '../effects';
+import { NeedsReview, recordEffect, registerEffectHandler, type Effect } from '../effects';
 import type { Ctx } from '../kernel/context';
 import { SummarizedError, UNEXPLAINED } from '../kernel/error-summary';
 import { publicOrigin } from '../system';
@@ -435,7 +435,8 @@ async function submitMediaCheck(ctx: Ctx, effect: Effect): Promise<void> {
 async function onMediaVerdict(ctx: Ctx, effect: Effect): Promise<void> {
   const message = (effect.payload ?? {}) as Record<string, unknown>;
   const traceId = typeof message['trace_id'] === 'string' ? message['trace_id'] : '';
-  if (traceId === '') return;
+  if (traceId.trim() === '')
+    throw new NeedsReview('media check trace missing', '图片审核回执缺少关联标识，请人工核对。');
   const result = (message['result'] ?? {}) as { suggest?: unknown; label?: unknown };
   const suggest = suggestOf(result.suggest);
   const label = typeof result.label === 'number' ? result.label : null;
@@ -443,16 +444,16 @@ async function onMediaVerdict(ctx: Ctx, effect: Effect): Promise<void> {
 
   await ctx.withTx(async (tx) => {
     const row = await checks.findMediaCheckByTrace(tx, traceId);
-    if (!row) {
-      ctx.logger.warn({ traceId }, 'wxa_media_check for a trace id we never sent; ignored');
-      return;
-    }
     if (Number(message['errcode'] ?? 0) !== 0 || suggest === null) {
-      ctx.logger.warn(
-        { checkId: row.id, errcode: message['errcode'] },
-        'wxa_media_check without a verdict; the picture stays',
+      throw new NeedsReview('media check verdict missing', '图片审核未返回有效结论，请人工核对。');
+    }
+    if (!row) {
+      // The signed callback can beat the submitter's local trace write.
+      // Remain pending with the dispatcher's capped backoff, then park.
+      throw new SummarizedError(
+        'media check awaiting association',
+        '图片审核回执暂未关联，重试后仍未关联请人工核对。',
       );
-      return;
     }
     const decided = await checks.decideMediaCheck(tx, { id: row.id, verdict: suggest, label, now });
     if (!decided.won || suggest !== 'risky') return;

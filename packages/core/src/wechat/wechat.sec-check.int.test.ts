@@ -7,7 +7,7 @@ import { orderItems, orders } from '@shop/db/schema/order';
 import { attachments } from '@shop/db/schema/storage';
 import { effects as effectsTable } from '@shop/db/schema/system';
 import { users } from '@shop/db/schema/user';
-import { wechatIdentities } from '@shop/db/schema/wechat';
+import { contentSecurityChecks, wechatIdentities } from '@shop/db/schema/wechat';
 import {
   createTestCtx,
   flushTestRedis,
@@ -516,6 +516,37 @@ describe('pictures are checked after the fact, by push', () => {
     await drainEffects(harness.ctx);
     expect((await reviewRow(review.id)).images).toEqual([OTHER]);
     expect((await publicReviews(productId)).items[0]!.images).toEqual([OTHER]);
+  });
+
+  it('holds an early verdict until association and applies the decision once', async () => {
+    const { review } = await submit(await makeUser(), '很好', [IMAGE, OTHER]);
+    const [check] = await submittedChecks(review.id);
+    const traceId = check!.traceId!;
+    const setTrace = (value: string | null) =>
+      harness.ctx.db
+        .update(contentSecurityChecks)
+        .set({ traceId: value })
+        .where(eq(contentSecurityChecks.id, check!.id));
+    await setTrace(null);
+    const verdict = oa.mediaCheckPush(traceId, 'risky');
+    await handleMiniPush(harness.ctx, push(verdict));
+    expect((await drainEffects(harness.ctx)).retried).toBe(1);
+    expect((await reviewRow(review.id)).images).toHaveLength(2);
+    await setTrace(traceId);
+    harness.clock.advance(10_000);
+    await drainEffects(harness.ctx);
+    expect((await reviewRow(review.id)).images).not.toContain(check!.mediaUrl);
+    await handleMiniPush(harness.ctx, push(verdict));
+    expect((await drainEffects(harness.ctx)).claimed).toBe(0);
+  });
+
+  it('routes an inconclusive verdict to the review queue instead of closing it', async () => {
+    const { review } = await submit(await makeUser(), '很好', [IMAGE]);
+    const [check] = await submittedChecks(review.id);
+    const missing = { ...oa.mediaCheckPush(check!.traceId!, 'pass'), errcode: -1, result: {} };
+    await handleMiniPush(harness.ctx, push(missing));
+    expect((await drainEffects(harness.ctx)).parked).toBe(1);
+    expect((await reviewRow(review.id)).images).toEqual([IMAGE]);
   });
 
   it('keeps a picture WeChat passes — CONTENT-004', async () => {
