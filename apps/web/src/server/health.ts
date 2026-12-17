@@ -1,6 +1,6 @@
 import type { HealthPayload, ReadinessPayload } from '@shop/contracts/health/health.contract';
 import { effectsBacklogMs } from '@shop/core/effects';
-import { DomainError, type Ctx } from '@shop/core/kernel';
+import { readyWorker, workerHealth, DomainError, type Ctx } from '@shop/core/kernel';
 import migrationsJournal from '@shop/db/migrations/journal';
 
 /**
@@ -43,17 +43,6 @@ export function expectedMigrations(journal: { entries: readonly { idx: number }[
 
 export const EXPECTED_MIGRATIONS = expectedMigrations(migrationsJournal);
 
-/** The key the worker refreshes from the same loop that runs the jobs. */
-const HEARTBEAT_KEY = 'worker:heartbeat';
-
-/**
- * The key the worker writes when a job *completes*
- * (`apps/worker/src/job-heartbeat.ts`). The loop beat above is a timer, and a
- * timer keeps ticking while BullMQ's consumer is stuck; this one only moves
- * when work is actually done.
- */
-const JOB_HEARTBEAT_KEY = 'worker:heartbeat:job';
-
 /**
  * `system.dispatchEffects` completes every 5 s and `system.heartbeat` every
  * 60 s, so three missed minutes is a worker that has stopped consuming — not a
@@ -95,15 +84,6 @@ async function within<T>(promise: Promise<T>): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** A millisecond timestamp no older than `maxAge` (and not from the future). */
-function assertFresh(beat: string | null, maxAge: number, nowMs: number): void {
-  if (beat === null) throw new Error('no heartbeat');
-  const age = nowMs - Number(beat);
-  if (!Number.isFinite(age)) throw new Error('the heartbeat is not a timestamp');
-  // A clock running backwards is a real fault, not a healthy worker.
-  if (age > maxAge || age < -maxAge) throw new Error('the heartbeat is stale');
 }
 
 async function settled(check: () => Promise<unknown>): Promise<'ok' | 'failed'> {
@@ -152,16 +132,21 @@ export async function readinessPayload(ctx: Ctx): Promise<ReadinessPayload> {
         throw new Error(`${applied} migration(s) applied, expected ${EXPECTED_MIGRATIONS}`);
       }
     }),
-    // "Are jobs being consumed", not "is a process alive": a web that serves
-    // while nothing drains the queue looks well and quietly stops paying,
-    // shipping and refunding. So both beats, in one read. The loop's is
-    // written by a timer and deleted before draining on SIGTERM; the job one
-    // only moves when a job completes. A worker whose BullMQ connection is
-    // wedged keeps the first fresh and lets the second go stale.
     settled(async () => {
-      const [beat, jobBeat] = await ctx.redis.mget(HEARTBEAT_KEY, JOB_HEARTBEAT_KEY);
-      assertFresh(beat ?? null, heartbeatMaxAgeMs(), ctx.clock.nowMs());
-      assertFresh(jobBeat ?? null, jobHeartbeatMaxAgeMs(), ctx.clock.nowMs());
+      const health = workerHealth(
+        process.env.QUEUE_NAME ?? 'shop',
+        process.env.APP_VERSION ?? 'dev',
+      );
+      if (
+        !(await readyWorker(
+          ctx.redis,
+          health,
+          ctx.clock.nowMs(),
+          heartbeatMaxAgeMs(),
+          jobHeartbeatMaxAgeMs(),
+        ))
+      )
+        throw new Error('worker not ready');
     }),
   ]);
 

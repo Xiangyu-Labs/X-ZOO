@@ -1,3 +1,4 @@
+import { beatWorker, workerHealth, stopWorkerBeat, SCHEDULE_CHECK_MS } from '@shop/core/kernel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminAuthService, UserSessionService } from '@shop/core/auth';
 import { recordEffect } from '@shop/core/effects';
@@ -61,9 +62,14 @@ async function recordMigrations(applied: number): Promise<void> {
  * What a working worker leaves: the loop beat it writes every
  * `HEARTBEAT_INTERVAL_MS`, and the beat it writes when a job completes.
  */
-async function beat(): Promise<void> {
-  await harness.redis.set('worker:heartbeat', String(harness.clock.nowMs()));
-  await harness.redis.set('worker:heartbeat:job', String(harness.clock.nowMs()));
+const health = workerHealth(process.env.QUEUE_NAME ?? 'shop', process.env.APP_VERSION ?? 'dev');
+const slot = health.slot('one') + ':beat';
+async function beat(h = health, host = 'one', id = 'a'): Promise<void> {
+  const now = harness.clock.nowMs();
+  await harness.redis.set(h.authority, h.version);
+  await beatWorker(harness.redis, h, host, id, now, 60_000, true);
+  await harness.redis.set(h.job(id), String(now));
+  await harness.redis.set(h.schedule(id), String(now));
 }
 
 async function readyzResponse(): Promise<{ status: number; body: unknown }> {
@@ -152,7 +158,7 @@ describe('GET /api/v1/readyz', () => {
     // Exactly what a drained or wedged worker leaves behind: the key is
     // deleted before draining on SIGTERM, and expires on a loop that stops
     // beating.
-    await harness.redis.del('worker:heartbeat');
+    await harness.redis.del(slot);
 
     const { status, body } = await readyzResponse();
 
@@ -167,10 +173,36 @@ describe('GET /api/v1/readyz', () => {
     });
   });
 
+  it('requires the new generation to complete work; a second instance can serve independently', async () => {
+    const now = harness.clock.nowMs();
+    await beatWorker(harness.redis, health, 'one', 'b', now, 60_000, true);
+    await harness.redis.set(health.schedule('b'), String(now));
+    await beat(workerHealth('other', health.version), 'other', 'other');
+    expect((await readyzResponse()).status).toBe(503);
+    await beat(health, 'two', 'c');
+    await stopWorkerBeat(harness.redis, health, 'one', 'a');
+    expect((await readyzResponse()).status).toBe(200);
+    await stopWorkerBeat(harness.redis, health, 'two', 'c');
+    expect((await readyzResponse()).status).toBe(503);
+    await harness.redis.set(health.job('b'), String(now));
+    expect((await readyzResponse()).status).toBe(200);
+  });
+
+  it('fails closed if schedule verification stops or another release takes over', async () => {
+    await harness.redis.set(
+      health.schedule('a'),
+      String(harness.clock.nowMs() - 3 * SCHEDULE_CHECK_MS),
+    );
+    expect((await readyzResponse()).status).toBe(503);
+    await beat();
+    await harness.redis.set(health.authority, 'next-release');
+    expect((await readyzResponse()).status).toBe(503);
+  });
+
   it('is 503 when a heartbeat is present but stale', async () => {
     // Present, parseable, and older than three beats. `EXISTS` would call this
     // worker healthy for as long as the key's TTL lasts.
-    await harness.redis.set('worker:heartbeat', String(harness.clock.nowMs() - 10 * 60 * 1000));
+    await harness.redis.set(slot, String(harness.clock.nowMs() - 10 * 60 * 1000));
 
     const { status, body } = await readyzResponse();
 
@@ -181,7 +213,7 @@ describe('GET /api/v1/readyz', () => {
   it('OPS-017 — is 503 when the process beats but no job has completed for minutes', async () => {
     // The loop beat is a timer: it keeps ticking while BullMQ's consumer is
     // stuck. Only the completed-job beat says the queue is being consumed.
-    await harness.redis.set('worker:heartbeat:job', String(harness.clock.nowMs() - 10 * 60 * 1000));
+    await harness.redis.set(health.job('a'), String(harness.clock.nowMs() - 10 * 60 * 1000));
 
     const { status, body } = await readyzResponse();
 
@@ -190,7 +222,7 @@ describe('GET /api/v1/readyz', () => {
   });
 
   it('OPS-017 — is 503 when no job has ever completed', async () => {
-    await harness.redis.del('worker:heartbeat:job');
+    await harness.redis.del(health.job('a'));
 
     const { status, body } = await readyzResponse();
 
@@ -217,7 +249,7 @@ describe('GET /api/v1/readyz', () => {
     // back. `health.readiness` declares `expectedStatuses: [503]` and the
     // binder honours it; this asserts the two halves are actually wired to each
     // other, which neither the contract nor `handle.test.ts` can say alone.
-    await harness.redis.del('worker:heartbeat');
+    await harness.redis.del(slot);
     const child = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const spy = vi.spyOn(harness.ctx.logger, 'child').mockReturnValue(child as never);
 

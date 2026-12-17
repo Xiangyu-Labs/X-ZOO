@@ -16,11 +16,20 @@
 // Zero dependencies: the runtime image carries the worker bundle and its four
 // external packages, and adding `redis-cli` would mean a second base image.
 // RESP2 is small enough to speak over a socket.
+import { hostname } from 'node:os';
 import { connect } from 'node:net';
 import { once } from 'node:events';
 
 const url = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379');
-const key = process.env.HEARTBEAT_KEY ?? 'worker:heartbeat';
+const key =
+  process.env.HEARTBEAT_KEY ??
+  'worker:{' +
+    encodeURIComponent(process.env.QUEUE_NAME ?? 'shop') +
+    '}:' +
+    encodeURIComponent(process.env.APP_VERSION ?? 'dev') +
+    ':' +
+    encodeURIComponent(hostname()) +
+    ':beat';
 const intervalMs = Number(process.env.HEARTBEAT_INTERVAL_MS ?? '15000');
 // Two missed beats is a wedged loop; one is a slow tick. The TTL the worker
 // sets is four intervals, so this probe is deliberately stricter than the key's

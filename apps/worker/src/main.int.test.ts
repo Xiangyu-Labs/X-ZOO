@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { defineJob, indexJobs } from './define-job';
 import { allJobs } from './jobs.gen';
 import { enqueueCommand } from './enqueue';
-import { syncRepeatables } from './main';
+import { workerHealth } from '@shop/core/kernel';
+import { syncRepeatables, verifySchedules } from './main';
 
 /**
  * `syncRepeatables` against a real Redis.
@@ -79,6 +80,26 @@ describe('syncRepeatables', () => {
 
     const schedulers = await queue.getJobSchedulers();
     expect(schedulers.map((s) => s.name ?? s.key)).toEqual(['system.alpha']);
+  });
+
+  it('rechecks critical schedules, repairs missing ones and yields to the new release', async () => {
+    const health = workerHealth(QUEUE, 'build1');
+    const jobs = indexJobs(allJobs);
+    await verifySchedules(redis, queue, jobs, logger, health, true);
+    await queue.removeJobScheduler('system.dispatchEffects');
+    await queue.upsertJobScheduler('other.schedule', { every: 1000 });
+    await verifySchedules(redis, queue, jobs, logger, health);
+    expect((await queue.getJobSchedulers()).map((s) => s.key)).toEqual(
+      expect.arrayContaining(['system.dispatchEffects', 'other.schedule']),
+    );
+    await redis.set(health.authority, 'build2');
+    await queue.removeJobScheduler('system.dispatchEffects');
+    await expect(verifySchedules(redis, queue, jobs, logger, health)).rejects.toThrow(
+      'generation changed',
+    );
+    expect((await queue.getJobSchedulers()).map((s) => s.key)).not.toContain(
+      'system.dispatchEffects',
+    );
   });
 
   it('removes a schedule whose job no longer exists', async () => {

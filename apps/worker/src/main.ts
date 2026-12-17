@@ -2,13 +2,22 @@ import { Queue, Worker, type Job } from 'bullmq';
 import { buildWorkerContainer, type WorkerContainer } from './container';
 import { enqueueCommand } from './enqueue';
 import { exhaustedSummary, NO_HANDLER_SUMMARY } from './failed-job';
-import { HEARTBEAT_KEY } from './env';
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import type Redis from 'ioredis';
 import { indexJobs, parsePayload, type AnyJobDefinition } from './define-job';
 import { createShutdown } from './shutdown';
 import { createKeyedGate } from './job-gate';
 import { createJobHeartbeat } from './job-heartbeat';
 import { allJobs } from './jobs.gen';
-import { recordFailedJob } from '@shop/core/kernel';
+import {
+  recordFailedJob,
+  workerHealth,
+  beatWorker,
+  stopWorkerBeat,
+  SCHEDULE_CHECK_MS,
+} from '@shop/core/kernel';
 
 /**
  * The worker process.
@@ -18,12 +27,8 @@ import { recordFailedJob } from '@shop/core/kernel';
  * each job rather than configured somewhere else.
  *
  * Two operational promises:
- *  - **liveness**: `worker:heartbeat` is refreshed every `HEARTBEAT_INTERVAL_MS`
- *    with a TTL of four intervals, so the container healthcheck is a single
- *    `redis-cli exists`. A wedged event loop stops refreshing it. And
- *    `worker:heartbeat:job` is written when a job *completes*
- *    (`job-heartbeat.ts`), so readiness can tell a live process from a worker
- *    that is actually consuming the queue.
+ *  - **liveness**: the loop, completion and scheduler verification are
+ *    independent per-process proofs. Only the loop controls liveness.
  *  - **graceful shutdown**: SIGTERM stops accepting new jobs and waits up to
  *    `SHUTDOWN_TIMEOUT_MS` for the in-flight ones, so a redeploy does not tear
  *    a half-finished payment notification in two.
@@ -38,7 +43,19 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
 
   // -- repeatable schedules -------------------------------------------------
   const queue = new Queue(env.QUEUE_NAME, { connection: container.queueRedis });
-  await syncRepeatables(queue, jobs, logger);
+  const health = workerHealth(env.QUEUE_NAME, process.env.APP_VERSION ?? 'dev');
+  const id = randomUUID();
+  const host = hostname();
+  const schedules = async (boot = false) => {
+    await verifySchedules(container.redis, queue, jobs, logger, health, boot);
+    await container.redis.set(
+      health.schedule(id),
+      String(ctx.clock.nowMs()),
+      'PX',
+      3 * SCHEDULE_CHECK_MS,
+    );
+  };
+  await schedules(true);
 
   // -- the worker -----------------------------------------------------------
   const maxConcurrency = env.WORKER_CONCURRENCY;
@@ -113,28 +130,50 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
   });
 
   const jobDone = createJobHeartbeat({
+    key: health.job(id),
     set: (key, value, mode, ttlMs) => container.redis.set(key, value, mode, ttlMs),
     nowMs: () => ctx.clock.nowMs(),
     onError: (error) => logger.warn({ err: error }, 'job heartbeat write failed'),
   });
   worker.on('completed', () => {
-    void jobDone();
+    if (!stopping.signal.aborted) void jobDone();
   });
 
   // -- heartbeat ------------------------------------------------------------
-  const beat = async () => {
+  let checking = false;
+  const recheck = async () => {
+    if (checking || stopping.signal.aborted) return;
+    checking = true;
     try {
-      await container.redis.set(
-        HEARTBEAT_KEY,
-        String(ctx.clock.nowMs()),
-        'PX',
-        env.HEARTBEAT_INTERVAL_MS * 4,
-      );
-    } catch (error) {
-      logger.warn({ err: error }, 'heartbeat write failed');
+      await schedules();
+    } catch {
+      logger.warn('repeatable scheduler verification failed');
+      await container.redis.del(health.schedule(id)).catch(() => undefined);
+    } finally {
+      checking = false;
     }
   };
-  await beat();
+  const verify = () => void recheck();
+  const monitor = setInterval(verify, SCHEDULE_CHECK_MS);
+  monitor.unref();
+  container.queueRedis.on('ready', verify);
+  const beat = async (start = false) => {
+    if (stopping.signal.aborted) return;
+    try {
+      await beatWorker(
+        container.redis,
+        health,
+        host,
+        id,
+        ctx.clock.nowMs(),
+        env.HEARTBEAT_INTERVAL_MS * 4,
+        start,
+      );
+    } catch {
+      logger.warn('heartbeat write failed');
+    }
+  };
+  await beat(true);
   const heartbeat = setInterval(() => void beat(), env.HEARTBEAT_INTERVAL_MS);
   // Do not hold the process open for the timer alone.
   heartbeat.unref();
@@ -146,10 +185,12 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
     drain: () => {
       stopping.abort();
       clearInterval(heartbeat);
+      clearInterval(monitor);
+      container.queueRedis.off('ready', verify);
       logger.info('worker stopping, waiting for in-flight jobs');
       return worker.close();
     },
-    clearHeartbeat: () => container.redis.del(HEARTBEAT_KEY),
+    clearHeartbeat: () => stopWorkerBeat(container.redis, health, host, id),
     closeQueue: () => queue.close(),
     closeContainer: () => container.close(),
     warn: (message, err) => logger.warn({ err }, message),
@@ -169,6 +210,7 @@ export async function syncRepeatables(
   queue: Queue,
   jobs: Map<string, AnyJobDefinition>,
   logger: { info: (obj: unknown, msg: string) => void },
+  mode?: { missingOnly: boolean; assertOwner: () => Promise<void> },
 ): Promise<void> {
   const wanted = [...indexJobs([...jobs.values()]).values()].filter((job) => job.repeat);
   for (const definition of wanted) parsePayload(definition, {});
@@ -176,13 +218,16 @@ export async function syncRepeatables(
   const existing = await queue.getJobSchedulers();
   const wantedNames = new Set(wanted.map((job) => job.name));
   for (const scheduler of existing) {
-    if (!wantedNames.has(scheduler.name ?? scheduler.key)) {
+    if (!mode?.missingOnly && !wantedNames.has(scheduler.name ?? scheduler.key)) {
+      await mode?.assertOwner();
       await queue.removeJobScheduler(scheduler.key);
       logger.info({ key: scheduler.key }, 'removed a stale repeatable schedule');
     }
   }
 
   for (const job of wanted) {
+    if (mode?.missingOnly && existing.some((s) => s.key === job.name)) continue;
+    await mode?.assertOwner();
     const repeat = job.repeat!;
     await queue.upsertJobScheduler(
       job.name,
@@ -202,7 +247,68 @@ export async function syncRepeatables(
       },
     );
   }
-  logger.info({ scheduled: wanted.map((job) => job.name) }, 'repeatable schedules synced');
+  if (!mode?.missingOnly || wanted.some((job) => !existing.some((s) => s.key === job.name))) {
+    logger.info({ scheduled: wanted.map((job) => job.name) }, 'repeatable schedules synced');
+  }
+}
+
+// Boot owns destructive reconciliation. A running replica may only restore
+// missing schedules and only while its release still owns the queue.
+export async function verifySchedules(
+  redis: Redis,
+  queue: Queue,
+  jobs: Map<string, AnyJobDefinition>,
+  logger: { info: (obj: unknown, msg: string) => void },
+  health: ReturnType<typeof workerHealth>,
+  boot = false,
+) {
+  const owner = randomUUID();
+  for (let tries = 0; !(await redis.set(health.lock, owner, 'PX', 30_000, 'NX')); tries++) {
+    if (tries >= 40) throw new Error('scheduler lock busy');
+    await delay(100);
+  }
+  const assertOwner = async () => {
+    const [locked, version] = await redis.mget(health.lock, health.authority);
+    if (locked !== owner || version !== health.version)
+      throw new Error('scheduler generation changed');
+  };
+  try {
+    if (boot) {
+      await redis.eval(
+        `if redis.call('GET',KEYS[1])==ARGV[1] then redis.call('SET',KEYS[2],ARGV[2]) end;return 1`,
+        2,
+        health.lock,
+        health.authority,
+        owner,
+        health.version,
+      );
+    }
+    await assertOwner();
+    await syncRepeatables(queue, jobs, logger, { missingOnly: !boot, assertOwner });
+    const observed = await queue.getJobSchedulers();
+    for (const { name, repeat } of jobs.values()) {
+      if (!repeat) continue;
+      const s = observed.find((entry) => entry.key === name);
+      if (
+        !s ||
+        (s.name ?? s.key) !== name ||
+        !s.next ||
+        (repeat.pattern
+          ? s.pattern !== repeat.pattern || s.tz !== 'Asia/Shanghai'
+          : Number(s.every) !== repeat.every)
+      ) {
+        throw new Error('scheduler definition does not match');
+      }
+    }
+    await assertOwner();
+  } finally {
+    await redis.eval(
+      `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end;return 0`,
+      1,
+      health.lock,
+      owner,
+    );
+  }
 }
 
 // Only run when executed directly, so tests can import `start`.

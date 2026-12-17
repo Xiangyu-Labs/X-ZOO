@@ -39,3 +39,5 @@ export {
   type ConfigGroupDef,
   type ConfigService,
 } from './config-registry';
+
+export * from './worker-health';

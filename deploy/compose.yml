@@ -229,6 +229,7 @@ services:
       UPLOADS_DIR: /data/uploads
       UPLOADS_PUBLIC_PREFIX: /uploads
       QUEUE_NAME: ${QUEUE_NAME:-shop}
+      APP_VERSION: ${APP_VERSION:-dev}
       DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-5}
       DB_POOL_ACQUIRE_TIMEOUT_MS: ${DB_POOL_ACQUIRE_TIMEOUT_MS:-5000}
       DB_IDLE_IN_TX_TIMEOUT_MS: ${DB_IDLE_IN_TX_TIMEOUT_MS:-30000}
@@ -241,7 +242,7 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     healthcheck:
-      # Reads `worker:heartbeat` and requires it to be recent. The key is
+      # Reads the per-release, per-container loop heartbeat and requires it to be recent. The key is
       # refreshed from the same event loop that runs the jobs and dropped
       # before draining on SIGTERM, so this turns unhealthy for a wedged
       # worker — not merely for a dead process.

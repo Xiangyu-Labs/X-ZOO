@@ -12,8 +12,6 @@
  * throttled: a burst of fifty completions is one `SET`, not fifty.
  */
 
-export const JOB_HEARTBEAT_KEY = 'worker:heartbeat:job';
-
 /** At most one write per this many ms. */
 export const JOB_HEARTBEAT_MIN_INTERVAL_MS = 5_000;
 
@@ -25,6 +23,7 @@ export const JOB_HEARTBEAT_MIN_INTERVAL_MS = 5_000;
 export const JOB_HEARTBEAT_TTL_MS = 15 * 60_000;
 
 export interface JobHeartbeatDeps {
+  key: string;
   set: (key: string, value: string, mode: 'PX', ttlMs: number) => Promise<unknown>;
   nowMs: () => number;
   onError: (error: unknown) => void;
@@ -38,7 +37,7 @@ export function createJobHeartbeat(deps: JobHeartbeatDeps): () => Promise<void> 
     if (now - lastWriteMs < JOB_HEARTBEAT_MIN_INTERVAL_MS) return;
     lastWriteMs = now;
     try {
-      await deps.set(JOB_HEARTBEAT_KEY, String(now), 'PX', JOB_HEARTBEAT_TTL_MS);
+      await deps.set(deps.key, String(now), 'PX', JOB_HEARTBEAT_TTL_MS);
     } catch (error) {
       // Try again on the next completion rather than in five seconds.
       lastWriteMs = Number.NEGATIVE_INFINITY;

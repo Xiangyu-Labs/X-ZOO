@@ -31,5 +31,3 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   }
   return parsed.data;
 }
-
-export const HEARTBEAT_KEY = 'worker:heartbeat';

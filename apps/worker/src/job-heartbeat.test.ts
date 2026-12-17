@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createJobHeartbeat,
-  JOB_HEARTBEAT_KEY,
   JOB_HEARTBEAT_MIN_INTERVAL_MS,
   JOB_HEARTBEAT_TTL_MS,
 } from './job-heartbeat';
@@ -13,7 +12,7 @@ function harness(fail = false) {
     return 'OK';
   });
   const onError = vi.fn();
-  const beat = createJobHeartbeat({ set, nowMs: () => now, onError });
+  const beat = createJobHeartbeat({ key: 'process:key', set, nowMs: () => now, onError });
   return {
     beat,
     set,
@@ -28,7 +27,7 @@ describe('OPS-017 — the job heartbeat is written when a job completes', () => 
   it('writes the completion time with a TTL', async () => {
     const h = harness();
     await h.beat();
-    expect(h.set).toHaveBeenCalledWith(JOB_HEARTBEAT_KEY, '1000000', 'PX', JOB_HEARTBEAT_TTL_MS);
+    expect(h.set).toHaveBeenCalledWith('process:key', '1000000', 'PX', JOB_HEARTBEAT_TTL_MS);
   });
 
   it('writes at most once per interval, however many jobs complete', async () => {
