@@ -280,3 +280,16 @@ export const refundLogs = pgTable(
 
 export type RefundLog = typeof refundLogs.$inferSelect;
 export type NewRefundLog = typeof refundLogs.$inferInsert;
+
+/** Outstanding business obligation, independent of any one refund request or
+ * retry lease. Contains no payment data, phone, or customer information. */
+export type RefundObligationTarget =
+  | { eventType: 'groupbuy.refund'; groupId: string; reason: string }
+  | { eventType: 'presale.refund'; activityId: string; reason: string };
+export const refundObligations = pgTable('refund_obligations', {
+  orderId: fk()
+    .primaryKey()
+    .references(() => orders.id, { onDelete: 'restrict' }),
+  target: jsonb().$type<RefundObligationTarget>().notNull(),
+  createdAt: createdAt(),
+});

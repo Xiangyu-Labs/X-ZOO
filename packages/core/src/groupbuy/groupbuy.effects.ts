@@ -4,7 +4,7 @@ import { SummarizedError } from '../kernel/error-summary';
 import { registerEffectHandler, type Effect } from '../effects/index';
 import { formatShopTime, notify } from '../notification';
 import { autoDeliver } from '../order';
-import { refundSystemInitiated } from '../refund';
+import { refundSystemInitiated, prepareSystemRefund, refundNoticeAmount } from '../refund';
 import { settleGroup } from './groupbuy.jobs';
 import { GROUPBUY_EVENTS, refundNoteOf } from './groupbuy.notifications';
 import * as repo from './groupbuy.repo';
@@ -113,6 +113,14 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
   const orderId = Number(payload.orderId);
   const port = autoRefundPort;
   const result = await ctx.withTx(async (tx) => {
+    if (
+      !(await prepareSystemRefund(tx, orderId, {
+        eventType: 'groupbuy.refund',
+        groupId: payload.groupId,
+        reason: payload.reason,
+      }))
+    )
+      return null;
     const refund = await port.refund(tx, ctx, {
       orderId,
       reason: 'groupbuy_failed',
@@ -121,6 +129,7 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
     await notifyFailed(tx, ctx, { orderId, reason: payload.reason, refundId: refund.refundId });
     return refund;
   });
+  if (!result) return;
   ctx.logger.info(
     {
       orderId: payload.orderId,
@@ -128,7 +137,7 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
       refundId: String(result.refundId),
       created: result.created,
     },
-    'groupbuy: failed team refunded',
+    'groupbuy: compensation queued',
   );
 }
 
@@ -253,6 +262,8 @@ async function notifyFailed(
 ): Promise<void> {
   const notice = await repo.findMemberNotice(tx, args.orderId);
   if (!notice) return;
+  const amount = await refundNoticeAmount(tx, args.orderId, args.refundId);
+  if (amount === null) return;
   await notify(tx, ctx, {
     event: GROUPBUY_EVENTS.failed,
     subject: { scope: 'order', id: notice.orderId },
@@ -262,8 +273,8 @@ async function notifyFailed(
       orderNo: notice.orderNo,
       groupId: notice.groupId,
       activityTitle: notice.activityTitle,
-      amount: notice.paidAmount ?? '',
-      refundNote: refundNoteOf(notice.paidAmount),
+      amount,
+      refundNote: refundNoteOf(amount),
       reason: FAILURE_REASONS[args.reason] ?? FAILURE_REASONS['group_failed'],
       refundId: args.refundId,
     },

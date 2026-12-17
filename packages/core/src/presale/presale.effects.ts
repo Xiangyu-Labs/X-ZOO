@@ -2,7 +2,7 @@ import type { Tx } from '@shop/db';
 import type { Ctx } from '../kernel/context';
 import { registerEffectHandler, type Effect } from '../effects/index';
 import { formatShopTime, notify } from '../notification';
-import { refundSystemInitiated } from '../refund';
+import { refundSystemInitiated, prepareSystemRefund, refundNoticeAmount } from '../refund';
 import { PRESALE_EVENTS, refundNoteOf } from './presale.notifications';
 import * as repo from './presale.repo';
 
@@ -111,6 +111,14 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
   const orderId = Number(payload.orderId);
   const port = autoRefundPort;
   const result = await ctx.withTx(async (tx) => {
+    if (
+      !(await prepareSystemRefund(tx, orderId, {
+        eventType: 'presale.refund',
+        activityId: payload.activityId,
+        reason: payload.reason,
+      }))
+    )
+      return null;
     const refund = await port.refund(tx, ctx, {
       orderId,
       reason: 'presale_expired',
@@ -119,6 +127,7 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
     await notifySoldOut(tx, ctx, { orderId, refundId: refund.refundId });
     return refund;
   });
+  if (!result) return;
   ctx.logger.info(
     {
       orderId: payload.orderId,
@@ -126,7 +135,7 @@ async function handleRefundEffect(ctx: Ctx, effect: Effect): Promise<void> {
       refundId: String(result.refundId),
       created: result.created,
     },
-    'presale: a payment the campaign could not honour was refunded',
+    'presale: compensation queued',
   );
 }
 
@@ -176,6 +185,8 @@ async function notifySoldOut(
 ): Promise<void> {
   const notice = await repo.findOrderNotice(tx, args.orderId);
   if (!notice) return;
+  const amount = await refundNoticeAmount(tx, args.orderId, args.refundId);
+  if (amount === null) return;
   await notify(tx, ctx, {
     event: PRESALE_EVENTS.soldOut,
     subject: { scope: 'order', id: notice.orderId },
@@ -184,8 +195,8 @@ async function notifySoldOut(
       orderId: notice.orderId,
       orderNo: notice.orderNo,
       activityTitle: notice.activityTitle,
-      amount: notice.paidAmount ?? '',
-      refundNote: refundNoteOf(notice.paidAmount),
+      amount,
+      refundNote: refundNoteOf(amount),
       refundId: args.refundId,
     },
   });

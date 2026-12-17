@@ -1,5 +1,5 @@
 import type { Tx } from '@shop/db';
-import { refunds } from '@shop/db/schema/refund';
+import { refunds, refundObligations, type RefundObligationTarget } from '@shop/db/schema/refund';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 
 /**
@@ -68,3 +68,19 @@ export async function findSucceededRefund(
     .limit(1);
   return (rows[0] as SystemRefundRow | undefined) ?? null;
 }
+
+export async function saveObligation(tx: Tx, orderId: number, target: RefundObligationTarget) {
+  await tx.insert(refundObligations).values({ orderId, target }).onConflictDoNothing();
+}
+export async function obligation(tx: Tx, orderId: number) {
+  const [row] = await tx
+    .select()
+    .from(refundObligations)
+    .where(eq(refundObligations.orderId, orderId));
+  return row?.target;
+}
+export async function clearObligation(tx: Tx, orderId: number) {
+  await tx.delete(refundObligations).where(eq(refundObligations.orderId, orderId));
+}
+
+export type { RefundObligationTarget };

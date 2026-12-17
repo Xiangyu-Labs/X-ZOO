@@ -5,6 +5,7 @@ import { DomainError } from '../kernel/errors';
 import { generateOrderNo, toId } from '../kernel/ids';
 import { Money } from '../kernel/money';
 import { findPaidPaymentAttempt } from '../payment';
+import { systemRefundCovered } from './refund.obligation';
 import * as repo from './refund.repo';
 import { freightRefundable, lineRefundAmount, remainingCeiling } from './refund.rules';
 import { refreshOrderRefundStatus } from './refund.service';
@@ -119,8 +120,16 @@ export async function refundSystemInitiated(
   // money: the refund is worth 0 and settles without the gateway (REFUND-016).
   const zeroPaid = !Money.parse(order.paidAmount).isPositive();
 
+  if (await systemRefundCovered(tx, orderId, order.paidAmount, order.refundedAmount)) {
+    const settled = await findSucceededRefund(tx, orderId);
+    if (settled) return { refundId: settled.id, created: false };
+  }
   const already = (await listAutomaticRefunds(tx, orderId)).find(
-    (row) => row.reason === reasonText && row.status !== 'cancelled' && row.status !== 'rejected',
+    (row) =>
+      row.reason === reasonText &&
+      row.status !== 'succeeded' &&
+      row.status !== 'cancelled' &&
+      row.status !== 'rejected',
   );
   if (already) return { refundId: already.id, created: false };
 
@@ -166,11 +175,8 @@ export async function refundSystemInitiated(
   }
 
   if (lines.length === 0) {
-    // Everything is already back, or everything shipped. Answering with the
-    // refund that settled it keeps the caller idempotent instead of parking an
-    // effect for an order nobody owes anything on.
-    const settled = await findSucceededRefund(tx, orderId);
-    if (settled) return { refundId: settled.id, created: false };
+    // Approved and failed lines are held, not settled. A pending obligation
+    // is resumed by the transition that releases the last such hold.
     throw new DomainError('REFUND_AMOUNT_ZERO', { details: { orderId: toId(orderId) } });
   }
 
@@ -190,8 +196,6 @@ export async function refundSystemInitiated(
     openAmount: await repo.openRefundTotal(tx, orderId),
   });
   if (!ceiling.isPositive() && !zeroPaid) {
-    const settled = await findSucceededRefund(tx, orderId);
-    if (settled) return { refundId: settled.id, created: false };
     throw new DomainError('REFUND_EXCEEDS_PAID', {
       details: { requested: amount.toString(), remaining: ceiling.toString() },
     });

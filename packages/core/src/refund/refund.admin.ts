@@ -1,3 +1,4 @@
+import { resumeSystemRefund } from './refund.obligation';
 import type { PageQuery } from '@shop/contracts/conventions';
 import type {
   AdminRefundCreateBody,
@@ -318,6 +319,7 @@ async function rejectAs(
       operatorAdminId: adminId,
     });
     await refreshOrderRefundStatus(tx, row.orderId);
+    await resumeSystemRefund(tx, ctx, row.orderId, id);
     await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
 
     // The reason travels with it: a rejection the buyer cannot explain later is
@@ -571,6 +573,7 @@ export async function adminWithdraw(
       operatorAdminId: adminId,
     });
     await refreshOrderRefundStatus(tx, row.orderId);
+    await resumeSystemRefund(tx, ctx, row.orderId, id);
     await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
   });
 

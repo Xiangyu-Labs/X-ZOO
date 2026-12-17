@@ -1,3 +1,4 @@
+import { resumeSystemRefund } from './refund.obligation';
 import type {
   RefundApplyBody,
   RefundDetail,
@@ -605,6 +606,7 @@ export async function cancel(ctx: Ctx, input: { id: string }): Promise<RefundDet
     });
     await reconcileRefundFulfilment(tx, ctx, row.orderId, id);
     await refreshOrderRefundStatus(tx, row.orderId);
+    await resumeSystemRefund(tx, ctx, row.orderId, id);
   });
 
   return detail(ctx, id);
@@ -1013,6 +1015,7 @@ export async function settleRefundSucceeded(
     message: amount.isPositive() ? '退款成功，款项已原路退回' : '售后已完成',
   });
 
+  await resumeSystemRefund(tx, ctx, row.orderId, refundId);
   await onOrderRefunded.dispatch(tx, ctx, {
     orderId: row.orderId,
     orderNo: order.orderNo,

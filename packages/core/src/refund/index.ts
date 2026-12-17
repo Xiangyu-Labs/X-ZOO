@@ -103,3 +103,5 @@ export function registerRefundDomain(): void {
   // 我的订单 shows 申请售后 by the same 售后期限 `apply` enforces (REFUND-022).
   registerAftersalePolicy(refundAftersalePolicy);
 }
+
+export { prepareSystemRefund, refundNoticeAmount } from './refund.obligation';

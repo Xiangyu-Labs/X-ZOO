@@ -1,3 +1,4 @@
+import { prepareSystemRefund } from './refund.obligation';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { admins } from '@shop/db/schema/auth';
@@ -404,6 +405,55 @@ describe('a refund the shop opens by itself', () => {
     const lines = await lineRows(result.refundId);
     expect(lines.map((line) => line.amount)).toEqual(['50.00', '30.00']);
   });
+
+  it.each(['withdraw', 'settle'])(
+    'keeps the balance due until the blocking refund is terminal (%s)',
+    async (outcome) => {
+      const fixture = await paidOrder();
+      gateway.behaviour.refundStatus = 'SUCCESS';
+      const actor = () => racer(adminActor(fixture.adminId));
+      const claim = async (index: number) => {
+        const row = await service.apply(racer(userActor(fixture.userId)), {
+          orderId: String(fixture.orderId),
+          kind: 'refund_only',
+          lines: [{ orderItemId: String(fixture.itemIds[index]!), quantity: 1 }],
+          reason: '不想要了',
+          images: [],
+          includeFreight: false,
+        });
+        await admin.adminApprove(actor(), { id: row.id });
+        return row;
+      };
+      const first = await claim(0);
+      await service.executeRefund(racer(), Number(first.id));
+      const second = await claim(1);
+      const ready = () =>
+        harness.ctx.withTx((tx) =>
+          prepareSystemRefund(tx, fixture.orderId, {
+            eventType: 'groupbuy.refund',
+            groupId: '2',
+            reason: 'group_failed',
+          }),
+        );
+      expect(await ready()).toBe(false);
+      await expect(systemRefund(fixture)).rejects.toMatchObject({ code: 'REFUND_AMOUNT_ZERO' });
+      const rechecks = () =>
+        harness.ctx.db.select().from(effects).where(eq(effects.eventType, 'groupbuy.refund'));
+      if (outcome === 'withdraw') {
+        await service.cancel(racer(userActor(fixture.userId)), { id: second.id });
+        expect(await rechecks()).toHaveLength(1);
+        expect(await ready()).toBe(true);
+        const remaining = await systemRefund(fixture);
+        expect((await refundRow(remaining.refundId)).amount).toBe('50.00');
+        await service.executeRefund(racer(), remaining.refundId);
+      } else {
+        await service.executeRefund(racer(), Number(second.id));
+        expect(await rechecks()).toHaveLength(0);
+      }
+      expect(await ready()).toBe(false);
+      expect((await orderRow(fixture.orderId)).refundedAmount).toBe('100.00');
+    },
+  );
 
   it('stands aside when the buyer already has a request on the line', async () => {
     const fixture = await paidOrder();
