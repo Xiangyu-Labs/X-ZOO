@@ -28,6 +28,7 @@ export const notificationErrors = defineErrors({
    * The channel is not one this template's audience can receive on. From a
    * save, the message names the channels and `details` carries `{ problems }`.
    */
+  NOTIFICATION_TEMPLATE_CHANGED: { status: 409, message: '模板已被其他人修改，请重新打开后再保存' },
   NOTIFICATION_CHANNEL_NOT_APPLICABLE: { status: 409, message: '该通知不支持此渠道' },
   /** The message does not exist, or belongs to somebody else. Same message either way. */
   NOTIFICATION_MESSAGE_NOT_FOUND: { status: 404, message: '消息不存在' },

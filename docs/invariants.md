@@ -1398,6 +1398,8 @@ The same event for the same aggregate notifies once, however many callers ask an
 
 A channel that fails retries only itself: the effect goes back to pending with the error on the row, and the channels that already went out are not re-sent. A channel that merely does not apply — no provider, no template code, no openid — is skipped, not failed, so it never parks a row an operator cannot act on.
 
+Retrying a ledger row does not imply resubmitting a message. In-app messages and their receipts commit together. External notification receipts are in `notification_deliveries`, not the verification-code log. Missing or ambiguous acknowledgements stay unconfirmed until an operator reconciles them; a failure during preparation does not consume the delivery ticket. Previously skipped channels are not enrolled on retry. For pending reminders or parcels, the order or shipment is refreshed before delivery.
+
 - `packages/core/src/notification/notification.int.test.ts::a channel that fails > retries the effect, keeps the message it already delivered, and never duplicates it`
 - `packages/core/src/notification/notification.int.test.ts::a channel that fails > skips, rather than fails, a channel no provider is wired for`
 - `packages/core/src/notification/notification.int.test.ts::a channel that fails > skips a channel the operator left unconfigured`

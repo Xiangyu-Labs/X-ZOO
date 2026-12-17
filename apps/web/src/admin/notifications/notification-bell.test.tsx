@@ -16,6 +16,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 
 vi.mock('./use-notification-stream', () => ({
   useNotificationStream: () => ({
+    sync: vi.fn(),
     notifications: [
       {
         id: 'n1',

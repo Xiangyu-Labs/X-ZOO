@@ -1099,7 +1099,7 @@ export async function skusByIds(db: DbOrTx, ids: readonly number[]): Promise<Map
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-export type StockLevel = Pick<SkuRow, 'id' | 'productId' | 'stock'>;
+export type StockLevel = Pick<SkuRow, 'id' | 'productId' | 'stock' | 'specText' | 'skuCode'>;
 
 export async function stockLevels(
   tx: Tx,
@@ -1107,7 +1107,13 @@ export async function stockLevels(
 ): Promise<Map<number, StockLevel>> {
   if (skuIds.length === 0) return new Map();
   const rows = await tx
-    .select({ id: productSkus.id, productId: productSkus.productId, stock: productSkus.stock })
+    .select({
+      id: productSkus.id,
+      productId: productSkus.productId,
+      stock: productSkus.stock,
+      specText: productSkus.specText,
+      skuCode: productSkus.skuCode,
+    })
     .from(productSkus)
     .where(inArray(productSkus.id, [...skuIds]));
   return new Map(rows.map((row) => [row.id, row]));

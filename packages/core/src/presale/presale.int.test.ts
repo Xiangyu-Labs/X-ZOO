@@ -1556,6 +1556,7 @@ describe('shopper notifications', () => {
       superAdmin(),
       { code: 'presale_paid' },
       {
+        expectedUpdatedAt: current.updatedAt,
         isEnabled: true,
         channels: {
           ...current.channels,
@@ -1656,7 +1657,7 @@ describe('shopper notifications', () => {
     await notificationAdmin.saveTemplate(
       superAdmin(),
       { code: 'presale_paid' },
-      { isEnabled: false, channels: current.channels },
+      { isEnabled: false, channels: current.channels, expectedUpdatedAt: current.updatedAt },
     );
 
     const fixture = await makeActivity();

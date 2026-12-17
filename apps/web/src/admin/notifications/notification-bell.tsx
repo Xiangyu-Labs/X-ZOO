@@ -22,7 +22,7 @@ const STATUS_HINT: Record<string, string> = {
  * Tolerates the stream endpoint not existing yet (it goes dormant and says so).
  */
 export function NotificationBell() {
-  const { notifications, unreadCount, status, markRead, markAllRead } =
+  const { notifications, unreadCount, status, markRead, markAllRead, sync } =
     useNotificationStream(NOTIFICATION_STREAM_URL);
   // The status tooltip hangs below the bell, where the open panel's header is:
   // left up, it covers 全部已读 for as long as the pointer rests on the bell.
@@ -104,7 +104,10 @@ export function NotificationBell() {
       placement="bottomRight"
       popupRender={() => panel}
       open={panelOpen}
-      onOpenChange={setPanelOpen}
+      onOpenChange={(open) => {
+        setPanelOpen(open);
+        if (open) sync();
+      }}
     >
       <Tooltip
         title={STATUS_HINT[status] ?? '通知'}

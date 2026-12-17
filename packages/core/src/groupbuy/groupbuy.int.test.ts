@@ -2151,6 +2151,7 @@ describe('shopper notifications', () => {
       superAdmin(),
       { code: 'groupbuy_succeeded' },
       {
+        expectedUpdatedAt: current.updatedAt,
         isEnabled: true,
         channels: {
           ...current.channels,
@@ -2285,7 +2286,7 @@ describe('shopper notifications', () => {
     await notificationAdmin.saveTemplate(
       superAdmin(),
       { code: 'groupbuy_succeeded' },
-      { isEnabled: false, channels: current.channels },
+      { isEnabled: false, channels: current.channels, expectedUpdatedAt: current.updatedAt },
     );
 
     const team = await fullTeam(2);

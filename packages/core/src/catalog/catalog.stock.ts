@@ -71,9 +71,8 @@ function assertPositive(lines: readonly StockLine[]): void {
  * to at-or-below*: the quantity just taken is what says where the SKU was a
  * statement ago, and only the order that pushed it under says anything.
  *
- * The ledger's `UNIQUE (scope, scope_id, event_type)` deduplicates per
- * subject + event as well, which catches the restock-and-cross-again case
- * within one row's lifetime — but it is the backstop, not the mechanism.
+ * A restock begins a new cycle. The order that crossed the line identifies
+ * this occurrence, not the SKU alone or a wall-clock bucket.
  *
  * Threshold `0` turns 库存预警 off, the same as it does for the admin list.
  *
@@ -84,6 +83,7 @@ function assertPositive(lines: readonly StockLine[]): void {
  */
 async function warnOnLowStock(
   tx: Tx,
+  orderId: number,
   ctx: Ctx,
   lines: readonly StockLine[],
   skus: ReadonlyMap<number, repo.StockLevel>,
@@ -110,11 +110,13 @@ async function warnOnLowStock(
     await notify(tx, ctx, {
       // The SKU, not the product: a product with twenty variants runs out one
       // variant at a time, and the operator has to be told which.
-      subject: { scope: 'sku', id: sku.id },
+      subject: { scope: 'sku', id: `${sku.id}:order:${orderId}` },
       event: 'admin_low_stock',
       data: {
         productId: sku.productId,
         productName: names.get(sku.productId)?.name ?? '',
+        skuId: sku.id,
+        sku: sku.specText || sku.skuCode || String(sku.id),
         stock: sku.stock,
         threshold,
       },
@@ -151,7 +153,6 @@ export const catalogStockPort: StockPort = {
     lines: readonly StockLine[],
     ctx?: Ctx,
   ): Promise<StockLine[]> {
-    void orderId;
     const merged = mergeLines(lines).sort((a, b) => a.skuId - b.skuId);
     await repo.lockStockProducts(
       tx,
@@ -166,7 +167,7 @@ export const catalogStockPort: StockPort = {
     if (failed.length > 0) return failed;
 
     const levels = await rollupFor(tx, merged);
-    if (ctx !== undefined) await warnOnLowStock(tx, ctx, merged, levels);
+    if (ctx !== undefined) await warnOnLowStock(tx, orderId, ctx, merged, levels);
     return [];
   },
 

@@ -117,7 +117,11 @@ export async function notify(tx: Tx, ctx: Ctx, input: NotifyInput): Promise<bool
 // the per-channel claim
 // ---------------------------------------------------------------------------
 
-function claimKey(scopeId: string, channel: NotificationChannel, recipient: number | null): string {
+export function claimKey(
+  scopeId: string,
+  channel: NotificationChannel,
+  recipient: number | null,
+): string {
   return `notify:sent:${scopeId}:${channel}:${recipient ?? 'none'}`;
 }
 

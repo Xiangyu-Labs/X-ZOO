@@ -134,7 +134,10 @@ export function NotificationTemplatesPage() {
           route={notificationAdminTemplateUpdate}
           toInput={(values) => ({
             params: { code: modal.record!.code },
-            body: keepStoredWhenOff(modal.record!, values),
+            body: {
+              ...keepStoredWhenOff(modal.record!, values),
+              expectedUpdatedAt: modal.record!.updatedAt,
+            },
           })}
           invalidate={[notificationAdminTemplateList]}
           successMessage="已保存"

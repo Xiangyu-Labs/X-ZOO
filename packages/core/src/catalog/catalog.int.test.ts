@@ -1177,7 +1177,7 @@ describe('低库存提醒', () => {
     await reserve(skuId, 3, 102);
     const [warning] = await warnings();
     expect(warning).toMatchObject({ scope: 'notification', status: 'pending' });
-    expect(warning?.scopeId).toBe(`admin_low_stock:sku:${skuId}`);
+    expect(warning?.scopeId).toBe(`admin_low_stock:sku:${skuId}:order:102`);
     expect(warning?.payload).toMatchObject({
       event: 'admin_low_stock',
       data: { productId: Number(product.id), productName: product.name, stock: 2, threshold: 3 },
@@ -1187,6 +1187,12 @@ describe('低库存提醒', () => {
     // reading the badge.
     await reserve(skuId, 1, 103);
     expect(await warnings()).toHaveLength(1);
+    await harness.ctx.withTx((tx) => catalogStockPort.release(tx, 102, [{ skuId, quantity: 3 }]));
+    await reserve(skuId, 1, 104);
+    expect((await warnings()).map((w) => w.scopeId)).toEqual([
+      `admin_low_stock:sku:${skuId}:order:102`,
+      `admin_low_stock:sku:${skuId}:order:104`,
+    ]);
   });
 
   it('warns about the SKU, so a twenty-variant product says which one ran out', async () => {
@@ -1218,8 +1224,11 @@ describe('低库存提醒', () => {
 
     await reserve(black!.id, 8, 110);
     expect((await warnings()).map((row) => row.scopeId)).toEqual([
-      `admin_low_stock:sku:${black!.id}`,
+      `admin_low_stock:sku:${black!.id}:order:110`,
     ]);
+    expect((await warnings())[0]?.payload).toMatchObject({
+      data: { skuId: black!.id, sku: black!.specText },
+    });
     expect(white!.stock).toBe(10);
   });
 

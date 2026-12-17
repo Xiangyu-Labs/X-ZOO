@@ -101,9 +101,12 @@ export const notificationAdminTemplateUpdate = defineRoute({
   summary: '保存通知模板',
   tags: ['notification'],
   params: codeParams,
-  body: notificationTemplateForm,
+  body: notificationTemplateForm.extend({
+    expectedUpdatedAt: notificationTemplate.shape.updatedAt,
+  }),
   response: notificationTemplate,
   errors: [
+    'NOTIFICATION_TEMPLATE_CHANGED',
     'NOTIFICATION_TEMPLATE_NOT_FOUND',
     'NOTIFICATION_CHANNEL_INCOMPLETE',
     'NOTIFICATION_CHANNEL_NOT_APPLICABLE',
@@ -113,6 +116,7 @@ export const notificationAdminTemplateUpdate = defineRoute({
       name: 'enable-oa',
       params: { code: 'order_shipped' },
       body: {
+        expectedUpdatedAt: notificationTemplateExample.updatedAt,
         channels: notificationTemplateExample.channels,
         isEnabled: true,
       },

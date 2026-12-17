@@ -20,24 +20,10 @@ import {
 } from './notification.render';
 
 /**
- * The outbound half of a fan-out: one function per channel, each returning an
- * outcome instead of throwing.
- *
- * Three rules hold for all of them, and they are the whole reason this file is
- * separate from the service:
- *
- * 1. **A channel never throws.** It returns `sent`, `skipped` or `failed`. The
- *    caller decides what a failure means for the effect as a whole; a throw
- *    here would abort the channels that come after it, so one missing openid
- *    would also lose the SMS.
- * 2. **`skipped` is not `failed`.** No openid, no phone, no provider, template
- *    not configured — none of these is a fault to retry, and treating them as
- *    failures would park an effect row per order for an operator who cannot do
- *    anything about it. Only a *transport* failure or a WeChat error code that
- *    can plausibly clear is `failed`.
- * 3. **Nothing here writes to the database.** The in-app channel is the
- *    exception and it lives in the service, inside the transaction that also
- *    publishes to the bell.
+ * A confirmed reply produces a normal channel outcome. The dispatcher catches
+ * errors separately: a read that failed before submission can be retried; a lost
+ * provider reply requires reconciliation, not a blind retry. Only the in-app
+ * channel can commit the receipt and the message in the same transaction.
  */
 
 export type ChannelOutcome =

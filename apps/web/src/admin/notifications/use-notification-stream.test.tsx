@@ -5,7 +5,6 @@ import {
   notificationAdminInboxList,
   notificationAdminMarkAllRead,
   notificationAdminMarkRead,
-  notificationAdminUnreadCount,
 } from '@shop/contracts/notification/notification.admin.contract';
 
 import { on, respondWithError, stubRoutes, type StubCall } from '@/test/api';
@@ -72,14 +71,13 @@ beforeEach(() => {
   rejectReads = false;
   configureApi({ validateResponses: true });
   calls = stubRoutes([
-    on(notificationAdminUnreadCount, () => ({ unread })),
     on(notificationAdminInboxList, () => ({
       items: inbox.map((item) => ({
         ...item,
         data: { link: '/admin/trade/refunds?detail=1' },
         readAt: null,
       })),
-      total: inbox.length,
+      total: unread,
       page: 1,
       pageSize: 50,
     })),
@@ -161,7 +159,7 @@ describe('useNotificationStream', () => {
     expect(result.current.notifications.map((item) => item.id)).toEqual(['12', '11']);
   });
 
-  it('keeps the 51st unread beyond the display window and corrects it on reconnect', async () => {
+  it('fills the visible window from the 51st unread without reconnecting', async () => {
     inbox = Array.from({ length: 50 }, (_, i) => ({ ...inbox[0]!, id: String(i + 1) }));
     unread = 50;
     const { result } = renderHook(() => useNotificationStream('/stream'));
@@ -184,10 +182,11 @@ describe('useNotificationStream', () => {
       for (const item of result.current.notifications) result.current.markRead(item.id);
     });
     expect(result.current.unreadCount).toBe(1);
-    inbox = [];
-    unread = 0;
-    act(() => result.current.reconnect());
-    await waitFor(() => expect(result.current.unreadCount).toBe(0));
+    inbox = [inbox[49]!];
+    unread = 1;
+    await waitFor(() => expect(result.current.notifications[0]?.id).toBe('50'));
+    act(() => result.current.markRead('50'));
+    expect(result.current.unreadCount).toBe(0);
   });
 
   it.each(['one', 'all'])(
@@ -227,6 +226,16 @@ describe('useNotificationStream', () => {
     );
   });
 
+  it('catches a write between the mount snapshot and the first subscription', async () => {
+    const { result } = renderHook(() => useNotificationStream('/stream'));
+    await waitFor(() => expect(result.current.unreadCount).toBe(3));
+    inbox.unshift({ ...inbox[0]!, id: '12' });
+    unread = 4;
+    act(() => FakeEventSource.instances[0]!.onopen?.());
+    await waitFor(() => expect(result.current.unreadCount).toBe(4));
+    expect(result.current.notifications.map((n) => n.id)).toContain('12');
+    expect(calls.every((call) => !call.url.includes('unread-count'))).toBe(true);
+  });
   it('reads the inbox again when the stream re-opens after a drop', async () => {
     const { result } = renderHook(() =>
       useNotificationStream('/admin-api/notifications/stream', { baseDelay: 1, maxDelay: 1 }),
@@ -234,7 +243,7 @@ describe('useNotificationStream', () => {
     await waitFor(() => expect(result.current.unreadCount).toBe(3));
     act(() => FakeEventSource.instances[0]!.onopen?.());
     const listReads = () => calls.filter((call) => call.url.includes('unreadOnly=true')).length;
-    expect(listReads()).toBe(1);
+    await waitFor(() => expect(listReads()).toBe(2));
 
     inbox.push({
       id: '13',
@@ -249,7 +258,7 @@ describe('useNotificationStream', () => {
     act(() => FakeEventSource.instances[1]!.onopen?.());
 
     await waitFor(() => expect(result.current.unreadCount).toBe(4));
-    expect(listReads()).toBe(2);
+    expect(listReads()).toBe(3);
     expect(result.current.notifications[0]!.id).toBe('13');
   });
 });

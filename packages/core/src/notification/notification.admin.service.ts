@@ -36,6 +36,7 @@ import {
   NOTIFICATION_SCOPE,
   parseFailureMessage,
   readClaimedChannels,
+  claimKey,
   readOutcome,
   type FanOutOutcome,
 } from './notification.service';
@@ -101,19 +102,25 @@ export async function getTemplate(
 export async function saveTemplate(
   ctx: Ctx,
   params: { code: string },
-  body: NotificationTemplateForm,
+  body: NotificationTemplateForm & { expectedUpdatedAt: string },
 ): Promise<NotificationTemplate> {
   requirePermission(ctx, notificationPermissions['template:write']);
   const event = requireEvent(params.code);
   await seedMissing(ctx, [event]);
 
   const channels = validateChannels(event, body.channels as NotificationChannels);
-  await repo.saveTemplate(ctx.db, event.code, {
-    channels,
-    isEnabled: body.isEnabled,
-    now: ctx.clock.now(),
+
+  return ctx.withTx(async (tx) => {
+    const row = await repo.lockTemplate(tx, event.code);
+    if (!row || row.updatedAt.getTime() !== Date.parse(body.expectedUpdatedAt))
+      throw new DomainError('NOTIFICATION_TEMPLATE_CHANGED');
+    await repo.saveTemplate(tx, event.code, {
+      channels,
+      isEnabled: body.isEnabled,
+      now: new Date(Math.max(ctx.clock.now().getTime(), row.updatedAt.getTime() + 1)),
+    });
+    return toTemplate(event, await repo.findTemplate(tx, event.code));
   });
-  return toTemplate(event, await repo.findTemplate(ctx.db, event.code));
 }
 
 export async function toggleChannel(
@@ -131,30 +138,33 @@ export async function toggleChannel(
     });
   }
 
-  const row = await repo.findTemplate(ctx.db, event.code);
-  const current = effectiveChannels(event, row?.channels);
-  const existing = current[params.channel];
-  // Off, and not on the row: there is nothing to turn off.
-  if (existing === undefined) return toTemplate(event, row);
+  return ctx.withTx(async (tx) => {
+    const row = await repo.lockTemplate(tx, event.code);
+    if (!row) throw new DomainError('NOTIFICATION_TEMPLATE_NOT_FOUND');
+    const current = effectiveChannels(event, row.channels);
+    const existing = current[params.channel];
+    // Off, and not on the row: there is nothing to turn off.
+    if (existing === undefined) return toTemplate(event, row);
 
-  // Only the switch being flipped is checked: turning one channel off is how
-  // an operator gets out of a broken row, and it must not be refused because
-  // another channel of the same row is broken too.
-  const channels = validateChannels(
-    event,
-    {
-      ...current,
-      [params.channel]: { ...existing, enabled: body.enabled },
-    } as NotificationChannels,
-    params.channel,
-  );
+    // Only the switch being flipped is checked: turning one channel off is how
+    // an operator gets out of a broken row, and it must not be refused because
+    // another channel of the same row is broken too.
+    const channels = validateChannels(
+      event,
+      {
+        ...current,
+        [params.channel]: { ...existing, enabled: body.enabled },
+      } as NotificationChannels,
+      params.channel,
+    );
 
-  await repo.saveTemplate(ctx.db, event.code, {
-    channels,
-    isEnabled: row?.isEnabled ?? true,
-    now: ctx.clock.now(),
+    await repo.saveTemplate(tx, event.code, {
+      channels,
+      isEnabled: row.isEnabled,
+      now: new Date(Math.max(ctx.clock.now().getTime(), row.updatedAt.getTime() + 1)),
+    });
+    return toTemplate(event, await repo.findTemplate(tx, event.code));
   });
-  return toTemplate(event, await repo.findTemplate(ctx.db, event.code));
 }
 
 // ---------------------------------------------------------------------------
@@ -184,8 +194,22 @@ export async function listLogs(
     pageSize: query.pageSize,
     withPayload: true,
   });
+
+  const keys = rows.flatMap((row) => {
+    if (
+      readOutcome(row.outcome) ||
+      (row.status === 'pending' && row.attempts === 0 && row.lastError === null)
+    )
+      return [];
+    const event = findNotificationEvent(splitScopeId(row.scopeId).code);
+    const userId = (row.payload as { userId?: number } | null)?.userId ?? null;
+    return event?.audience === 'user'
+      ? event.channels.map((channel) => claimKey(row.scopeId, channel, userId))
+      : [];
+  });
+  const sent = await repo.sentKeys(ctx.db, keys);
   return {
-    items: await Promise.all(rows.map((row) => toLog(ctx, row))),
+    items: await Promise.all(rows.map((row) => toLog(ctx, row, sent))),
     total,
     page: query.page,
     pageSize: query.pageSize,
@@ -324,7 +348,11 @@ export function splitScopeId(scopeId: string): { code: string; subject: string }
   return { code: scopeId.slice(0, first), subject: scopeId.slice(first + 1) };
 }
 
-async function toLog(ctx: Ctx, row: EffectDetailRow): Promise<NotificationLog> {
+async function toLog(
+  ctx: Ctx,
+  row: EffectDetailRow,
+  sent?: ReadonlySet<string>,
+): Promise<NotificationLog> {
   const { code, subject } = splitScopeId(row.scopeId);
   const event = findNotificationEvent(code);
 
@@ -336,7 +364,7 @@ async function toLog(ctx: Ctx, row: EffectDetailRow): Promise<NotificationLog> {
     subject,
     status: row.status === 'done' ? 'done' : row.status === 'unknown' ? 'unknown' : 'pending',
     attempts: row.attempts,
-    channels: event ? await logChannels(ctx, row, event) : [],
+    channels: event ? await logChannels(ctx, row, event, sent) : [],
     lastError: row.lastError,
     // A row from before `last_error_summary` reads from its raw text.
     lastErrorSummary: row.lastErrorSummary ?? readableError(row.lastError),
@@ -357,6 +385,7 @@ async function logChannels(
   ctx: Ctx,
   row: EffectDetailRow,
   event: NotificationEvent,
+  sent?: ReadonlySet<string>,
 ): Promise<NotificationLogChannel[]> {
   const outcome = readOutcome(row.outcome);
   if (outcome) return channelsFromOutcome(event.channels, outcome);
@@ -368,7 +397,11 @@ async function logChannels(
   const payload = row.payload as { userId?: number } | null;
   const claimed =
     event.audience === 'user'
-      ? await readClaimedChannels(ctx, row.scopeId, [payload?.userId ?? null], event.channels)
+      ? sent
+        ? event.channels.filter((channel) =>
+            sent.has(claimKey(row.scopeId, channel, payload?.userId ?? null)),
+          )
+        : await readClaimedChannels(ctx, row.scopeId, [payload?.userId ?? null], event.channels)
       : [];
   return event.channels.map((channel) =>
     claimed.includes(channel)

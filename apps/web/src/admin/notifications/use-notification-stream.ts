@@ -5,7 +5,6 @@ import {
   notificationAdminInboxList,
   notificationAdminMarkAllRead,
   notificationAdminMarkRead,
-  notificationAdminUnreadCount,
 } from '@shop/contracts/notification/notification.admin.contract';
 import type { NotificationMessage } from '@shop/contracts/notification/schemas';
 
@@ -41,6 +40,7 @@ export interface NotificationStream {
   markAllRead: () => void;
   /** Force an immediate reconnect after the hook went dormant. */
   reconnect: () => void;
+  sync: () => void;
 }
 
 interface Inbox {
@@ -55,7 +55,7 @@ interface Inbox {
  *
  * - **Seeded from the inbox**. On mount, and again whenever the
  *   stream re-opens after a drop, the hook reads the unread rows
- *   (`GET /admin-api/notifications?unreadOnly=true`) and the unread count. A
+ *   (`GET /admin-api/notifications?unreadOnly=true`) and its total. A
  *   notification written while the operator was on another tab, or before they
  *   signed in, is therefore on the bell when they arrive.
  * - **Pushes are named events.** The server writes `event: notification`,
@@ -122,41 +122,37 @@ export function useNotificationStream(
       }
     };
 
-    let request = 0;
+    let reading = false;
     const seed = async (): Promise<void> => {
       if (!syncInbox) return;
-      if (writes.current) {
+      if (writes.current || reading) {
         needsSync.current = true;
         return;
       }
       const started = revision.current;
-      const seedId = ++request;
+      reading = true;
       needsSync.current = false;
       try {
-        const [page, count] = await Promise.all([
-          callRoute(notificationAdminInboxList, {
-            query: { page: 1, pageSize: Math.min(limit, 100), unreadOnly: 'true' },
-          }),
-          callRoute(notificationAdminUnreadCount),
-        ]);
+        const page = await callRoute(notificationAdminInboxList, {
+          query: { page: 1, pageSize: Math.min(limit, 100), unreadOnly: 'true' },
+        });
         if (disposed) return;
-        if (seedId !== request) return;
         if (revision.current !== started) {
           // A push or mark-read occurred while this page was in flight.
           // Never overwrite newer state with a stale count.
-          if (writes.current) needsSync.current = true;
-          else if (!disposed) void seed();
+          needsSync.current = true;
           return;
         }
         const seeded = page.items.map(fromInbox);
         const known = new Set(seeded.map((item) => item.id));
         const retained = latest.current.notifications.filter((item) => !known.has(item.id));
-        const notifications = [...seeded, ...retained]
-          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-          .slice(0, limit);
+        const newest = (a: AdminNotification, b: AdminNotification) =>
+          Date.parse(b.createdAt) - Date.parse(a.createdAt);
+        // Unread rows have priority over the retained local history.
+        const notifications = [...seeded.sort(newest), ...retained.sort(newest)].slice(0, limit);
         replace({
           notifications,
-          unreadCount: count.unread,
+          unreadCount: page.total,
           readIds: new Set(
             notifications.filter((item) => !known.has(item.id)).map((item) => item.id),
           ),
@@ -164,6 +160,9 @@ export function useNotificationStream(
       } catch {
         // The bell is a convenience: a failed read leaves whatever it shows,
         // and the next reconnect tries again. A 401 is handled by `callRoute`.
+      } finally {
+        reading = false;
+        if (!disposed && needsSync.current && !writes.current) void seed();
       }
     };
 
@@ -176,8 +175,9 @@ export function useNotificationStream(
 
       source.onopen = () => {
         if (disposed) return;
-        // A re-open after a drop may have missed pushes: read the inbox again.
-        if (attempt > 0) void seed();
+        // A write can fall between the first snapshot and the subscription.
+        if (source !== sourceRef.current) return;
+        void seed();
         everOpened = true;
         attempt = 0;
         setStatus('open');
@@ -220,12 +220,17 @@ export function useNotificationStream(
     };
 
     refresh.current = seed;
+    const resume = () => {
+      if (document.visibilityState === 'visible') void seed();
+    };
+    document.addEventListener('visibilitychange', resume);
     void seed();
     connect();
 
     return () => {
       disposed = true;
       refresh.current = null;
+      document.removeEventListener('visibilitychange', resume);
       clearTimer();
       sourceRef.current?.close();
       sourceRef.current = null;
@@ -258,7 +263,12 @@ export function useNotificationStream(
         : callRoute(notificationAdminMarkRead, { params: { id }, body: {} });
       void mutation
         .then(({ marked }) => {
-          if (marked === 0) needsSync.current = true;
+          if (
+            marked === 0 ||
+            all ||
+            current.unreadCount > current.notifications.length - current.readIds.size
+          )
+            needsSync.current = true;
         })
         .catch(() => {
           // Roll back even if the correcting read cannot reach the server.
@@ -291,7 +301,10 @@ export function useNotificationStream(
   const reconnect = useCallback(() => setGeneration((n) => n + 1), []);
 
   const { notifications, unreadCount } = inbox;
-  return { notifications, unreadCount, status, markRead, markAllRead, reconnect };
+  const sync = useCallback(() => {
+    void refresh.current?.();
+  }, []);
+  return { notifications, unreadCount, status, markRead, markAllRead, reconnect, sync };
 }
 
 function parseEvent(raw: string): AdminNotification | null {

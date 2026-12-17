@@ -744,6 +744,27 @@ describe('NOTIF-013 — a template written around the save', () => {
       .where(eq(notificationTemplates.code, code));
   }
 
+  it('rejects a stale full edit after a switch was turned off', async () => {
+    const code = 'order_paid';
+    const current = await notificationAdmin.getTemplate(superAdmin(), { code });
+    const switched = await notificationAdmin.toggleChannel(
+      superAdmin(),
+      { code, channel: 'inApp' },
+      { enabled: false },
+    );
+    expect(switched.updatedAt).not.toBe(current.updatedAt);
+    await expect(
+      notificationAdmin.saveTemplate(
+        superAdmin(),
+        { code },
+        { channels: current.channels, isEnabled: true, expectedUpdatedAt: current.updatedAt },
+      ),
+    ).rejects.toMatchObject({ code: 'NOTIFICATION_TEMPLATE_CHANGED' });
+    expect(
+      (await notificationAdmin.getTemplate(superAdmin(), { code })).channels.inApp?.enabled,
+    ).toBe(false);
+  });
+
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
     const error = await promise.then(
       () => null,
@@ -795,6 +816,7 @@ describe('NOTIF-013 — a template written around the save', () => {
         superAdmin(),
         { code: 'order_shipped' },
         {
+          expectedUpdatedAt: current.updatedAt,
           channels: {
             ...current.channels,
             inApp: { enabled: true, title: '改了标题', body: '正文' },

@@ -200,6 +200,14 @@ export async function upsertTemplates(tx: Tx, seeds: readonly TemplateSeed[]): P
     });
 }
 
+export async function lockTemplate(tx: Tx, code: string) {
+  const [row] = await tx
+    .select()
+    .from(notificationTemplates)
+    .where(eq(notificationTemplates.code, code))
+    .for('update');
+  return row;
+}
 export async function saveTemplate(
   db: DbOrTx,
   code: string,

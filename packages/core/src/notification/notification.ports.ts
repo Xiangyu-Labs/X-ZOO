@@ -3,16 +3,10 @@ import type { Ctx } from '../kernel/context';
 /**
  * The seam onto the `sms` domain's sender.
  *
- * `core/src/sms/` writes `sms_logs`; this domain only decides *that* an SMS
- * should go out and with which template code and parameters. The port follows
- * the shape `order/ports.ts` established — a slot, a registrar and a `resolve*`
- * that returns `undefined` — because a shop with no SMS account is the normal
- * case, not a broken one.
- *
- * Returning a result object rather than throwing is deliberate and matches the
- * WeChat client: these calls run behind the effects ledger, where a thrown
- * error costs a retry of the *whole* fan-out — including the channels that
- * already succeeded.
+ * Verification codes use sms_logs. Notification sends use the sender port
+ * directly; notification_deliveries and the effect outcome are the evidence
+ * to inspect. The handler isolates failures per channel and never blindly
+ * repeats a provider call when the response was lost.
  */
 
 export interface SmsSendResult {

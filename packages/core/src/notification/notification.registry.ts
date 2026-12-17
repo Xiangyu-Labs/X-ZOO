@@ -393,11 +393,11 @@ export function registerBuiltInNotificationEvents(): void {
       description: '商品库存低于预警值时提醒',
       audience: 'admin',
       permission: 'catalog:product:read',
-      variables: ['productId', 'productName', 'stock', 'threshold'],
+      variables: ['productId', 'productName', 'skuId', 'sku', 'stock', 'threshold'],
       channels: [...ADMIN_CHANNELS],
       defaults: {
         title: '库存预警',
-        body: '{{productName}} 仅剩 {{stock}} 件，低于预警值 {{threshold}}。',
+        body: '{{productName}}（{{sku}}，规格编号 {{skuId}}）仅剩 {{stock}} 件，已达到预警值 {{threshold}}。',
       },
       link: '/admin/catalog/products/{{productId}}',
     },
