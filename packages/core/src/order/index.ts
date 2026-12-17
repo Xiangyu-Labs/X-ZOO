@@ -124,6 +124,7 @@ export {
   sweepAutoReceive,
   sweepCompletions,
   requireOwnOrder,
+  acknowledgeShipmentReport,
   shipmentReportFacts,
   trackShipment,
   updateShipment,

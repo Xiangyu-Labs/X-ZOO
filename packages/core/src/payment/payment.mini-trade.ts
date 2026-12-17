@@ -5,7 +5,13 @@ import type {
 } from '@shop/contracts/payment/payment.mini-trade.contract';
 import type { Tx } from '@shop/db';
 import { requirePermission } from '../auth/rbac';
-import { findEffect, recordEffect, registerEffectHandler, type Effect } from '../effects';
+import {
+  effectStates,
+  findEffect,
+  recordEffect,
+  registerEffectHandler,
+  type Effect,
+} from '../effects';
 import type { Ctx } from '../kernel/context';
 import { SummarizedError, UNEXPLAINED } from '../kernel/error-summary';
 import { DomainError } from '../kernel/errors';
@@ -14,10 +20,12 @@ import {
   receiveOrder,
   registerWechatReceiptVerifier,
   requireOwnOrder,
+  acknowledgeShipmentReport,
   shipmentReportFacts,
   type ShipmentReportFacts,
 } from '../order';
 import {
+  onDispatchCompletedByRefund,
   onShipmentDispatched,
   onShipmentUpdated,
   type ShipmentDispatchedEvent,
@@ -146,6 +154,7 @@ const uploadKey = (shipmentId: number) => ({
 
 /** Idempotent; called from `registerPaymentDomain()` and by tests that reset the ports. */
 export function installMiniTradeHooks(): void {
+  onDispatchCompletedByRefund.register('payment:wechat-shipping-refund', recordRefundCompletion);
   onShipmentDispatched.register('payment:wechat-shipping', recordUpload);
   onShipmentUpdated.register('payment:wechat-shipping-correction', recordCorrection);
   registerWechatReceiptVerifier({ verify: verifyReceipt });
@@ -210,16 +219,48 @@ export function registerMiniTradeNotificationEvents(): void {
 // in the shipment's transaction
 // ---------------------------------------------------------------------------
 
+async function recordRefundCompletion(tx: Tx, ctx: Ctx, event: ShipmentDispatchedEvent) {
+  const attempt = await repo.findPaidAttempt(tx, event.orderId);
+  if (
+    attempt?.channel !== 'wechat_mini' ||
+    !(await ctx.config.getIn(tx, miniTradeConfig)).uploadEnabled
+  )
+    return;
+  const prior = await effectStates(tx, 'shipment', UPLOAD_SHIPPING, [
+    String(event.shipmentId),
+    ...event.otherShipments.map((other) => String(other.id)),
+  ]);
+  if (prior.size > 0) {
+    const own = await findEffect(tx, uploadKey(event.shipmentId));
+    if (own && uploadPayloadOf(own).isAllDelivered) return;
+
+    // Never invent an additional express parcel or assume that a partial upload is final.
+    await announceBlocked(tx, ctx, {
+      orderId: event.orderId,
+      orderNo: event.orderNo,
+      shipmentId: event.shipmentId,
+      reason: '剩余商品已退款，已排入分批发货，请在小程序后台「发货信息管理」中核对并完成录入',
+    });
+    return;
+  }
+  await recordUpload(tx, ctx, event);
+}
+
 async function recordUpload(tx: Tx, ctx: Ctx, event: ShipmentDispatchedEvent): Promise<void> {
   const attempt = await repo.findPaidAttempt(tx, event.orderId);
   if (!attempt || attempt.channel !== 'wechat_mini') return;
   const { uploadEnabled } = await ctx.config.getIn(tx, miniTradeConfig);
   if (!uploadEnabled) return;
 
-  let reportedBefore = false;
-  for (const other of event.otherShipments) {
-    if (await findEffect(tx, uploadKey(other.id))) reportedBefore = true;
-  }
+  const reportedBefore =
+    (
+      await effectStates(
+        tx,
+        'shipment',
+        UPLOAD_SHIPPING,
+        event.otherShipments.map((other) => String(other.id)),
+      )
+    ).size > 0;
   const liveOthers = event.otherShipments.filter((other) => !other.cancelled).length;
   const unified = event.allDelivered && liveOthers === 0 && !reportedBefore;
 
@@ -278,12 +319,32 @@ async function recordUpload(tx: Tx, ctx: Ctx, event: ShipmentDispatchedEvent): P
  */
 async function recordCorrection(tx: Tx, ctx: Ctx, event: ShipmentUpdatedEvent): Promise<void> {
   const upload = await findEffect(tx, uploadKey(event.shipmentId));
-  if (!upload || upload.status !== 'done') return;
+  if (!upload || (!event.hasReceipt && upload.status !== 'done')) return;
+  const trade = await tradeRepo.findTradeOrderByOrder(tx, event.orderId);
+  if (trade?.correctedAt) {
+    await staleWaybill(tx, ctx, event.orderId, event.orderNo, event.shipmentId);
+    return;
+  }
   await recordEffect(tx, ctx, {
     scope: 'shipment',
     scopeId: String(event.shipmentId),
     eventType: CORRECT_SHIPPING,
     payload: { orderId: event.orderId, shipmentId: event.shipmentId },
+  });
+}
+
+async function staleWaybill(
+  tx: Tx,
+  ctx: Ctx,
+  orderId: number,
+  orderNo: string,
+  shipmentId: number,
+) {
+  await announceBlocked(tx, ctx, {
+    orderId,
+    orderNo,
+    shipmentId,
+    reason: '微信运单信息已更正过一次，请在小程序后台核对最新物流信息',
   });
 }
 
@@ -326,11 +387,10 @@ const LOGISTICS: Record<ShipmentReportFacts['shipment']['deliveryMode'], MiniLog
  * A mix of 商家配送 and 虚拟发货 is reported as 同城配送 (2), the one of the two
  * that has something physical in it.
  */
-async function uploadScope(
-  ctx: Ctx,
+function uploadScope(
   facts: ShipmentReportFacts,
   payload: UploadPayload,
-): Promise<{ lines: { name: string; quantity: number }[]; logisticsType: MiniLogisticsType }> {
+): { lines: { name: string; quantity: number }[]; logisticsType: MiniLogisticsType } {
   const own = facts.shipment.lines.map((line) => ({
     name: line.productName,
     quantity: line.quantity,
@@ -340,13 +400,9 @@ async function uploadScope(
   }
   const lines: { name: string; quantity: number }[] = [];
   const modes = new Set([facts.shipment.deliveryMode]);
-  for (const earlier of facts.earlierShipmentIds) {
-    const part = await shipmentReportFacts(ctx, earlier);
-    if (!part || part.shipment.status === 'cancelled') continue;
-    modes.add(part.shipment.deliveryMode);
-    for (const line of part.shipment.lines) {
-      lines.push({ name: line.productName, quantity: line.quantity });
-    }
+  for (const part of facts.earlierShipments) {
+    modes.add(part.deliveryMode);
+    for (const line of part.lines) lines.push({ name: line.productName, quantity: line.quantity });
   }
   lines.push(...own);
   return {
@@ -424,7 +480,7 @@ async function buildOrAnnounce(
   attempt: repo.AttemptRow,
   payload: UploadPayload,
 ): Promise<MiniUploadShipping> {
-  const scope = await uploadScope(ctx, facts, payload);
+  const scope = uploadScope(facts, payload);
   try {
     return buildUpload(facts, attempt, payload, ctx.clock.now(), scope);
   } catch (error) {
@@ -459,9 +515,15 @@ async function uploadShipping(ctx: Ctx, effect: Effect): Promise<void> {
   const attempt = await repo.findPaidAttempt(ctx.db, facts.order.id);
   if (!attempt || attempt.channel !== 'wechat_mini' || attempt.transactionId === null) return;
 
+  const previous = await effectStates(
+    ctx.db,
+    'shipment',
+    UPLOAD_SHIPPING,
+    facts.earlierShipmentIds.map(String),
+  );
   for (const earlier of facts.earlierShipmentIds) {
-    const prior = await findEffect(ctx.db, uploadKey(earlier));
-    if (prior && prior.status !== 'done') {
+    const prior = previous.get(String(earlier));
+    if (prior && prior !== 'done') {
       const waiting = `等待发货单 ${earlier} 先录入微信（分拆发货按发货顺序录入）`;
       throw new SummarizedError(waiting, waiting);
     }
@@ -478,11 +540,24 @@ async function uploadShipping(ctx: Ctx, effect: Effect): Promise<void> {
 
   const answer = await miniShippingPort(ctx).uploadShippingInfo(request);
   if (answer.ok || ALREADY_REPORTED.has(answer.errcode)) {
-    await tradeRepo.markUploaded(ctx.db, {
-      orderId: facts.order.id,
-      at: ctx.clock.now(),
-      allDelivered: payload.isAllDelivered,
+    await ctx.withTx(async (tx) => {
+      const stale = await acknowledgeShipmentReport(tx, payload.shipmentId, facts.reportVersion);
+      await tradeRepo.markUploaded(tx, {
+        orderId: facts.order.id,
+        at: ctx.clock.now(),
+        allDelivered: payload.isAllDelivered,
+      });
+      if (stale)
+        await recordCorrection(tx, ctx, {
+          orderId: facts.order.id,
+          orderNo: facts.order.orderNo,
+          userId: facts.order.userId,
+          at: ctx.clock.now(),
+          shipmentId: payload.shipmentId,
+          hasReceipt: true,
+        });
     });
+
     ctx.logger.info(
       { orderId: facts.order.id, shipmentId: payload.shipmentId, errcode: answer.errcode },
       'wechat shipping reported',
@@ -506,15 +581,21 @@ async function correctShipping(ctx: Ctx, effect: Effect): Promise<void> {
   const shipmentId = Number((effect.payload as { shipmentId?: number } | null)?.shipmentId);
   const upload = await findEffect(ctx.db, uploadKey(shipmentId));
   if (!upload) return;
+  if (upload.status !== 'done')
+    throw new SummarizedError('Shipment upload still pending', '等待原运单上报完成');
   const facts = await shipmentReportFacts(ctx, shipmentId);
   if (!facts || facts.shipment.status === 'cancelled') return;
   const attempt = await repo.findPaidAttempt(ctx.db, facts.order.id);
   if (!attempt || attempt.channel !== 'wechat_mini' || attempt.transactionId === null) return;
   const trade = await tradeRepo.findTradeOrderByOrder(ctx.db, facts.order.id);
+  if (facts.reportedVersion === facts.reportVersion) return;
   if (trade?.correctedAt) {
     ctx.logger.warn(
       { orderId: facts.order.id, shipmentId },
       'wechat shipping: the one correction WeChat allows is already spent; not sent',
+    );
+    await ctx.withTx((tx) =>
+      staleWaybill(tx, ctx, facts.order.id, facts.order.orderNo, shipmentId),
     );
     return;
   }
@@ -522,7 +603,13 @@ async function correctShipping(ctx: Ctx, effect: Effect): Promise<void> {
   const request = await buildOrAnnounce(ctx, facts, attempt, uploadPayloadOf(upload));
   const answer = await miniShippingPort(ctx).uploadShippingInfo(request);
   if (answer.ok || ALREADY_REPORTED.has(answer.errcode) || NOTHING_TO_REPORT.has(answer.errcode)) {
-    await tradeRepo.claimCorrection(ctx.db, { orderId: facts.order.id, at: ctx.clock.now() });
+    await ctx.withTx(async (tx) => {
+      const stale = answer.ok
+        ? await acknowledgeShipmentReport(tx, shipmentId, facts.reportVersion)
+        : true;
+      await tradeRepo.claimCorrection(tx, { orderId: facts.order.id, at: ctx.clock.now() });
+      if (stale) await staleWaybill(tx, ctx, facts.order.id, facts.order.orderNo, shipmentId);
+    });
     return;
   }
   throw new SummarizedError(

@@ -203,6 +203,26 @@ export async function markUnknown(
   return result.won;
 }
 
+export async function effectStates(
+  db: DbOrTx,
+  scope: string,
+  eventType: string,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (!ids.length) return new Map();
+  const found = await db
+    .select({ id: effects.scopeId, status: effects.status })
+    .from(effects)
+    .where(
+      and(
+        eq(effects.scope, scope),
+        eq(effects.eventType, eventType),
+        inArray(effects.scopeId, [...ids]),
+      ),
+    );
+  return new Map(found.map((row) => [row.id, row.status]));
+}
+
 export async function findOne(
   db: DbOrTx,
   key: { scope: string; scopeId: string; eventType: string },

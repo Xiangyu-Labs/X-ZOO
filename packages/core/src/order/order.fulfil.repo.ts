@@ -87,6 +87,25 @@ export async function findShipment(db: DbOrTx, id: number): Promise<ShipmentRow 
   return rows[0] ?? null;
 }
 
+export async function lockShipment(tx: Tx, id: number): Promise<ShipmentRow | null> {
+  const [row] = await tx.select().from(shipments).where(eq(shipments.id, id)).for('update');
+  return row ?? null;
+}
+
+/** Serialise channel acknowledgements with edits and return the latest local version. */
+export async function acknowledgeShipment(
+  tx: Tx,
+  id: number,
+  version: number,
+): Promise<ShipmentRow | null> {
+  const [current] = await tx
+    .update(shipments)
+    .set({ reportedVersion: sql`greatest(coalesce(${shipments.reportedVersion},0),${version})` })
+    .where(eq(shipments.id, id))
+    .returning();
+  return current ?? null;
+}
+
 export async function shipmentByOperation(
   tx: Tx,
   orderId: number,

@@ -439,6 +439,8 @@ export const shipments = pgTable(
     shipmentNo: varchar({ length: 32 }).notNull(),
     operationKey: varchar({ length: 80 }),
     operationDigest: varchar({ length: 64 }),
+    reportVersion: integer().notNull().default(0),
+    reportedVersion: integer(),
 
     deliveryMode: shipmentsDeliveryMode().notNull(),
     status: shipmentsStatus().notNull().default('dispatched'),

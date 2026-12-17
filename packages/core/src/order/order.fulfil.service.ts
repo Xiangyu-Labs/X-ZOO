@@ -23,6 +23,7 @@ import { requireOrderRef } from './order.ref';
 import {
   getOrderKindHandler,
   onOrderCompleted,
+  onDispatchCompletedByRefund,
   onShipmentDispatched,
   onShipmentUpdated,
 } from './ports';
@@ -167,6 +168,9 @@ export interface ShipmentReportFacts {
   };
   expressCompany: { name: string; code: string; wechatDeliveryId: string | null } | null;
   earlierShipmentIds: number[];
+  earlierShipments: Shipment[];
+  reportVersion: number;
+  reportedVersion: number | null;
 }
 
 /**
@@ -184,6 +188,13 @@ export async function requireOwnOrder(
   return { id: owned.id, userId: owned.userId, status: owned.status };
 }
 
+export async function acknowledgeShipmentReport(tx: Tx, shipmentId: number, version: number) {
+  const current = await fulfilRepo.acknowledgeShipment(tx, shipmentId, version);
+  return (
+    !!current && current.status !== 'cancelled' && current.reportVersion !== current.reportedVersion
+  );
+}
+
 export async function shipmentReportFacts(
   ctx: Ctx,
   shipmentId: number,
@@ -196,9 +207,27 @@ export async function shipmentReportFacts(
     row.expressCompanyId === null
       ? null
       : await fulfilRepo.findExpressCompanyEvenDisabled(ctx.db, row.expressCompanyId);
-  const siblings = await fulfilRepo.listShipments(ctx.db, [row.orderId]);
+  const siblings = (await fulfilRepo.listShipments(ctx.db, [row.orderId])).filter(
+    (other) => other.id < row.id && other.status !== 'cancelled',
+  );
+  const all = [...siblings, row];
+  const context = await shipmentContextFor(ctx, [row.orderId], all);
+  const lines = new Map<number, fulfilRepo.ShipmentItemRow[]>();
+  for (const item of await fulfilRepo.listShipmentItems(
+    ctx.db,
+    all.map((part) => part.id),
+  )) {
+    const list = lines.get(item.shipmentId) ?? [];
+    list.push(item);
+    lines.set(item.shipmentId, list);
+  }
+  const wire = (part: fulfilRepo.ShipmentRow) =>
+    toWireShipment(part, lines.get(part.id) ?? [], context);
   return {
-    shipment: await readShipment(ctx, shipmentId),
+    shipment: wire(row),
+    reportVersion: row.reportVersion,
+    reportedVersion: row.reportedVersion,
+    earlierShipments: siblings.map(wire),
     order: {
       id: order.id,
       orderNo: order.orderNo,
@@ -209,9 +238,7 @@ export async function shipmentReportFacts(
     expressCompany: company
       ? { name: company.name, code: company.code, wechatDeliveryId: company.wechatDeliveryId }
       : null,
-    earlierShipmentIds: siblings
-      .filter((other) => other.id < row.id && other.status !== 'cancelled')
-      .map((other) => other.id),
+    earlierShipmentIds: siblings.map((part) => part.id),
   };
 }
 
@@ -533,6 +560,21 @@ export async function reconcileRefundFulfilment(
     operatorKind: 'system',
     message: '剩余商品已退款，订单发货完成',
   });
+  const parcels = await fulfilRepo.listShipments(tx, [orderId]);
+  const last = parcels.filter((parcel) => parcel.status !== 'cancelled').at(-1);
+  if (last)
+    await onDispatchCompletedByRefund.dispatch(tx, ctx, {
+      orderId,
+      orderNo: order.orderNo,
+      userId: order.userId,
+      at: now,
+      shipmentId: last.id,
+      deliveryMode: last.deliveryMode,
+      allDelivered: true,
+      otherShipments: parcels
+        .filter((parcel) => parcel.id !== last.id)
+        .map((parcel) => ({ id: parcel.id, cancelled: parcel.status === 'cancelled' })),
+    });
   await recordReceiptSchedule(tx, ctx, orderId, autoReceiveAt);
 }
 
@@ -595,7 +637,7 @@ export async function updateShipment(
   const adminId = ctx.actor.kind === 'admin' ? requireAdminId(ctx) : undefined;
 
   await ctx.withTx(async (tx) => {
-    const shipment = await fulfilRepo.findShipment(tx, shipmentId);
+    const shipment = await fulfilRepo.lockShipment(tx, shipmentId);
     if (!shipment) throw new DomainError('ORDER_SHIPMENT_NOT_FOUND');
 
     const set: Record<string, unknown> = {};
@@ -610,6 +652,11 @@ export async function updateShipment(
     if (body.courierPhone !== undefined) set.courierPhone = body.courierPhone;
     // `null` (or an emptied remark) clears it.
     if (body.remark !== undefined) set.remark = body.remark?.trim() || null;
+    for (const [key, next] of Object.entries(set)) {
+      if (shipment[key as keyof typeof shipment] === next) delete set[key];
+    }
+    const changed = Object.keys(set).some((key) => key !== 'remark');
+    if (changed) set.reportVersion = shipment.reportVersion + 1;
     if (Object.keys(set).length === 0) return;
 
     const updated = await fulfilRepo.updateShipmentInfo(tx, { shipmentId, set });
@@ -618,8 +665,9 @@ export async function updateShipment(
     // A plain read: `cancelShipment` locks the order *before* the shipment, so
     // taking the order lock here, after the shipment row, could deadlock with it.
     const order = await repo.findOrder(tx, shipment.orderId);
-    if (order) {
+    if (order && changed) {
       await onShipmentUpdated.dispatch(tx, ctx, {
+        hasReceipt: shipment.reportedVersion !== null,
         orderId: order.id,
         orderNo: order.orderNo,
         userId: order.userId,

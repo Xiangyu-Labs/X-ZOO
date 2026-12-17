@@ -24,7 +24,12 @@ import { Money } from '../kernel/money';
 import { withTx } from '../kernel/tx';
 import { registerNotificationDomain } from '../notification';
 import * as order from '../order';
-import { onOrderPaid, registerOrderStateMachine, resetOrderPorts } from '../order/ports';
+import {
+  onDispatchCompletedByRefund,
+  onOrderPaid,
+  registerOrderStateMachine,
+  resetOrderPorts,
+} from '../order/ports';
 import { registerShippingFreightPort } from '../shipping';
 import {
   handleMiniPush,
@@ -400,6 +405,48 @@ describe('reporting a shipment of a mini-program payment', () => {
     expect(oa.tradeOrder(placed.transactionId)?.orderState).toBe(2);
   });
 
+  for (const mode of ['express', 'merchant_delivery'] as const) {
+    it('finishes a split dispatch by refund without inventing a parcel: ' + mode, async () => {
+      const placed = await paidOrder([await makeProduct(), await makeProduct()]);
+      const first = [{ orderItemId: String(placed.itemIds[0]), quantity: 1 }];
+      const body =
+        mode === 'express'
+          ? expressBody(await makeExpressCompany('圆通速递', 'YTO'), 'PART1', first)
+          : courierBody(first);
+      const shipment = await order.adminShip(
+        asAdmin(await makeAdmin()),
+        { id: String(placed.orderId) },
+        body,
+      );
+      await drain();
+      const [row] = await harness.ctx.db.select().from(orders).where(eq(orders.id, placed.orderId));
+      const complete = () =>
+        withTx(harness.ctx.db, (tx) =>
+          onDispatchCompletedByRefund.dispatch(tx, harness.ctx, {
+            orderId: placed.orderId,
+            orderNo: row!.orderNo,
+            userId: placed.userId,
+            at: harness.clock.now(),
+            shipmentId: Number(shipment.id),
+            deliveryMode: mode,
+            otherShipments: [],
+            allDelivered: true,
+          }),
+        );
+      await complete();
+      await complete();
+      await drain();
+      expect(uploadBodies()).toHaveLength(1);
+      if (mode === 'express') {
+        expect((await tradeRow(placed.orderId))!.allDeliveredAt).toBeNull();
+        expect(await notificationRows(SHIPPING_BLOCKED_EVENT)).toHaveLength(1);
+      } else {
+        expect((await tradeRow(placed.orderId))!.allDeliveredAt).not.toBeNull();
+        expect(await notificationRows(SHIPPING_BLOCKED_EVENT)).toHaveLength(0);
+      }
+    });
+  }
+
   it('reports a split delivery in parts, the last one saying all delivered — WXSHIP-001', async () => {
     const a = await makeProduct();
     const b = await makeProduct();
@@ -621,6 +668,10 @@ describe('reporting a shipment of a mini-program payment', () => {
     );
     await drain();
 
+    await order.updateShipment(asAdmin(adminId), { id: shipment.id }, { trackingNo: 'WRONG1' });
+    await drain();
+    expect(uploads()).toHaveLength(1);
+    expect((await tradeRow(placed.orderId))!.correctedAt).toBeNull();
     await order.updateShipment(asAdmin(adminId), { id: shipment.id }, { trackingNo: 'RIGHT1' });
     await drain();
     await order.updateShipment(asAdmin(adminId), { id: shipment.id }, { trackingNo: 'RIGHT2' });

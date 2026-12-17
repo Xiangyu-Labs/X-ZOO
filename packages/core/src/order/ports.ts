@@ -210,6 +210,7 @@ export interface ShipmentDispatchedEvent extends OrderEvent {
 
 /** 修改发货信息: the transport details of a dispatched shipment changed. */
 export interface ShipmentUpdatedEvent extends OrderEvent {
+  hasReceipt?: boolean;
   shipmentId: number;
 }
 
@@ -217,6 +218,9 @@ export const onOrderPaid = new HookRegistry<OrderPaidEvent>('order.paid');
 export const onOrderCancelled = new HookRegistry<OrderCancelledEvent>('order.cancelled');
 export const onOrderRefunded = new HookRegistry<OrderRefundedEvent>('order.refunded');
 export const onOrderCompleted = new HookRegistry<OrderCompletedEvent>('order.completed');
+export const onDispatchCompletedByRefund = new HookRegistry<ShipmentDispatchedEvent>(
+  'shipment.completed-by-refund',
+);
 export const onShipmentDispatched = new HookRegistry<ShipmentDispatchedEvent>(
   'shipment.dispatched',
 );
@@ -664,5 +668,6 @@ export function resetOrderPorts(): void {
   onOrderRefunded.clear();
   onOrderCompleted.clear();
   onShipmentDispatched.clear();
+  onDispatchCompletedByRefund.clear();
   onShipmentUpdated.clear();
 }

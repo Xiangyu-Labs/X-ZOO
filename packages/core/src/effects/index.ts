@@ -5,6 +5,7 @@ import { withTx } from '../kernel/tx';
 import {
   claimDue,
   countParked,
+  effectStates,
   findById,
   findOne,
   insertIgnore,
@@ -472,6 +473,7 @@ export function retryMessage(
 
 export {
   findById as findEffectById,
+  effectStates,
   findOne as findEffect,
   listByStatus as listEffectsByStatus,
   listEffects,

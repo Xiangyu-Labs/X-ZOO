@@ -274,6 +274,13 @@
       "when": 1797489653358,
       "tag": "0038_rotate_expiry_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797489800958,
+      "tag": "0039_shipment_reporting",
+      "breakpoints": true
     }
   ]
 }
