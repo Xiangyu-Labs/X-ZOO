@@ -160,9 +160,9 @@ const REFRESH_MARGIN_MS = 5 * 60_000;
  */
 export const WECHAT_API_TIMEOUT_MS = 10_000;
 /** How long one process may hold the cross-process refresh lock. */
-const LOCK_TTL_MS = 10_000;
+const LOCK_TTL_MS = WECHAT_API_TIMEOUT_MS + 5000;
 /** How long a loser waits for the winner's token before refreshing anyway. */
-const LOCK_WAIT_STEPS = 10;
+const LOCK_WAIT_STEPS = Math.ceil(LOCK_TTL_MS / 100) + 1;
 const LOCK_WAIT_MS = 100;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -172,7 +172,28 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * `Ctx` objects in one process are still one process as far as WeChat's
  * "issuing a token invalidates the last one" rule is concerned.
  */
-const inflight = new Map<string, Promise<string>>();
+interface CachedToken {
+  key: string;
+  value: string;
+  generation: string;
+}
+const inflight = new Map<string, Promise<CachedToken>>();
+const PUBLISH = `
+if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET',KEYS[2],ARGV[2],'PX',ARGV[3])
+redis.call('SET',KEYS[3],ARGV[1],'PX',ARGV[3])
+return 1
+`;
+const RELEASE = `
+if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end
+return 0
+`;
+const INVALIDATE = `
+if redis.call('GET',KEYS[1]) == ARGV[1] and (redis.call('GET',KEYS[2]) or '') == ARGV[2] then
+ return redis.call('DEL',KEYS[1],KEYS[2])
+end
+return 0
+`;
 
 /** Test helper. Never call this from app code. */
 export function resetWechatTokenFlight(): void {
@@ -301,10 +322,10 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
   /**
    * WeChat refused a credential exchange. The adapter over this client maps a
    * spent or invalid code onto a refusal the shopper can act on, so `details`
-   * keeps the errcode; the errmsg is logged and goes nowhere else.
+   * keeps the errcode; raw provider text may contain private identifiers.
    */
   function refused(what: string, path: string, body: WechatEnvelope): DomainError {
-    ctx.logger.warn({ path, errcode: body.errcode, errmsg: body.errmsg }, 'wechat refused');
+    ctx.logger.warn({ path, errcode: body.errcode }, 'wechat refused');
     return new DomainError('INTERNAL', {
       message: wechatRefusal(what, body.errcode),
       details: { errcode: body.errcode ?? null },
@@ -312,7 +333,7 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
   }
 
   /** Fetches a fresh token and caches it. Only ever called behind both locks. */
-  async function refresh(config: WechatConfig, app: WechatApp): Promise<string> {
+  async function refresh(config: WechatConfig, app: WechatApp) {
     const { appId, secret } = credentials(config, app);
     const body = envelopeOf(
       await request(config.apiBaseUrl, {
@@ -324,61 +345,62 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
 
     if (!body.access_token) throw refused('获取微信接口凭证失败', '/cgi-bin/token', body);
     const ttlMs = Math.max(60_000, (body.expires_in ?? 7200) * 1000 - REFRESH_MARGIN_MS);
-    await ctx.redis.set(cacheKey(appId), body.access_token, 'PX', ttlMs);
-    return body.access_token;
+
+    return { value: body.access_token, ttlMs };
   }
 
-  /**
-   * Cache read, then the cross-process lock, then the fetch.
-   *
-   * A caller that loses the lock waits up to a second for the winner's token
-   * and then refreshes anyway. Refreshing anyway is deliberate: a held lock
-   * whose owner crashed would otherwise stall every request in the shop for the
-   * lock's whole TTL, and a redundant refresh costs one extra call, not
-   * correctness — the loser's own `SET` makes its token the cached one.
-   */
-  async function acquire(app: WechatApp): Promise<string> {
-    const config = await load();
-    const { appId } = credentials(config, app);
-    const key = cacheKey(appId);
+  async function readToken(key: string): Promise<CachedToken | null> {
+    const [value, generation] = await ctx.redis.mget(key, key + ':generation');
+    return value ? { key, value, generation: generation ?? '' } : null;
+  }
 
-    const cached = await ctx.redis.get(key);
+  /** Redis owns the lease; an impatient waiter never refreshes outside it.
+   * Recheck the cache after acquiring the lease, and fence late responses. */
+  async function acquire(app: WechatApp, config: WechatConfig): Promise<CachedToken> {
+    const key = cacheKey(credentials(config, app).appId);
+    const cached = await readToken(key);
     if (cached) return cached;
-
-    const existing = inflight.get(key);
-    if (existing) return existing;
-
-    const promise = (async () => {
-      const lockKey = `${key}:lock`;
-      const token = randomToken(16);
-      const won = await ctx.redis.set(lockKey, token, 'PX', LOCK_TTL_MS, 'NX');
-
-      if (!won) {
-        for (let step = 0; step < LOCK_WAIT_STEPS; step += 1) {
+    const current = inflight.get(key);
+    if (current) return current;
+    const request = (async () => {
+      const lock = key + ':lock',
+        generation = randomToken(16);
+      for (let step = 0; step <= LOCK_WAIT_STEPS; step++) {
+        if (step > 0) {
           await sleep(LOCK_WAIT_MS);
-          const value = await ctx.redis.get(key);
-          if (value) return value;
+          const ready = await readToken(key);
+          if (ready) return ready;
         }
-        ctx.logger.warn({ app }, 'wechat token lock wait timed out; refreshing anyway');
-      }
-
-      try {
-        return await refresh(config, app);
-      } finally {
-        if (won) {
-          // Release only our own lock: a slow refresh may have outlived its TTL
-          // and the key may now belong to somebody else.
-          const held = await ctx.redis.get(lockKey);
-          if (held === token) await ctx.redis.del(lockKey);
+        if (!(await ctx.redis.set(lock, generation, 'PX', LOCK_TTL_MS, 'NX'))) continue;
+        try {
+          const ready = await readToken(key);
+          if (ready) return ready;
+          const { value, ttlMs } = await refresh(config, app);
+          const published = await ctx.redis.eval(
+            PUBLISH,
+            3,
+            lock,
+            key,
+            key + ':generation',
+            generation,
+            value,
+            String(ttlMs),
+          );
+          if (published === 1) return { key, value, generation };
+          const winner = await readToken(key);
+          if (winner) return winner;
+          break;
+        } finally {
+          await ctx.redis.eval(RELEASE, 1, lock, generation);
         }
       }
+      throw new DomainError('INTERNAL', { message: '微信接口凭证正在更新，请稍后重试' });
     })();
-
-    inflight.set(key, promise);
+    inflight.set(key, request);
     try {
-      return await promise;
+      return await request;
     } finally {
-      inflight.delete(key);
+      if (inflight.get(key) === request) inflight.delete(key);
     }
   }
 
@@ -395,7 +417,8 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
   ): Promise<T> {
     const config = await load();
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await acquire(app);
+      const snapshot = await acquire(app, config);
+      const token = snapshot.value;
       stage?.(true);
       const result = await request(
         config.apiBaseUrl,
@@ -405,7 +428,7 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
       const envelope = envelopeOf(result);
       if (envelope.errcode !== undefined && TOKEN_ERRCODES.has(envelope.errcode) && attempt === 0) {
         stage?.(false);
-        await invalidate(app);
+        await invalidate(snapshot);
         continue;
       }
       return result as T;
@@ -418,13 +441,14 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
   async function authedBytes(app: WechatApp, req: WechatCall): Promise<WechatBytesResult> {
     const config = await load();
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await acquire(app);
+      const snapshot = await acquire(app, config);
+      const token = snapshot.value;
       const result = await requestBytes(config.apiBaseUrl, {
         ...req,
         query: { ...req.query, access_token: token },
       });
       if (!result.ok && TOKEN_ERRCODES.has(result.errcode) && attempt === 0) {
-        await invalidate(app);
+        await invalidate(snapshot);
         continue;
       }
       return result;
@@ -432,12 +456,15 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
     throw new DomainError('INTERNAL', { message: '微信接口重试后仍然失败' });
   }
 
-  async function invalidate(app: WechatApp): Promise<void> {
-    const config = await load();
-    const { appId } = credentials(config, app);
-    const key = cacheKey(appId);
-    inflight.delete(key);
-    await ctx.redis.del(key);
+  async function invalidate(snapshot: CachedToken) {
+    await ctx.redis.eval(
+      INVALIDATE,
+      2,
+      snapshot.key,
+      snapshot.key + ':generation',
+      snapshot.value,
+      snapshot.generation,
+    );
   }
 
   async function send(
@@ -546,8 +573,13 @@ export function createWechatClient(ctx: Ctx): WechatCoreClient {
       };
     },
 
-    accessToken: acquire,
-    invalidateAccessToken: invalidate,
+    async accessToken(app) {
+      return (await acquire(app, await load())).value;
+    },
+    async invalidateAccessToken(app) {
+      const snapshot = await readToken(cacheKey(credentials(await load(), app).appId));
+      if (snapshot) await invalidate(snapshot);
+    },
 
     sendTemplateMessage(input) {
       return send(

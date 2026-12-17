@@ -30,7 +30,7 @@ function ctxWith(saved: Record<string, unknown> = {}): Ctx {
     clock: { now: () => new Date() },
     logger: { trace: noop, debug: noop, info: noop, warn, error: noop, fatal: noop },
     config: { get: async () => values },
-    redis: { get: async () => null, set: async () => 'OK', del: async () => 1 },
+    redis: { mget: async () => [null, null], set: async () => 'OK', eval: async () => 1 },
   } as unknown as Ctx;
 }
 
@@ -72,17 +72,14 @@ describe('what the WeChat client says when WeChat says no', () => {
     await expect(client.sendTemplateMessage(message)).rejects.toBeInstanceOf(DomainError);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
-  it('a refused token refresh names the cause and the errcode, and logs the errmsg', async () => {
+  it('a refused token refresh names the cause and the errcode, and omits raw provider diagnostics', async () => {
     answer(JSON.stringify({ errcode: 40125, errmsg: 'invalid appsecret, rid: 66f1' }));
     const error = await thrown(createWechatClient(ctxWith()).accessToken('oa'));
 
     expect(error.code).toBe('INTERNAL');
     expect(error.message).toBe('获取微信接口凭证失败：AppSecret 不正确（错误码 40125）');
     expect(error.details).toEqual({ errcode: 40125 });
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ errcode: 40125, errmsg: 'invalid appsecret, rid: 66f1' }),
-      'wechat refused',
-    );
+    expect(warn).toHaveBeenCalledWith({ path: '/cgi-bin/token', errcode: 40125 }, 'wechat refused');
   });
 
   it('a refused mini-program login keeps the errcode in details for the sign-in adapter', async () => {

@@ -2,9 +2,9 @@ import { memoryStorage } from '../kernel/storage';
 import { wechatMiniCodes } from '@shop/db/schema/wechat';
 import { createTestCtx, flushTestRedis, forkTestCtx, type TestCtx } from '@shop/testing';
 import { startFakeOaServer, type FakeOaServer } from '@shop/testing/wechat';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wechatMiniConfig } from '../system';
-import { resetWechatTokenFlight } from './wechat.client';
+import { createWechatClient, resetWechatTokenFlight } from './wechat.client';
 import { wechatConfig } from './wechat.config';
 import { shareMiniCodeUrl } from './wechat.mini-code.service';
 
@@ -52,6 +52,37 @@ beforeEach(async () => {
     apiBaseUrl: oa.url,
   });
   await harness.ctx.config.set(wechatMiniConfig, { enabled: true });
+});
+
+describe('app-token generations', () => {
+  it('waits for an unrelated refresh beyond one second without fetching again', async () => {
+    const key = 'wechat:access-token:' + oa.miniAppId;
+    await harness.redis.set(key + ':lock', 'active-owner', 'PX', 5000);
+    const waiting = createWechatClient(harness.ctx).accessToken('mini');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await harness.redis.set(key, 'ready', 'PX', 30000);
+    expect(await waiting).toBe('ready');
+    expect(oa.calls).toHaveLength(0);
+  });
+  it('keeps a later generation even if WeChat returns the same token text', async () => {
+    const key = 'wechat:access-token:' + oa.miniAppId;
+    await harness.redis.mset(key, 'same', key + ':generation', 'before');
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => {
+        await harness.redis.set(key + ':generation', 'after');
+        return Response.json({ errcode: 40001 });
+      })
+      .mockResolvedValueOnce(Response.json({ errcode: 0 }));
+    try {
+      const client = createWechatClient(harness.ctx);
+      await client.call('mini', { method: 'GET', path: '/local' });
+      expect(await harness.redis.get(key + ':generation')).toBe('after');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
 });
 
 describe('two callers, one pair', () => {
