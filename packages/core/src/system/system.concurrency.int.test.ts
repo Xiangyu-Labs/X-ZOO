@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { admins } from '@shop/db/schema/auth';
 import { createTestCtx, forkTestCtx, runConcurrently, type TestCtx } from '@shop/testing';
 import { createAdminSessionStore } from '../auth/admin-session.store';
@@ -76,6 +77,20 @@ beforeEach(async () => {
 });
 
 describe('disabling an account', () => {
+  it('serializes different super-admin removals and checks the operator after taking the lock', async () => {
+    const other = await seedAdmin('second');
+    await harness.ctx.db.update(admins).set({ isSuper: true }).where(eq(admins.id, other));
+    const results = await Promise.allSettled([
+      adminSetStatus(fork(1), { id: String(other) }, { enabled: false }),
+      adminDelete(forkTestCtx(harness, { actor: actor(other), requestId: 'other' }), {
+        id: String(superId),
+      }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rows = await harness.ctx.db.select().from(admins);
+    expect(rows.filter((r) => r.status === 1 && r.isSuper && !r.deletedAt)).toHaveLength(1);
+  });
+
   it('lets exactly one of six disables claim the session revocation', async () => {
     // Six operators click 禁用 on the same row. The UPDATE is guarded on the
     // previous status, so only the caller that flipped it reports the kill.

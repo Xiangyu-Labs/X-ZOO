@@ -10,11 +10,11 @@ import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { isUniqueViolation } from '../kernel/pg-errors';
 import { fromId, toId } from '../kernel/ids';
-import { createAdminSessionStore } from '../auth/admin-session.store';
+
 import * as authAdminRepo from '../auth/admin.repo';
 import { allPermissionAtoms, isKnownPermission } from '../auth/permissions';
 import { IMPLICIT_ADMIN_PERMISSIONS } from '../auth/rbac';
-import { assertWithinOwnGrants } from './grant-guard';
+import { authority, cleanup, invalidate, assertWithinOwnGrants } from './grant-guard';
 import { requirementsOf, withRequirements } from './permission-requirements';
 import * as repo from './system.repo';
 
@@ -41,6 +41,7 @@ import * as repo from './system.repo';
 function toListItem(row: repo.RoleRow, adminCount: number, permissionCount: number): RoleListItem {
   return {
     id: toId(row.id),
+    editVersion: row.editVersion,
     name: row.name,
     remark: row.remark,
     enabled: row.status === 1,
@@ -116,6 +117,8 @@ export async function roleCreate(ctx: Ctx, form: RoleForm): Promise<RoleDetail> 
   }
   const now = ctx.clock.now();
   const id = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    assertWithinOwnGrants(auth, body.permissions);
     let newId: number;
     try {
       newId = await repo.insertRole(tx, {
@@ -142,32 +145,47 @@ export async function roleUpdate(
   const id = fromId(params.id);
   const body = { ...form, permissions: withRequirements(form.permissions) };
   assertPermissionsKnown(body.permissions);
-  const existing = await repo.findRole(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
-  // Both sides: adding an atom the caller lacks is a grant, and so is rewriting
-  // (or stripping) a role more powerful than the caller.
-  assertWithinOwnGrants(ctx, [...(await repo.permissionsOfRole(ctx.db, id)), ...body.permissions]);
-  if (await repo.roleNameTaken(ctx.db, body.name, id)) {
-    throw new DomainError('SYSTEM_ROLE_NAME_TAKEN');
-  }
 
-  const now = ctx.clock.now();
-  await ctx.withTx(async (tx) => {
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const existing = await repo.findRole(tx, id);
+    if (!existing) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
+    const old = await repo.permissionsOfRole(tx, id);
+    assertWithinOwnGrants(auth, [...old, ...body.permissions]);
+    const changedGrants =
+      old.length !== body.permissions.length ||
+      old.some((atom) => !body.permissions.includes(atom));
+    const changedStatus = (existing.status === 1) !== body.enabled;
+    if (
+      body.expectedVersion !== undefined
+        ? existing.editVersion !== body.expectedVersion
+        : changedGrants || changedStatus
+    )
+      throw new DomainError('SYSTEM_EDIT_CONFLICT');
+    if (await repo.roleNameTaken(tx, body.name, id))
+      throw new DomainError('SYSTEM_ROLE_NAME_TAKEN');
     try {
-      await repo.updateRole(
+      const changed = await repo.updateRole(
         tx,
         id,
-        { name: body.name, remark: body.remark ?? null, status: body.enabled ? 1 : 0 },
-        now,
+        {
+          name: body.name,
+          remark: body.remark ?? null,
+          ...(changedStatus ? { status: body.enabled ? 1 : 0 } : {}),
+        },
+        ctx.clock.now(),
       );
+      if (!changed.won) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
     } catch (error) {
       if (isUniqueViolation(error)) throw new DomainError('SYSTEM_ROLE_NAME_TAKEN');
       throw error;
     }
-    await authAdminRepo.replaceRolePermissions(tx, id, body.permissions);
+    if (changedGrants) await authAdminRepo.replaceRolePermissions(tx, id, body.permissions);
+    return changedGrants || changedStatus
+      ? invalidate(tx, ctx, await repo.adminIdsWithRole(tx, id))
+      : [];
   });
-
-  await revokeHolders(ctx, id, 'role permissions changed');
+  await cleanup(ctx, versions);
   return loadDetail(ctx, id);
 }
 
@@ -177,48 +195,36 @@ export async function roleSetStatus(
   body: RoleStatusBody,
 ): Promise<RoleDetail> {
   const id = fromId(params.id);
-  const existing = await repo.findRole(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
-  assertWithinOwnGrants(ctx, await repo.permissionsOfRole(ctx.db, id));
-
-  const to = body.enabled ? 1 : 0;
-  const { won } = await repo.setRoleStatus(ctx.db, {
-    id,
-    from: to === 1 ? 0 : 1,
-    to,
-    now: ctx.clock.now(),
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    if (!(await repo.findRole(tx, id))) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
+    assertWithinOwnGrants(auth, await repo.permissionsOfRole(tx, id));
+    const to = body.enabled ? 1 : 0;
+    const { won } = await repo.setRoleStatus(tx, {
+      id,
+      from: to === 1 ? 0 : 1,
+      to,
+      now: ctx.clock.now(),
+    });
+    return won ? invalidate(tx, ctx, await repo.adminIdsWithRole(tx, id)) : [];
   });
-  // Only the caller that flipped the row does the (expensive) revocation.
-  if (won) await revokeHolders(ctx, id, 'role status changed');
+  await cleanup(ctx, versions);
   return loadDetail(ctx, id);
 }
 
 export async function roleDelete(ctx: Ctx, params: { id: string }): Promise<void> {
   const id = fromId(params.id);
-  const existing = await repo.findRole(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
-  assertWithinOwnGrants(ctx, await repo.permissionsOfRole(ctx.db, id));
-
-  // The guard is inside the DELETE, so an admin granted this role a millisecond
-  // ago still blocks it — a prior count would not.
-  const { won } = await repo.deleteRoleIfUnused(ctx.db, id);
-  if (!won) {
-    // Two ways to lose: somebody holds the role, or somebody else deleted it
-    // between the read above and the DELETE. Saying "in use by 0 admins" to the
-    // second one would be a lie, so re-read before choosing the message.
-    if (!(await repo.findRole(ctx.db, id))) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
-    const counts = await repo.adminCounts(ctx.db, [id]);
-    throw new DomainError('SYSTEM_ROLE_IN_USE', { details: { adminCount: counts.get(id) ?? 0 } });
-  }
-}
-
-async function revokeHolders(ctx: Ctx, roleId: number, reason: string): Promise<void> {
-  const adminIds = await repo.adminIdsWithRole(ctx.db, roleId);
-  if (adminIds.length === 0) return;
-  const store = createAdminSessionStore({ redis: ctx.redis });
-  let revoked = 0;
-  for (const adminId of adminIds) revoked += await store.revokeAllForAdmin(adminId);
-  ctx.logger.info({ roleId, admins: adminIds.length, revoked }, reason);
+  await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    if (!(await repo.findRole(tx, id))) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
+    assertWithinOwnGrants(auth, await repo.permissionsOfRole(tx, id));
+    const { won } = await repo.deleteRoleIfUnused(tx, id);
+    if (!won) {
+      if (!(await repo.findRole(tx, id))) throw new DomainError('SYSTEM_ROLE_NOT_FOUND');
+      const counts = await repo.adminCounts(tx, [id]);
+      throw new DomainError('SYSTEM_ROLE_IN_USE', { details: { adminCount: counts.get(id) ?? 0 } });
+    }
+  });
 }
 
 /**

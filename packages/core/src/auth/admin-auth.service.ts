@@ -93,7 +93,9 @@ export class AdminAuthService {
   private readonly store: AdminSessionStore;
   private readonly options: Required<AdminAuthOptions>;
 
-  constructor(ctx: Pick<Ctx, 'redis'>, options: AdminAuthOptions = {}) {
+  private readonly db: Ctx['db'];
+  constructor(ctx: Pick<Ctx, 'redis' | 'db'>, options: AdminAuthOptions = {}) {
+    this.db = ctx.db;
     this.options = {
       sessionTtlMs: options.sessionTtlMs ?? DEFAULTS.sessionTtlMs,
       maxAttempts: options.maxAttempts ?? DEFAULTS.maxAttempts,
@@ -272,15 +274,20 @@ export class AdminAuthService {
         isSuper: admin.isSuper,
         permissions,
         passwordVersion: admin.passwordVersion,
+        authorizationVersion: admin.authorizationVersion,
         ...(input.remember === true ? { remember: true } : {}),
       },
       ctx.clock.nowMs(),
     );
 
+    if (!(await this.peek(token))) {
+      await this.store.destroy(token);
+      throw new DomainError('AUTH_SESSION_EXPIRED');
+    }
     await reservation?.release();
     await resetFixedWindow(ctx.redis, keys.caller);
     await adminRepo.touchLastLogin(ctx.db, admin.id, now);
-    ctx.logger.info({ adminId: admin.id, account: admin.account }, 'admin login');
+    ctx.logger.info({ adminId: admin.id }, 'admin login');
 
     return {
       token,
@@ -292,6 +299,7 @@ export class AdminAuthService {
         isSuper: admin.isSuper,
         permissions,
         passwordVersion: admin.passwordVersion,
+        authorizationVersion: admin.authorizationVersion,
         createdAt: ctx.clock.nowMs(),
       }),
       expiresInMs:
@@ -300,16 +308,38 @@ export class AdminAuthService {
     };
   }
 
+  private async check<T extends AdminSession>(session: T | null): Promise<T | null> {
+    if (!session || !Number.isSafeInteger(session.adminId)) return null;
+    const current = await adminRepo.sessionState(this.db, session.adminId);
+    if (
+      !current ||
+      session.passwordVersion !== current.passwordVersion ||
+      (session.authorizationVersion ?? 1) !== current.authorizationVersion ||
+      session.account !== current.account ||
+      session.isSuper !== current.isSuper
+    )
+      return null;
+    // Existing cookies without a generation predate this check. Never rely on
+    // their old grant snapshot, even when the schema starts at generation one.
+    const permissions =
+      session.authorizationVersion === undefined
+        ? effectivePermissions(
+            current.isSuper ? [] : await adminRepo.loadPermissions(this.db, session.adminId),
+          )
+        : session.permissions;
+    return { ...session, ...current, permissions };
+  }
+
   /** Resolves a cookie value to a session, sliding its TTL. `null` when invalid. */
   async resolve(
     token: string,
   ): Promise<(AdminSession & { sessionId: string; ttlMs: number }) | null> {
-    return this.store.resolve(token);
+    return this.check(await this.store.resolve(token));
   }
 
   /** Reads a session without sliding its TTL. `null` when it no longer resolves. */
   async peek(token: string): Promise<AdminSession | null> {
-    return this.store.peek(token);
+    return this.check(await this.store.peek(token));
   }
 
   async logout(token: string): Promise<void> {
@@ -322,9 +352,7 @@ export class AdminAuthService {
   }
 
   /**
-   * Sets a new password: bumps `password_version` *and* drops every session.
-   * Both, always — the version alone would leave a live cookie working until
-   * its next database read, and there is no database read on the hot path.
+   * The DB version rejects stale cookies even if Redis cleanup is delayed.
    */
   async changePassword(ctx: Ctx, adminId: number, newPassword: string): Promise<void> {
     const hash = await hashPassword(newPassword, this.options.bcryptCost);

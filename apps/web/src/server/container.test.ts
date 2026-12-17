@@ -97,7 +97,7 @@ describe('getContainer across bundles (#91)', () => {
     const shared = {
       redis,
       userSessions: new theirs.UserSessionService(),
-      adminAuth: new theirs.AdminAuthService({ redis }),
+      adminAuth: new theirs.AdminAuthService({ redis, db: {} as Container['db'] }),
     } as Container;
     setContainer(shared);
 
@@ -114,7 +114,7 @@ describe('getContainer across bundles (#91)', () => {
     const shared = {
       redis,
       userSessions: new UserSessionService(),
-      adminAuth: new AdminAuthService({ redis }),
+      adminAuth: new AdminAuthService({ redis, db: {} as Container['db'] }),
     } as Container;
     setContainer(shared);
 

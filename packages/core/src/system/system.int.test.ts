@@ -9,6 +9,9 @@ import { configValues, effects as effectsTable, failedJobs } from '@shop/db/sche
 import { recordFailedJob } from '../kernel/failed-jobs.repo';
 import { failedJobList, failedJobResolve } from './failed-jobs.service';
 import { createTestCtx, type TestCtx } from '@shop/testing';
+import { AdminAuthService } from '../auth/admin-auth.service';
+import { getEffectHandler } from '../effects/index';
+import { registerSessionSweep } from './grant-guard';
 import { createAdminSessionStore } from '../auth/admin-session.store';
 import { hashPassword } from '../auth/password';
 import { anonymousActor, type Actor, type Ctx } from '../kernel/context';
@@ -150,6 +153,94 @@ describe('admins', () => {
     roleIds: [] as string[],
   };
 
+  it('requires the current password for self-service at both management entry points', async () => {
+    const ctx = as(superId);
+    const key = { id: String(superId) };
+    expect(await code(adminResetPassword(ctx, key, { password: PASSWORD }))).toBe(
+      'SYSTEM_ADMIN_SELF_PASSWORD',
+    );
+    expect(await code(adminUpdate(ctx, key, { ...form, account: 'root' }))).toBe(
+      'SYSTEM_ADMIN_SELF_PASSWORD',
+    );
+  });
+
+  it('keeps an ordinary profile edit live without accepting a stale authorization form', async () => {
+    const ctx = as(superId);
+    const { admin } = await adminCreate(ctx, form);
+    const key = { id: admin.id };
+    const service = new AdminAuthService(ctx, { bcryptCost: BCRYPT_COST });
+    const { token } = await service.login(ctx, { account: form.account, password: PASSWORD });
+    const original = { ...form, password: undefined, expectedVersion: admin.editVersion };
+    const result = await adminUpdate(ctx, key, { ...original, name: '编辑部' });
+    expect(result.revokedSessions).toBe(0);
+    expect((await service.resolve(token))?.name).toBe('编辑部');
+    await adminSetStatus(ctx, key, { enabled: false });
+    expect(await code(adminUpdate(ctx, key, { ...original, name: '旧窗口' }))).toBe(
+      'SYSTEM_EDIT_CONFLICT',
+    );
+    expect(await code(adminUpdate(ctx, key, { ...original, expectedVersion: undefined }))).toBe(
+      'SYSTEM_EDIT_CONFLICT',
+    );
+    expect((await adminDetail(ctx, key)).enabled).toBe(false);
+    expect(await service.peek(token)).toBeNull();
+  });
+
+  it('rejects older role snapshots during cleanup downtime and preserves later logins on replay', async () => {
+    registerSessionSweep();
+    const ctx = as(superId);
+    const role = await roleCreate(ctx, {
+      name: '客服',
+      permissions: ['storage:attachment:read'],
+      enabled: true,
+    });
+    const { admin } = await adminCreate(ctx, { ...form, roleIds: [role.id] });
+    const service = new AdminAuthService(ctx, { bcryptCost: BCRYPT_COST });
+    const login = () => service.login(ctx, { account: form.account, password: PASSWORD });
+    const old = await login();
+    const snapshot = await sessionStore().peek(old.token);
+    expect(snapshot).toBeTruthy();
+    const updated = await roleUpdate(
+      ctx,
+      { id: role.id },
+      {
+        name: '客服',
+        remark: '仅修改备注',
+        permissions: role.permissions,
+        enabled: true,
+        expectedVersion: role.editVersion,
+      },
+    );
+    expect(await service.peek(old.token)).not.toBeNull();
+    const delayed = {
+      ...ctx,
+      redis: {
+        eval: async () => {
+          throw new Error('cleanup unavailable');
+        },
+      } as unknown as Ctx['redis'],
+    };
+    await roleUpdate(
+      delayed,
+      { id: role.id },
+      { name: '客服', permissions: [], enabled: true, expectedVersion: updated.editVersion },
+    );
+    expect(await sessionStore().peek(old.token)).not.toBeNull();
+    expect(await service.resolve(old.token)).toBeNull();
+    expect(await service.peek(old.token)).toBeNull();
+    const late = await sessionStore().create(snapshot!, ctx.clock.nowMs());
+    expect(await service.peek(late)).toBeNull();
+    const fresh = await login();
+    const [row] = await ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.eventType, 'admin.sweep-sessions'));
+    expect(row?.payload).toMatchObject({ adminId: Number(admin.id), version: 2 });
+    const sweep = getEffectHandler('admin', 'admin.sweep-sessions')!;
+    await sweep(ctx, { ...row!, attempts: 1 });
+    await sweep(ctx, { ...row!, attempts: 2 });
+    expect(await sessionStore().peek(late)).toBeNull();
+    expect(await service.peek(fresh.token)).not.toBeNull();
+  });
   it('creates, reads, lists and edits an account', async () => {
     const ctx = as(superId);
     const created = await adminCreate(ctx, form);
@@ -205,8 +296,9 @@ describe('admins', () => {
     // that is allowed; disabling both is not.
     await adminSetStatus(as(other), { id: String(superId) }, { enabled: false });
     expect(await code(adminSetStatus(as(superId), { id: String(other) }, { enabled: false }))).toBe(
-      'SYSTEM_ADMIN_SELF_LOCKOUT',
+      'AUTH_SESSION_EXPIRED',
     );
+    expect((await adminDetail(as(other), { id: String(other) })).enabled).toBe(true);
   });
 
   it('revokes the account’s sessions when it is disabled', async () => {
@@ -393,7 +485,11 @@ describe('roles', () => {
     await seedSession(Number(holder.admin.id), form.permissions);
 
     // Taking an atom away must take effect now, not at the holder's next login.
-    await roleUpdate(ctx, { id: role.id }, { ...form, permissions: ['storage:attachment:read'] });
+    await roleUpdate(
+      ctx,
+      { id: role.id },
+      { ...form, expectedVersion: role.editVersion, permissions: ['storage:attachment:read'] },
+    );
     expect(await sessions.countFor(Number(holder.admin.id))).toBe(0);
   });
 
@@ -576,7 +672,11 @@ describe('no admin hands out more than they hold', () => {
       adminResetPassword(manager, { id: created.admin.id }, { password: 'x-123456789' }),
     ).resolves.toMatchObject({ revokedSessions: 0 });
     await expect(
-      roleUpdate(manager, { id: small.id }, { name: '素材', enabled: true, permissions: [] }),
+      roleUpdate(
+        manager,
+        { id: small.id },
+        { expectedVersion: small.editVersion, name: '素材', enabled: true, permissions: [] },
+      ),
     ).resolves.toMatchObject({ permissions: [] });
   });
 });

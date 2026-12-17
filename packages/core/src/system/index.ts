@@ -1,3 +1,4 @@
+import { registerSessionSweep } from './grant-guard';
 /**
  * `system` — who may use the admin, what they did, and every setting.
  *
@@ -150,5 +151,6 @@ export * as systemRepo from './system.repo';
  * from the gen'd bootstrap.
  */
 export function registerSystemDomain(): void {
+  registerSessionSweep();
   registerMapConfigTest();
 }

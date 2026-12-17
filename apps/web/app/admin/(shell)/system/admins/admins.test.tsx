@@ -45,6 +45,16 @@ const manager = {
 };
 
 describe('管理员', () => {
+  it('routes a personal password change through the verified profile form', async () => {
+    stubApi();
+    renderAdmin(<AdminsPage />, { identity: { ...manager, id: operator.id } });
+    await screen.findByText('operator');
+    expect(screen.getByRole('link', { name: '修改我的密码' }).getAttribute('href')).toBe(
+      '/admin/system/profile',
+    );
+    expect(screen.queryByText('重置密码')).toBeNull();
+  });
+
   it('asks before 停用, naming the account, then sends the status change', async () => {
     const calls = stubApi();
     renderAdmin(<AdminsPage />, { identity: manager });

@@ -18,6 +18,7 @@ import { id, instant, newPassword, pageQuery, paged, sortQuery } from '../_conve
 
 /** `admins.status`: 1 enabled, 0 disabled. A boolean on the wire, per `docs/conventions.md`. */
 export const adminListItem = z.object({
+  editVersion: z.number().int().positive().optional(),
   id,
   account: z.string(),
   name: z.string(),
@@ -63,6 +64,7 @@ export const pagedAdmins = paged(adminListItem);
  * because the same form serves both and a single schema keeps `ModalForm` honest.
  */
 export const adminForm = z.object({
+  expectedVersion: z.number().int().positive().optional(),
   account: z
     .string()
     .trim()
@@ -176,6 +178,7 @@ export type PasswordChangeResult = z.infer<typeof passwordChangeResult>;
 // ---------------------------------------------------------------------------
 
 export const roleListItem = z.object({
+  editVersion: z.number().int().positive().optional(),
   id,
   name: z.string(),
   remark: z.string().nullable(),
@@ -225,6 +228,7 @@ export type RoleListQuery = z.infer<typeof roleListQuery>;
 export const pagedRoles = paged(roleListItem);
 
 export const roleForm = z.object({
+  expectedVersion: z.number().int().positive().optional(),
   name: z.string().trim().min(1, '请填写身份名称').max(64),
   remark: z.string().trim().max(255).nullable().optional(),
   enabled: z.boolean().default(true),

@@ -200,11 +200,16 @@ export function RolesPage() {
         initialValues={editing ? undefined : { enabled: true, permissions: [] }}
         route={editing ? systemRoleUpdate : systemRoleCreate}
         toInput={(values) =>
-          editing ? { params: { id: editing.id }, body: values } : { body: values }
+          editing
+            ? {
+                params: { id: editing.id },
+                body: { ...values, expectedVersion: editing.editVersion },
+              }
+            : { body: values }
         }
         invalidate={[systemRoleList, systemRoleDetail]}
         onSuccess={() => {
-          void message.success(editing ? '已保存，持有该身份的管理员需要重新登录' : '已创建');
+          void message.success(editing ? '已保存；权限变更后相关账号需重新登录' : '已创建');
         }}
       />
     </PageContainer>

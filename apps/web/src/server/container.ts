@@ -115,7 +115,7 @@ export function buildContainer(env: Env = loadEnv()): Container {
     queue,
     storage,
     config,
-    adminAuth: new AdminAuthService({ redis }),
+    adminAuth: new AdminAuthService({ redis, db: dbHandle.db }),
     userSessions: new UserSessionService(),
     async close() {
       await dbHandle.close();
@@ -154,7 +154,7 @@ function ownServices(shared: Container): Container {
       shared,
       view: {
         ...shared,
-        adminAuth: new AdminAuthService({ redis: shared.redis }),
+        adminAuth: new AdminAuthService({ redis: shared.redis, db: shared.db }),
         userSessions: new UserSessionService(),
       },
     };

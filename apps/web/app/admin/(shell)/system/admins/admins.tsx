@@ -30,7 +30,7 @@ import { StatusTag } from '@/admin/kit/status-tag';
 import { actionsColumn, idColumn, instantColumn, textColumn } from '@/admin/kit/table/columns';
 import { CrudTable } from '@/admin/kit/table/crud-table';
 import { Can } from '@/admin/session/can';
-import { useCan } from '@/admin/session/session-provider';
+import { useCan, useOptionalSession } from '@/admin/session/session-provider';
 
 const ENABLED = {
   true: { label: '启用', color: 'success' },
@@ -55,6 +55,7 @@ async function loadRoleOptions(keyword: string): Promise<RemoteSelectOption[]> {
  * deleted; the server refuses, the page just relays the message.
  */
 export function AdminsPage() {
+  const self = useOptionalSession()?.identity.id;
   const modal = useFormModal<AdminListItem>();
   const [resetting, setResetting] = useState<AdminListItem | null>(null);
 
@@ -96,7 +97,10 @@ export function AdminsPage() {
       name: 'password',
       label: '密码',
       required: modal.record === undefined,
-      ...(modal.record ? { help: '留空表示不修改' } : {}),
+      disabled: modal.record !== undefined && modal.record.id === self,
+      ...(modal.record
+        ? { help: modal.record.id === self ? '本人改密请前往个人资料' : '留空表示不修改' }
+        : {}),
     },
     { kind: 'text', name: 'phone', label: '手机号' },
     {
@@ -215,9 +219,15 @@ export function AdminsPage() {
                   >
                     {row.enabled ? '停用' : '启用'}
                   </ConfirmAction>
-                  <Button type="link" size="small" onClick={() => setResetting(row)}>
-                    重置密码
-                  </Button>
+                  {row.id === self ? (
+                    <Button type="link" size="small" href="/admin/system/profile">
+                      修改我的密码
+                    </Button>
+                  ) : (
+                    <Button type="link" size="small" onClick={() => setResetting(row)}>
+                      重置密码
+                    </Button>
+                  )}
                 </Can>
                 <ConfirmButton
                   route={systemAdminDelete}
@@ -246,7 +256,17 @@ export function AdminsPage() {
         initialValues={modal.record ? initialValuesOf(modal.record) : undefined}
         route={modal.record ? systemAdminUpdate : systemAdminCreate}
         toInput={(values) =>
-          modal.record ? { params: { id: modal.record.id }, body: values } : { body: values }
+          modal.record
+            ? {
+                params: { id: modal.record.id },
+                body: {
+                  ...values,
+                  expectedVersion: modal.record.editVersion,
+                  ...(!mayReadRoles ? { roleIds: modal.record.roleIds } : {}),
+                  ...(modal.record.id === self ? { password: undefined } : {}),
+                },
+              }
+            : { body: values }
         }
         invalidate={[systemAdminList]}
         successMessage="已保存"

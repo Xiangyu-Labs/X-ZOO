@@ -111,6 +111,7 @@ export const systemRoleUpdate = defineRoute({
   body: roleForm,
   response: roleDetail,
   errors: [
+    'SYSTEM_EDIT_CONFLICT',
     'SYSTEM_ROLE_NOT_FOUND',
     'SYSTEM_ROLE_NAME_TAKEN',
     'SYSTEM_PERMISSION_UNKNOWN',

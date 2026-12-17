@@ -44,7 +44,24 @@ import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kerne
 // admins
 // ---------------------------------------------------------------------------
 
+// Rare control-plane writes share one transaction-scoped lock. All readers
+// reconstruct the operator/target after taking it; this also serializes removal
+// of different administrators from the active super-admin set.
+export async function lockAuthority(tx: Tx) {
+  await tx.execute(sql`select pg_advisory_xact_lock(43061, 1)`);
+}
+
+export async function advanceAuthorization(tx: Tx, ids: readonly number[]) {
+  if (!ids.length) return [];
+  return tx
+    .update(admins)
+    .set({ authorizationVersion: sql`${admins.authorizationVersion}+1` })
+    .where(inArray(admins.id, [...ids]))
+    .returning({ adminId: admins.id, version: admins.authorizationVersion });
+}
+
 export interface AdminListRow {
+  editVersion: number;
   id: number;
   account: string;
   name: string;
@@ -57,6 +74,7 @@ export interface AdminListRow {
 }
 
 const ADMIN_COLUMNS = {
+  editVersion: admins.editVersion,
   id: admins.id,
   account: admins.account,
   name: admins.name,
@@ -194,7 +212,7 @@ export async function updateAdminProfile(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, admins, {
     where: and(eq(admins.id, id), ADMIN_ALIVE),
-    set: { ...patch, updatedAt: now },
+    set: { ...patch, editVersion: sql`${admins.editVersion}+1`, updatedAt: now },
   });
 }
 
@@ -211,7 +229,7 @@ export async function setAdminStatus(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, admins, {
     where: and(eq(admins.id, args.id), eq(admins.status, args.from), ADMIN_ALIVE),
-    set: { status: args.to, updatedAt: args.now },
+    set: { status: args.to, editVersion: sql`${admins.editVersion}+1`, updatedAt: args.now },
   });
 }
 
@@ -277,6 +295,7 @@ export async function rolesForAdmins(
 // ---------------------------------------------------------------------------
 
 export interface RoleRow {
+  editVersion: number;
   id: number;
   name: string;
   remark: string | null;
@@ -285,6 +304,7 @@ export interface RoleRow {
 }
 
 const ROLE_COLUMNS = {
+  editVersion: roles.editVersion,
   id: roles.id,
   name: roles.name,
   remark: roles.remark,
@@ -370,7 +390,7 @@ export async function updateRole(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, roles, {
     where: eq(roles.id, id),
-    set: { ...patch, updatedAt: now },
+    set: { ...patch, editVersion: sql`${roles.editVersion}+1`, updatedAt: now },
   });
 }
 
@@ -380,7 +400,7 @@ export async function setRoleStatus(
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(tx, roles, {
     where: and(eq(roles.id, args.id), eq(roles.status, args.from)),
-    set: { status: args.to, updatedAt: args.now },
+    set: { status: args.to, editVersion: sql`${roles.editVersion}+1`, updatedAt: args.now },
   });
 }
 

@@ -10,15 +10,9 @@ import { sha256Hex } from './password';
  * survive a Redis flush (worst case: everybody logs in again). Storefront
  * sessions are the opposite and live in PostgreSQL — see `user-session.service.ts`.
  *
- * What is stored is `{ adminId, passwordVersion, permissions, isSuper }`, so a
- * request costs one Redis GET and no database round-trip. Changing a password
- * bumps `password_version` *and* calls `revokeAllForAdmin`, which deletes every
- * token in the per-admin index. **The index is the only belt**: nothing on the
- * request path compares `passwordVersion` with the admin row (that would be a
- * database read per request). So the index must list every live session for as
- * long as it lives — `resolve()` slides the index together with the session and
- * re-adds the session to it (otherwise a session kept alive past the index's
- * own TTL would fall out of it and survive a password change).
+ * Redis keeps a grant snapshot. AdminAuthService compares its password and
+ * authorization versions with the active database row on login and every
+ * read, including non-sliding reads. The index is for prompt cleanup only.
  *
  * The token is stored hashed, exactly as on the storefront: a Redis dump must
  * not be replayable.
@@ -32,6 +26,7 @@ export interface AdminSession {
   isSuper: boolean;
   permissions: string[];
   passwordVersion: number;
+  authorizationVersion?: number;
   createdAt: number;
   /**
    * 「记住登录状态」: the session lives `REMEMBERED_ADMIN_SESSION_TTL_MS` idle
@@ -57,8 +52,7 @@ export const REMEMBERED_ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * The per-admin index outlives the longest session it can list, whichever
  * kind slid it last: an eight-hour session sliding the index to 32 h must not
- * let it expire under an idle remembered one, which would then survive a
- * password change.
+ * let it expire under an idle remembered one before cleanup can reach it.
  */
 const INDEX_TTL_MS = REMEMBERED_ADMIN_SESSION_TTL_MS * 4;
 
@@ -78,6 +72,7 @@ export interface AdminSessionStore {
   destroy(token: string): Promise<void>;
   /** Password change, account disable, "log out everywhere". */
   revokeAllForAdmin(adminId: number): Promise<number>;
+  revokeBefore(adminId: number, authorizationVersion: number): Promise<number>;
   countFor(adminId: number): Promise<number>;
 }
 
@@ -95,6 +90,26 @@ end
 return 0
 `;
 
+// SSCAN keeps individual scripts short. Only remove sessions older than the
+// committed version, so delayed cleanup cannot sign out a later login.
+const CLEAN = `
+local result=redis.call('SSCAN',KEYS[1],ARGV[1],'COUNT',64)
+local removed=0
+for _,hash in ipairs(result[2]) do
+ local key=ARGV[2]..hash
+ local raw=redis.call('GET',key)
+ local stale=not raw or ARGV[3]=='all'
+ if not stale then
+  local ok,row=pcall(cjson.decode,raw)
+  stale=not ok or type(row)~='table' or (tonumber(row.authorizationVersion) or 1)<tonumber(ARGV[3])
+ end
+ if stale then
+  removed=removed+redis.call('DEL',key)
+  redis.call('SREM',KEYS[1],hash)
+ end
+end
+return {result[1],removed}
+`;
 export function createAdminSessionStore(options: AdminSessionStoreOptions): AdminSessionStore {
   const { redis, ttlMs = DEFAULT_ADMIN_SESSION_TTL_MS, keyPrefix = 'admin:sess:' } = options;
   const sessionKey = (token: string) => `${keyPrefix}${sha256Hex(token)}`;
@@ -102,18 +117,38 @@ export function createAdminSessionStore(options: AdminSessionStoreOptions): Admi
   const ttlOf = (session: Pick<AdminSession, 'remember'>) =>
     session.remember === true ? REMEMBERED_ADMIN_SESSION_TTL_MS : ttlMs;
 
+  async function clean(adminId: number, before: string) {
+    let cursor = '0',
+      count = 0;
+    do {
+      const [next, deleted] = (await redis.eval(
+        CLEAN,
+        1,
+        indexKey(adminId),
+        cursor,
+        keyPrefix,
+        before,
+      )) as [string, number];
+      cursor = next;
+      count += deleted;
+    } while (cursor !== '0');
+    return count;
+  }
   return {
     async create(session, nowMs) {
       const token = randomToken(40);
       const hashed = sha256Hex(token);
       const value: AdminSession = { ...session, createdAt: nowMs };
-      await redis
+      const writes = await redis
         .multi()
         .set(`${keyPrefix}${hashed}`, JSON.stringify(value), 'PX', ttlOf(session))
         .sadd(indexKey(session.adminId), hashed)
         // The index must outlive the longest possible sliding session.
         .pexpire(indexKey(session.adminId), Math.max(INDEX_TTL_MS, ttlMs * 4))
         .exec();
+      if (!writes || writes.some(([failure]) => failure !== null))
+        throw new Error('admin: session unavailable');
+
       return token;
     },
 
@@ -132,7 +167,7 @@ export function createAdminSessionStore(options: AdminSessionStoreOptions): Admi
       // Sliding expiry: an admin who keeps working never gets logged out — and
       // the index slides with the session, so a revoke always reaches it.
       const lifetime = ttlOf(session);
-      await redis.eval(
+      const live = await redis.eval(
         SLIDE_LUA,
         2,
         key,
@@ -141,6 +176,7 @@ export function createAdminSessionStore(options: AdminSessionStoreOptions): Admi
         String(lifetime),
         String(Math.max(INDEX_TTL_MS, ttlMs * 4)),
       );
+      if (live !== 1) return null;
       return { ...session, sessionId: sha256Hex(token).slice(0, 16), ttlMs: lifetime };
     },
 
@@ -169,15 +205,8 @@ export function createAdminSessionStore(options: AdminSessionStoreOptions): Admi
       }
     },
 
-    async revokeAllForAdmin(adminId) {
-      const index = indexKey(adminId);
-      const hashes = await redis.smembers(index);
-      if (hashes.length > 0) {
-        await redis.del(...hashes.map((h) => `${keyPrefix}${h}`));
-      }
-      await redis.del(index);
-      return hashes.length;
-    },
+    revokeAllForAdmin: (adminId) => clean(adminId, 'all'),
+    revokeBefore: (adminId, version) => clean(adminId, String(version)),
 
     async countFor(adminId) {
       return redis.scard(indexKey(adminId));

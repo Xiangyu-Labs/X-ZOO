@@ -19,6 +19,8 @@ export const systemErrors = defineErrors({
    * Disabling, deleting or demoting yourself, or the last enabled super admin.
    * One code, because the answer is the same: somebody else has to do it.
    */
+  SYSTEM_ADMIN_SELF_PASSWORD: { status: 422, message: '修改本人密码请前往个人资料并验证当前密码' },
+  SYSTEM_EDIT_CONFLICT: { status: 409, message: '账号或身份已修改，请刷新后重新编辑' },
   SYSTEM_ADMIN_SELF_LOCKOUT: {
     status: 409,
     message: '不能停用或删除自己，也不能移除最后一个超级管理员',

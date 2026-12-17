@@ -48,6 +48,18 @@ function store() {
 }
 
 describe('revoking every session of an admin', () => {
+  it('reports only live sessions removed and keeps later generations', async () => {
+    const store = createAdminSessionStore({ redis: harness.redis });
+    const first = await store.create({ ...SESSION, authorizationVersion: 1 }, 0);
+    const second = await store.create({ ...SESSION, authorizationVersion: 2 }, 0);
+    await harness.redis.sadd('admin:sess:index:' + SESSION.adminId, 'expired');
+    expect(await store.revokeBefore(SESSION.adminId, 2)).toBe(1);
+    expect(await store.peek(first)).toBeNull();
+    expect(await store.peek(second)).not.toBeNull();
+    expect(await store.revokeBefore(SESSION.adminId, 2)).toBe(0);
+    expect(await store.revokeAllForAdmin(SESSION.adminId)).toBe(1);
+  });
+
   it('reaches a session inside its first four TTLs', async () => {
     const sessions = store();
     const token = await sessions.create(SESSION, 0);

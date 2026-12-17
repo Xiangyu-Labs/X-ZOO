@@ -132,6 +132,8 @@ export const systemAdminUpdate = defineRoute({
   errors: [
     'SYSTEM_ADMIN_NOT_FOUND',
     'SYSTEM_ADMIN_ACCOUNT_TAKEN',
+    'SYSTEM_ADMIN_SELF_PASSWORD',
+    'SYSTEM_EDIT_CONFLICT',
     'SYSTEM_ADMIN_SELF_LOCKOUT',
     'SYSTEM_ROLE_UNKNOWN',
     'SYSTEM_GRANT_EXCEEDS_OWN',
@@ -209,7 +211,7 @@ export const systemAdminResetPassword = defineRoute({
   params: adminParams,
   body: adminPasswordBody,
   response: passwordChangeResult,
-  errors: ['SYSTEM_ADMIN_NOT_FOUND', 'SYSTEM_GRANT_EXCEEDS_OWN'],
+  errors: ['SYSTEM_ADMIN_NOT_FOUND', 'SYSTEM_ADMIN_SELF_PASSWORD', 'SYSTEM_GRANT_EXCEEDS_OWN'],
   examples: [
     {
       name: 'reset',

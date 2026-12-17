@@ -30,6 +30,8 @@ export interface Actor {
   isSuper: boolean;
   /** Opaque session identifier, for logging and for revocation. */
   sessionId?: string;
+  authorizationVersion?: number | undefined;
+  passwordVersion?: number | undefined;
   /** Login name / nickname, only for the audit log. */
   display?: string;
   /** Set when an admin acts through an API token (agent, CLI) instead of the console. */

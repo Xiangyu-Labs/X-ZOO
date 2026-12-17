@@ -40,6 +40,11 @@ export const admins = pgTable(
      * "change password revokes everywhere" work without a session sweep.
      */
     passwordVersion: integer().notNull().default(1),
+    /** Console permissions are snapshots. Increment with each grant/status/password change. */
+    authorizationVersion: integer().notNull().default(1),
+    /** Optimistic edit sequence; unaffected by normal login events. */
+    editVersion: integer().notNull().default(1),
+
     name: varchar({ length: 64 }).notNull(),
     avatar: varchar({ length: 512 }),
     phone: varchar({ length: 32 }),
@@ -60,6 +65,7 @@ export const roles = pgTable(
     id: pk(),
     name: varchar({ length: 64 }).notNull(),
     remark: varchar({ length: 255 }),
+    editVersion: integer().notNull().default(1),
     status: smallint().notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

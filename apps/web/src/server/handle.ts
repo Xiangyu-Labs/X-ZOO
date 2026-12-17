@@ -451,6 +451,8 @@ export function handle<
           permissions: session.permissions,
           isSuper: session.isSuper,
           sessionId: session.sessionId,
+          authorizationVersion: session.authorizationVersion,
+          passwordVersion: session.passwordVersion,
           display: session.account,
         };
       } else if (anyRoute.auth === 'admin-optional') {
@@ -464,6 +466,8 @@ export function handle<
               permissions: session.permissions,
               isSuper: session.isSuper,
               sessionId: session.sessionId,
+              authorizationVersion: session.authorizationVersion,
+              passwordVersion: session.passwordVersion,
               display: session.account,
             };
           }

@@ -15,11 +15,17 @@ import { requireAdminId } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { isUniqueViolation } from '../kernel/pg-errors';
 import { fromId, toId } from '../kernel/ids';
-import { createAdminSessionStore } from '../auth/admin-session.store';
+import type { DbOrTx } from '@shop/db';
 import * as authAdminRepo from '../auth/admin.repo';
 import { DEFAULT_BCRYPT_COST, hashPassword, verifyPassword } from '../auth/password';
 import { effectivePermissions } from '../auth/rbac';
-import { assertMayManageAdmin, assertRolesWithinOwnGrants } from './grant-guard';
+import {
+  authority,
+  cleanup,
+  invalidate,
+  assertMayManageAdmin,
+  assertRolesWithinOwnGrants,
+} from './grant-guard';
 import * as repo from './system.repo';
 
 /**
@@ -28,10 +34,8 @@ import * as repo from './system.repo';
  * Three rules, and they are the only reason this file is longer than a CRUD
  * wrapper:
  *
- * 1. **A password change always ends every session of that account.** Bumping
- *    `password_version` alone leaves a live cookie working until something reads
- *    the database, and nothing on the hot path does — the session carries the
- *    permissions. So both: bump the version *and* drop the sessions.
+ * 1. A password or grant change advances the version checked on every
+ *    authenticated request; removing old keys is a retryable optimization.
  * 2. **Disabling an account ends its sessions too.** Otherwise "停用" means
  *    "cannot log in again", which is not what an operator switching off a
  *    departing colleague means by it.
@@ -50,16 +54,13 @@ export function configureAdminPasswords(options: { bcryptCost: number }): void {
   bcryptCost = options.bcryptCost;
 }
 
-function sessions(ctx: Ctx): ReturnType<typeof createAdminSessionStore> {
-  return createAdminSessionStore({ redis: ctx.redis });
-}
-
 function toListItem(
   row: repo.AdminListRow,
   roles: Array<{ id: number; name: string }>,
 ): AdminListItem {
   return {
     id: toId(row.id),
+    editVersion: row.editVersion,
     account: row.account,
     name: row.name,
     avatar: row.avatar,
@@ -110,8 +111,11 @@ export async function adminDetail(ctx: Ctx, params: { id: string }): Promise<Adm
 }
 
 /** Rejects unknown role ids up front: a 422 is kinder than a foreign-key 500. */
-async function assertRolesExist(ctx: Ctx, roleIds: readonly string[]): Promise<number[]> {
-  const ids = roleIds.map(fromId);
+async function assertRolesExist(
+  ctx: { db: DbOrTx },
+  roleIds: readonly string[],
+): Promise<number[]> {
+  const ids = [...new Set(roleIds.map(fromId))];
   if (ids.length === 0) return [];
   const known = await repo.existingRoleIds(ctx.db, ids);
   const missing = ids.filter((id) => !known.has(id));
@@ -123,16 +127,17 @@ async function assertRolesExist(ctx: Ctx, roleIds: readonly string[]): Promise<n
 
 export async function adminCreate(ctx: Ctx, body: AdminForm): Promise<AdminMutationResult> {
   if (!body.password) throw new DomainError('SYSTEM_ADMIN_PASSWORD_REQUIRED');
-  const roleIds = await assertRolesExist(ctx, body.roleIds);
-  await assertRolesWithinOwnGrants(ctx, roleIds);
-  if (await repo.accountTaken(ctx.db, body.account)) {
-    throw new DomainError('SYSTEM_ADMIN_ACCOUNT_TAKEN');
-  }
-
   const now = ctx.clock.now();
   const passwordHash = await hashPassword(body.password, bcryptCost);
 
   const id = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const roleIds = await assertRolesExist(auth, body.roleIds);
+    await assertRolesWithinOwnGrants(auth, roleIds);
+    if (await repo.accountTaken(tx, body.account)) {
+      throw new DomainError('SYSTEM_ADMIN_ACCOUNT_TAKEN');
+    }
+
     // The unique index is the authority; the check above only buys a nicer message.
     let newId: number;
     try {
@@ -163,64 +168,61 @@ export async function adminUpdate(
 ): Promise<AdminMutationResult> {
   const id = fromId(params.id);
   const callerId = requireAdminId(ctx);
-  const existing = await repo.findAdmin(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
-  await assertMayManageAdmin(ctx, existing);
 
-  const roleIds = await assertRolesExist(ctx, body.roleIds);
-  await assertRolesWithinOwnGrants(ctx, roleIds);
-  if (await repo.accountTaken(ctx.db, body.account, id)) {
-    throw new DomainError('SYSTEM_ADMIN_ACCOUNT_TAKEN');
-  }
-
-  const disabling = existing.status === 1 && !body.enabled;
-  if (disabling) await assertMayDisable(ctx, { id, callerId, isSuper: existing.isSuper });
-
-  const now = ctx.clock.now();
+  if (callerId === id && body.password) throw new DomainError('SYSTEM_ADMIN_SELF_PASSWORD');
   const passwordHash = body.password ? await hashPassword(body.password, bcryptCost) : null;
-
-  await ctx.withTx(async (tx) => {
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const existing = await repo.findAdmin(tx, id);
+    if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    await assertMayManageAdmin(auth, existing);
+    const roleIds = await assertRolesExist(auth, body.roleIds);
+    await assertRolesWithinOwnGrants(auth, roleIds);
+    const currentRoles = await repo.roleIdsOfAdmin(tx, id);
+    const changedRoles =
+      currentRoles.length !== roleIds.length || currentRoles.some((old) => !roleIds.includes(old));
+    const changedStatus = (existing.status === 1) !== body.enabled;
+    const changedLogin = body.account !== existing.account;
+    // Legacy profile-only requests are still accepted. A stale form must never
+    // change privileges, revive a disabled account or replace a login name.
+    if (
+      body.expectedVersion !== undefined
+        ? existing.editVersion !== body.expectedVersion
+        : changedRoles || changedStatus || changedLogin
+    )
+      throw new DomainError('SYSTEM_EDIT_CONFLICT');
+    if (await repo.accountTaken(tx, body.account, id))
+      throw new DomainError('SYSTEM_ADMIN_ACCOUNT_TAKEN');
+    if (changedStatus && !body.enabled)
+      await assertMayDisable(auth, { id, callerId, isSuper: existing.isSuper });
+    const now = ctx.clock.now();
     try {
-      await repo.updateAdminProfile(
+      const updated = await repo.updateAdminProfile(
         tx,
         id,
         {
-          account: body.account,
+          ...(changedLogin ? { account: body.account } : {}),
           name: body.name,
           phone: body.phone ?? null,
           ...(body.avatar === undefined ? {} : { avatar: body.avatar }),
-          status: body.enabled ? 1 : 0,
+          ...(changedStatus ? { status: body.enabled ? 1 : 0 } : {}),
         },
         now,
       );
+      if (!updated.won) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
     } catch (error) {
       if (isUniqueViolation(error)) throw new DomainError('SYSTEM_ADMIN_ACCOUNT_TAKEN');
       throw error;
     }
-    await authAdminRepo.setAdminRoles(tx, id, roleIds);
-    if (passwordHash) await authAdminRepo.setPassword(tx, id, { hash: passwordHash, now });
+    if (changedRoles) await authAdminRepo.setAdminRoles(tx, id, roleIds);
+    if (passwordHash && !(await authAdminRepo.setPassword(tx, id, { hash: passwordHash, now })))
+      throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    return changedStatus || changedRoles || changedLogin || passwordHash
+      ? invalidate(tx, ctx, [id])
+      : [];
   });
-
-  // After the commit: revoking a session for a transaction that then rolls back
-  // would log somebody out for nothing.
-  const revokedSessions =
-    passwordHash || disabling || roleIdsChanged(existing, roleIds)
-      ? await sessions(ctx).revokeAllForAdmin(id)
-      : 0;
-
+  const revokedSessions = await cleanup(ctx, versions);
   return { admin: await loadListItem(ctx, id), revokedSessions };
-}
-
-/**
- * Role grants are cached in the session, so a grant change must end the
- * sessions that hold the stale list — otherwise removing a permission does
- * nothing until the admin happens to log out.
- */
-function roleIdsChanged(_existing: repo.AdminListRow, _roleIds: readonly number[]): boolean {
-  // Cheap and correct: any edit that reaches `setAdminRoles` rewrites the grant
-  // set, so treat every update as a grant change rather than diffing two lists
-  // and getting it subtly wrong.
-  return true;
 }
 
 export async function adminSetStatus(
@@ -228,24 +230,24 @@ export async function adminSetStatus(
   params: { id: string },
   body: AdminStatusBody,
 ): Promise<AdminMutationResult> {
-  const id = fromId(params.id);
-  const callerId = requireAdminId(ctx);
-  const existing = await repo.findAdmin(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
-  await assertMayManageAdmin(ctx, existing);
-
-  const to = body.enabled ? 1 : 0;
-  if (!body.enabled) await assertMayDisable(ctx, { id, callerId, isSuper: existing.isSuper });
-
-  const { won } = await repo.setAdminStatus(ctx.db, {
-    id,
-    from: to === 1 ? 0 : 1,
-    to,
-    now: ctx.clock.now(),
+  const id = fromId(params.id),
+    callerId = requireAdminId(ctx);
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const existing = await repo.findAdmin(tx, id);
+    if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    await assertMayManageAdmin(auth, existing);
+    const to = body.enabled ? 1 : 0;
+    if (!body.enabled) await assertMayDisable(auth, { id, callerId, isSuper: existing.isSuper });
+    const { won } = await repo.setAdminStatus(tx, {
+      id,
+      from: to === 1 ? 0 : 1,
+      to,
+      now: ctx.clock.now(),
+    });
+    return won ? invalidate(tx, ctx, [id]) : [];
   });
-
-  // Only the caller that actually flipped the row may claim the revocations.
-  const revokedSessions = won && to === 0 ? await sessions(ctx).revokeAllForAdmin(id) : 0;
+  const revokedSessions = await cleanup(ctx, versions);
   return { admin: await loadListItem(ctx, id), revokedSessions };
 }
 
@@ -255,36 +257,40 @@ export async function adminResetPassword(
   body: AdminPasswordBody,
 ): Promise<PasswordChangeResult> {
   const id = fromId(params.id);
-  const existing = await repo.findAdmin(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
-  await assertMayManageAdmin(ctx, existing);
-
+  if (requireAdminId(ctx) === id) throw new DomainError('SYSTEM_ADMIN_SELF_PASSWORD');
   const hash = await hashPassword(body.password, bcryptCost);
-  await authAdminRepo.setPassword(ctx.db, id, { hash, now: ctx.clock.now() });
-  const revokedSessions = await sessions(ctx).revokeAllForAdmin(id);
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const existing = await repo.findAdmin(tx, id);
+    if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    await assertMayManageAdmin(auth, existing);
+    if (!(await authAdminRepo.setPassword(tx, id, { hash, now: ctx.clock.now() })))
+      throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    return invalidate(tx, ctx, [id]);
+  });
+  const revokedSessions = await cleanup(ctx, versions);
   ctx.logger.info({ adminId: id, revokedSessions }, 'admin password reset by operator');
   return { revokedSessions };
 }
 
 export async function adminDelete(ctx: Ctx, params: { id: string }): Promise<void> {
-  const id = fromId(params.id);
-  const callerId = requireAdminId(ctx);
-  const existing = await repo.findAdmin(ctx.db, id);
-  if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
-  await assertMayManageAdmin(ctx, existing);
-  await assertMayDisable(ctx, { id, callerId, isSuper: existing.isSuper });
-
-  const { won } = await repo.softDeleteAdmin(ctx.db, { id, now: ctx.clock.now() });
-  if (!won) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
-  await sessions(ctx).revokeAllForAdmin(id);
+  const id = fromId(params.id),
+    callerId = requireAdminId(ctx);
+  const versions = await ctx.withTx(async (tx) => {
+    const auth = await authority(ctx, tx);
+    const existing = await repo.findAdmin(tx, id);
+    if (!existing) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    await assertMayManageAdmin(auth, existing);
+    await assertMayDisable(auth, { id, callerId, isSuper: existing.isSuper });
+    const { won } = await repo.softDeleteAdmin(tx, { id, now: ctx.clock.now() });
+    if (!won) throw new DomainError('SYSTEM_ADMIN_NOT_FOUND');
+    return invalidate(tx, ctx, [id]);
+  });
+  await cleanup(ctx, versions);
 }
 
-/**
- * The lock-out guard. Not a database constraint because "the last enabled super
- * admin" is a statement about a set, and the set is small enough to count.
- */
 async function assertMayDisable(
-  ctx: Ctx,
+  ctx: { db: DbOrTx },
   args: { id: number; callerId: number; isSuper: boolean },
 ): Promise<void> {
   if (args.id === args.callerId) throw new DomainError('SYSTEM_ADMIN_SELF_LOCKOUT');
@@ -318,16 +324,20 @@ export async function profileGet(ctx: Ctx): Promise<AdminSelfProfile> {
 
 export async function profileUpdate(ctx: Ctx, body: ProfileForm): Promise<AdminSelfProfile> {
   const id = requireAdminId(ctx);
-  await repo.updateAdminProfile(
-    ctx.db,
-    id,
-    {
-      name: body.name,
-      phone: body.phone ?? null,
-      ...(body.avatar === undefined ? {} : { avatar: body.avatar }),
-    },
-    ctx.clock.now(),
-  );
+  await ctx.withTx(async (tx) => {
+    await authority(ctx, tx);
+    const { won } = await repo.updateAdminProfile(
+      tx,
+      id,
+      {
+        name: body.name,
+        phone: body.phone ?? null,
+        ...(body.avatar === undefined ? {} : { avatar: body.avatar }),
+      },
+      ctx.clock.now(),
+    );
+    if (!won) throw new DomainError('AUTH_SESSION_EXPIRED');
+  });
   return profileGet(ctx);
 }
 
@@ -355,8 +365,19 @@ export async function profileChangePassword(
   if (!verified.ok) throw new DomainError('SYSTEM_PASSWORD_MISMATCH');
 
   const hash = await hashPassword(body.newPassword, bcryptCost);
-  await authAdminRepo.setPassword(ctx.db, id, { hash, now: ctx.clock.now() });
-  const revokedSessions = await sessions(ctx).revokeAllForAdmin(id);
+  const versions = await ctx.withTx(async (tx) => {
+    await authority(ctx, tx);
+    if (
+      !(await authAdminRepo.setPassword(tx, id, {
+        hash,
+        now: ctx.clock.now(),
+        expectedVersion: row.passwordVersion,
+      }))
+    )
+      throw new DomainError('AUTH_SESSION_EXPIRED');
+    return invalidate(tx, ctx, [id]);
+  });
+  const revokedSessions = await cleanup(ctx, versions);
   ctx.logger.info({ adminId: id, revokedSessions }, 'admin changed own password');
   return { revokedSessions };
 }

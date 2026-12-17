@@ -344,6 +344,13 @@
       "when": 1797496133242,
       "tag": "0048_durable_view_folds",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797496459639,
+      "tag": "0049_admin_authority_versions",
+      "breakpoints": true
     }
   ]
 }

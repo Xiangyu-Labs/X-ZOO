@@ -10,6 +10,7 @@ export interface AdminRow {
   passwordHash: string;
   passwordAlgo: string;
   passwordVersion: number;
+  authorizationVersion: number;
   name: string;
   avatar: string | null;
   isSuper: boolean;
@@ -29,6 +30,7 @@ export async function findByAccount(db: DbOrTx, account: string): Promise<AdminR
       passwordHash: admins.passwordHash,
       passwordAlgo: admins.passwordAlgo,
       passwordVersion: admins.passwordVersion,
+      authorizationVersion: admins.authorizationVersion,
       name: admins.name,
       avatar: admins.avatar,
       isSuper: admins.isSuper,
@@ -48,6 +50,7 @@ export async function findById(db: DbOrTx, id: number): Promise<AdminRow | null>
       passwordHash: admins.passwordHash,
       passwordAlgo: admins.passwordAlgo,
       passwordVersion: admins.passwordVersion,
+      authorizationVersion: admins.authorizationVersion,
       name: admins.name,
       avatar: admins.avatar,
       isSuper: admins.isSuper,
@@ -60,6 +63,20 @@ export async function findById(db: DbOrTx, id: number): Promise<AdminRow | null>
 }
 
 /** Union of the atoms every role of this admin grants. */
+export async function sessionState(db: DbOrTx, id: number) {
+  const [row] = await db
+    .select({
+      passwordVersion: admins.passwordVersion,
+      authorizationVersion: admins.authorizationVersion,
+      account: admins.account,
+      isSuper: admins.isSuper,
+      name: admins.name,
+      avatar: admins.avatar,
+    })
+    .from(admins)
+    .where(and(eq(admins.id, id), eq(admins.status, 1), sql`${admins.deletedAt} is null`));
+  return row ?? null;
+}
 export async function loadPermissions(db: DbOrTx, adminId: number): Promise<string[]> {
   const rows = await db
     .selectDistinct({ permission: rolePermissions.permission })
@@ -98,7 +115,7 @@ export async function upgradePasswordHash(
 export async function setPassword(
   db: DbOrTx,
   adminId: number,
-  input: { hash: string; now: Date },
+  input: { hash: string; now: Date; expectedVersion?: number },
 ): Promise<number> {
   const result = await db
     .update(admins)
@@ -108,7 +125,15 @@ export async function setPassword(
       passwordVersion: sql`${admins.passwordVersion} + 1`,
       updatedAt: input.now,
     })
-    .where(eq(admins.id, adminId));
+    .where(
+      and(
+        eq(admins.id, adminId),
+        sql`${admins.deletedAt} is null`,
+        input.expectedVersion === undefined
+          ? undefined
+          : and(eq(admins.status, 1), eq(admins.passwordVersion, input.expectedVersion)),
+      ),
+    );
   return (result as { rowCount?: number | null }).rowCount ?? 0;
 }
 
