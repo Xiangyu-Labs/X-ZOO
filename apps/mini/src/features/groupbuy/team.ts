@@ -28,7 +28,7 @@ export function teamPhase(
     case 'cancelled':
       return 'cancelled';
     case 'failed':
-      return view.me?.status === 'refunded' ? 'refunded' : 'failed';
+      return view.me?.payment?.refunded ? 'refunded' : 'failed';
     case 'forming':
       return nowMs >= Date.parse(view.expiresAt) || view.seatsLeft === 0 ? 'settling' : 'open';
   }
@@ -46,9 +46,29 @@ export function teamHeadline(
   view: Pick<TeamView, 'seatsTotal' | 'seatsLeft' | 'me' | 'price'>,
   phase: TeamPhase,
 ): TeamHeadline {
-  const paidMember = view.me?.paid === true;
-  // A ¥0 team (a free trial): nothing was charged, so nothing is refunded either.
-  const free = Number(view.price) <= 0;
+  const me = view.me;
+  const payment = me?.payment;
+  const paidMember = me?.status === 'joined' && me.paid;
+  const free = payment?.paidAmount === '0.00';
+  if (me?.status === 'cancelled') return { title: '未参团', note: '你的订单已取消', tone: 'muted' };
+  if (me && payment?.refunded && phase !== 'refunded')
+    return {
+      title: free ? '订单已关闭' : '已退款',
+      note: free ? '没有产生扣款' : '款项已原路退回，请留意到账',
+      tone: 'muted',
+    };
+  if (me?.status === 'refunded' && !payment?.refunded)
+    return {
+      title: '你已退出本团',
+      note: free
+        ? '没有产生扣款'
+        : payment?.partial
+          ? '已部分退款，剩余进度请查看订单'
+          : '退款进度请查看订单',
+      tone: 'muted',
+    };
+  if (phase === 'full' && me && !paidMember)
+    return { title: '拼团已满', note: '你未占到席位，请查看订单状态', tone: 'muted' };
   switch (phase) {
     case 'open':
       return {
@@ -67,7 +87,7 @@ export function teamHeadline(
     case 'full':
       return {
         title: '拼团成功',
-        note: view.me ? '商家将尽快为你发货' : `${view.seatsTotal} 人已成团`,
+        note: paidMember ? '商家将尽快为你发货' : `${view.seatsTotal} 人已成团`,
         tone: 'success',
       };
     case 'failed':
@@ -108,6 +128,8 @@ export function teamActions(
   // A deleted order has no page left to open.
   const order: TeamAction[] = me?.orderVisible ? [{ kind: 'order', orderId: me.orderId }] : [];
   if (phase === 'open') {
+    if (me && (me.status !== 'joined' || me.payment?.refunded || !me.orderVisible))
+      return [...order, { kind: 'again' }];
     if (me && !me.paid) {
       const out: TeamAction[] = [{ kind: 'pay', orderId: me.orderId }];
       if (me.role === 'leader' && view.seatsTaken === 0) out.push({ kind: 'withdraw' });
@@ -145,10 +167,37 @@ export function inviteTitle(view: Pick<TeamView, 'title' | 'seatsLeft' | 'price'
 
 /** The status line on 我的拼团 for one of the shopper's teams. */
 export function myTeamStatus(
-  item: Pick<MyTeam, 'status' | 'memberStatus' | 'seatsTotal' | 'seatsTaken' | 'expiresAt'>,
+  item: Pick<
+    MyTeam,
+    'status' | 'memberStatus' | 'payment' | 'seatsTotal' | 'seatsTaken' | 'expiresAt'
+  >,
   nowMs: number,
 ): { text: string; tone: 'primary' | 'success' | 'default' } {
   if (item.memberStatus === 'cancelled') return { text: '未支付，已取消', tone: 'default' };
+  if (item.payment?.refunded)
+    return {
+      text:
+        item.payment.paidAmount === '0.00'
+          ? '订单已关闭'
+          : item.status === 'failed'
+            ? '未成团，已退款'
+            : '已退款',
+      tone: 'default',
+    };
+  if (item.memberStatus === 'refunded')
+    return {
+      text:
+        item.payment?.paidAmount === '0.00'
+          ? '已退出，未扣款'
+          : item.payment?.partial
+            ? '已退出，已部分退款'
+            : '已退出，退款待确认',
+      tone: 'default',
+    };
+  if (item.payment?.paidAmount === null && item.status !== 'forming')
+    return { text: '未支付，未参团', tone: 'default' };
+  if (item.payment?.paidAmount === '0.00' && item.status === 'failed')
+    return { text: '未成团，未扣款', tone: 'default' };
   switch (item.status) {
     case 'succeeded':
       return { text: '拼团成功', tone: 'success' };
@@ -156,7 +205,7 @@ export function myTeamStatus(
       return { text: '已取消', tone: 'default' };
     case 'failed':
       return {
-        text: item.memberStatus === 'refunded' ? '未成团，已退款' : '未成团，退款中',
+        text: '未成团，退款中',
         tone: 'default',
       };
     case 'forming': {

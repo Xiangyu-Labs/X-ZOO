@@ -57,7 +57,15 @@ describe('teamPhase', () => {
     ],
     [
       'refunded once the member is refunded',
-      view({ status: 'failed', me: { ...paidLeader, status: 'refunded', paid: false } }),
+      view({
+        status: 'failed',
+        me: {
+          ...paidLeader,
+          status: 'refunded',
+          paid: false,
+          payment: { paidAmount: '10.00', refunded: true, partial: false },
+        },
+      }),
       'refunded',
     ],
   ] as const)('%s', (_name, input, phase) => {
@@ -77,10 +85,24 @@ describe('teamHeadline', () => {
     expect(teamHeadline(view({ me: paidLeader }), 'failed').note).toContain('退款处理中');
     expect(teamHeadline(view(), 'refunded').title).toBe('拼团未成功，已退款');
     // A ¥0 team charged nothing: no refund to promise.
-    expect(teamHeadline(view({ price: '0.00', me: paidLeader }), 'failed').note).toBe(
-      '到时间未凑齐 2 人，订单已关闭，没有产生扣款',
-    );
-    expect(teamHeadline(view({ price: '0.00' }), 'refunded')).toMatchObject({
+    expect(
+      teamHeadline(
+        view({
+          price: '59.00',
+          me: { ...paidLeader, payment: { paidAmount: '0.00', refunded: false, partial: false } },
+        }),
+        'failed',
+      ).note,
+    ).toBe('到时间未凑齐 2 人，订单已关闭，没有产生扣款');
+    expect(
+      teamHeadline(
+        view({
+          price: '0.00',
+          me: { ...paidLeader, payment: { paidAmount: '0.00', refunded: true, partial: false } },
+        }),
+        'refunded',
+      ),
+    ).toMatchObject({
       title: '拼团未成功，订单已关闭',
       note: '没有产生扣款',
     });
@@ -88,6 +110,25 @@ describe('teamHeadline', () => {
 });
 
 describe('teamActions', () => {
+  it('does not offer payment or delivery to a losing seat, or claim a refund from a seat flag', () => {
+    const me = {
+      ...paidLeader,
+      status: 'refunded' as const,
+      paid: false,
+      payment: { paidAmount: '8.00', refunded: false, partial: false },
+    };
+    const losing = view({ status: 'succeeded', price: '0.00', me });
+    expect(teamHeadline(losing, 'full')).toMatchObject({
+      tone: 'muted',
+      note: '退款进度请查看订单',
+    });
+    expect(teamPhase({ ...losing, status: 'failed' }, NOW)).toBe('failed');
+    expect(teamActions(losing, 'open').map((a) => a.kind)).not.toContain('pay');
+    expect(teamHeadline(view({ me: { ...paidLeader, paid: false } }), 'full').title).toBe(
+      '拼团已满',
+    );
+  });
+
   it('offers 参团 to a visitor who may join', () => {
     expect(teamActions(view(), 'open')).toEqual([{ kind: 'join' }]);
   });
@@ -171,7 +212,15 @@ describe('myTeamStatus', () => {
     [{ ...item, expiresAt: EARLIER }, '结算中'],
     [{ ...item, status: 'succeeded' }, '拼团成功'],
     [{ ...item, status: 'failed' }, '未成团，退款中'],
-    [{ ...item, status: 'failed', memberStatus: 'refunded' }, '未成团，已退款'],
+    [
+      {
+        ...item,
+        status: 'failed',
+        memberStatus: 'refunded',
+        payment: { paidAmount: '30.00', refunded: true, partial: false },
+      },
+      '未成团，已退款',
+    ],
     [{ ...item, memberStatus: 'cancelled' }, '未支付，已取消'],
     [{ ...item, status: 'cancelled' }, '已取消'],
   ] as const)('%o → %s', (input, text) => {

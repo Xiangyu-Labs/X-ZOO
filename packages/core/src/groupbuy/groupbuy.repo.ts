@@ -910,21 +910,19 @@ export interface GroupRow extends GroupbuyGroup {
   activityDeletedAt: Date | null;
   leaderNickname: string | null;
   leaderAvatarUrl: string | null;
-  /** Members still in and paid. Below `seatsTaken` exactly when the team was faked. */
-  realMembers: number;
+  /** Null for old teams whose settlement provenance can no longer be proved. */
+  settlementVirtual: boolean | null;
 }
 
-/**
- * `real_members` is a correlated subquery rather than a stored column because
- * 虚拟成团 is the only thing that can make it differ from `seats_taken`, and a
- * stored "was this faked" flag would be one more thing to keep true. The
- * subquery cannot drift.
- */
-const realMembers = sql<number>`(select count(*)::int from groupbuy_members m
-                                  join orders o on o.id = m.order_id
-                                 where m.group_id = ${groupbuyGroups.id}
-                                   and m.status = 'joined'
-                                   and o.paid_at is not null)`.mapWith(Number);
+// Do not infer a historical fill from today's members: a paid member can
+// receive a full refund weeks after a real team filled. The settlement event
+// is immutable. Legacy ambiguous manual completions are left unknown.
+const settlementVirtual = sql<boolean | null>`(select case
+  when e.payload->>'virtual'='false' then false
+  when e.payload->>'virtual'='true' and e.payload->>'manual' is distinct from 'true' then true
+  else null end
+ from effects e where e.scope='groupbuy' and e.scope_id=${groupbuyGroups}.id::text
+ and e.event_type='groupbuy.settle' and e.payload->>'outcome'='succeeded')`;
 
 const groupSelection = {
   group: groupbuyGroups,
@@ -938,7 +936,7 @@ const groupSelection = {
   activityDeletedAt: groupbuyActivities.deletedAt,
   leaderNickname: users.nickname,
   leaderAvatarUrl: users.avatarUrl,
-  realMembers,
+  settlementVirtual,
 };
 
 function toGroupRow(row: {
@@ -953,7 +951,7 @@ function toGroupRow(row: {
   activityDeletedAt: Date | null;
   leaderNickname: string | null;
   leaderAvatarUrl: string | null;
-  realMembers: number;
+  settlementVirtual: boolean | null;
 }): GroupRow {
   const { group, ...rest } = row;
   return { ...group, ...rest };
@@ -1306,7 +1304,25 @@ export async function countJoinedMembers(db: DbOrTx, groupId: number): Promise<n
   return row?.value ?? 0;
 }
 
+const paymentFields = {
+  paidAmount: orders.paidAmount,
+  refundStatus: orders.refundStatus,
+  refundedAmount: orders.refundedAmount,
+};
+interface MyOrderFacts {
+  paidAmount: string | null;
+  refundStatus: string;
+  refundedAmount: string;
+}
+export function teamPayment(row: MyOrderFacts) {
+  return {
+    paidAmount: row.paidAmount,
+    refunded: row.refundStatus === 'refunded',
+    partial: row.refundStatus !== 'refunded' && Number(row.refundedAmount) > 0,
+  };
+}
 export interface MyGroupRow extends GroupbuyMember {
+  payment: ReturnType<typeof teamPayment>;
   activityId: number;
   activityTitle: string;
   activityImageUrl: string | null;
@@ -1344,6 +1360,7 @@ export async function listMyGroups(
       group: groupbuyGroups,
       activityTitle: groupbuyActivities.title,
       activityImageUrl: groupbuyActivities.imageUrl,
+      ...paymentFields,
       orderNo: orders.orderNo,
       orderStatus: orders.status,
     })
@@ -1370,6 +1387,7 @@ export async function listMyGroups(
       activityTitle: row.activityTitle,
       activityImageUrl: row.activityImageUrl,
       groupStatus: row.group.status,
+      payment: teamPayment(row),
       seatsTotal: row.group.seatsTotal,
       seatsTaken: row.group.seatsTaken,
       expiresAt: row.group.expiresAt,
@@ -1381,13 +1399,20 @@ export async function listMyGroups(
 }
 
 /** The order is still its owner's to open: not deleted by them, nor by an operator. */
-export async function isOrderVisibleToOwner(db: DbOrTx, orderId: number): Promise<boolean> {
+export async function visibleOrderPayment(db: DbOrTx, orderId: number, userId: number) {
   const [row] = await db
-    .select({ id: orders.id })
+    .select(paymentFields)
     .from(orders)
-    .where(and(eq(orders.id, orderId), isNull(orders.hiddenByUserAt), isNull(orders.deletedAt)))
+    .where(
+      and(
+        eq(orders.id, orderId),
+        eq(orders.userId, userId),
+        isNull(orders.hiddenByUserAt),
+        isNull(orders.deletedAt),
+      ),
+    )
     .limit(1);
-  return row !== undefined;
+  return row ? teamPayment(row) : undefined;
 }
 
 /**
@@ -1482,6 +1507,9 @@ export interface ActivityStatRow {
   paidMembers: number;
   paidAmount: string;
   refundedMembers: number;
+  partialRefundMembers: number;
+  pendingRefundMembers: number;
+  releasedMembers: number;
 }
 
 /**
@@ -1529,6 +1557,13 @@ export async function statistics(
                      paidOnly ? sql` and o.paid_at is not null` : sql``
                    }${from}${to})`.mapWith(Number);
 
+  // The order rollup changes only on confirmed receipts. Count each order
+  // once even if several requests or payment retries were needed.
+  const refundCount = (filter: SQL) =>
+    sql<number>`(select count(*)::int
+    from groupbuy_members m join groupbuy_groups g on g.id=m.group_id
+    join orders o on o.id=m.order_id where g.activity_id=${outerId}
+      and o.paid_at is not null and o.paid_amount>0 and (${filter})${from}${to})`.mapWith(Number);
   const paidAmount = sql<string>`(select coalesce(sum(o.payable_amount), 0)::numeric(12,2)
                                     from groupbuy_members m
                                     join groupbuy_groups g on g.id = m.group_id
@@ -1547,7 +1582,14 @@ export async function statistics(
     failedGroups: groupCount('failed'),
     paidMembers: memberCount('joined', true),
     paidAmount,
-    refundedMembers: memberCount('refunded', false),
+    releasedMembers: memberCount('refunded', false),
+    refundedMembers: refundCount(
+      sql`o.refund_status='refunded' and o.refunded_amount>=o.paid_amount`,
+    ),
+    partialRefundMembers: refundCount(sql`o.refunded_amount>0 and o.refunded_amount<o.paid_amount`),
+    pendingRefundMembers: refundCount(
+      sql`o.refunded_amount=0 and (m.status='refunded' or g.status='failed' or o.refund_status='requested')`,
+    ),
   };
 
   const direction = args.sortOrder === 'asc' ? asc : desc;
@@ -1562,7 +1604,11 @@ export async function statistics(
     .select(selection)
     .from(groupbuyActivities)
     .where(where)
-    .orderBy(orderColumn ? direction(orderColumn) : desc(groupbuyActivities.id))
+    .orderBy(
+      ...(orderColumn
+        ? [direction(orderColumn), direction(groupbuyActivities.id)]
+        : [desc(groupbuyActivities.id)]),
+    )
     .limit(args.limit)
     .offset(args.offset);
 

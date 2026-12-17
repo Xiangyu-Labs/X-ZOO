@@ -225,6 +225,7 @@ export const groupbuyGroupListItem = z.object({
   failedAt: instant.nullable(),
   /** `true` when the group reached `succeeded` with fewer real buyers than seats. */
   virtuallyFilled: z.boolean(),
+  settlementKnown: z.boolean().optional(),
   createdAt: instant,
 });
 export type GroupbuyGroupListItem = z.infer<typeof groupbuyGroupListItem>;
@@ -269,6 +270,9 @@ export const groupbuyActivityStat = z.object({
   /** Sum of `orders.payable_amount` over those members' orders. */
   paidAmount: money,
   refundedMembers: z.number().int().min(0),
+  partialRefundMembers: z.number().int().min(0).optional(),
+  pendingRefundMembers: z.number().int().min(0).optional(),
+  releasedMembers: z.number().int().min(0).optional(),
 });
 export type GroupbuyActivityStat = z.infer<typeof groupbuyActivityStat>;
 
@@ -397,6 +401,12 @@ export type GroupbuyOpenGroup = z.infer<typeof groupbuyOpenGroup>;
 export const pagedGroupbuyOpenGroups = paged(groupbuyOpenGroup);
 
 /** 拼团状态页. Everything the buyer's group card needs, in one read. */
+/** Returned only for the caller's own order, never on public member entries. */
+const teamPayment = z.object({
+  paidAmount: money.nullable(),
+  refunded: z.boolean(),
+  partial: z.boolean(),
+});
 export const groupbuyGroupView = z.object({
   groupId: id,
   activityId: id,
@@ -435,6 +445,7 @@ export const groupbuyGroupView = z.object({
       paid: z.boolean(),
       /** `false` once the caller deleted the order: there is nothing left to open. */
       orderVisible: z.boolean(),
+      payment: teamPayment.optional(),
     })
     .nullable(),
   /** Whether the caller may still join. `false` for a member, a full team, a dead team. */
@@ -458,6 +469,7 @@ export const myGroupbuyItem = z.object({
   orderId: id,
   /** 删除订单 (`order.hide`) would be accepted now: finished, no after-sales in progress. */
   orderDeletable: z.boolean(),
+  payment: teamPayment.optional(),
   seatsTotal: z.number().int().min(2),
   seatsTaken: z.number().int().min(0),
   expiresAt: instant,

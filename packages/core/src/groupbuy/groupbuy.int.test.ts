@@ -1024,6 +1024,10 @@ describe('refunding a paid order', () => {
 
     await refund(joined.orderId);
 
+    const detail = await service.adminGroupDetail(asAdmin(['groupbuy:group:read']), {
+      id: String(opened.groupId),
+    });
+    expect(detail).toMatchObject({ virtuallyFilled: false, settlementKnown: true });
     // `groupbuy_groups_succeeded_is_full` says a completed group is exactly
     // full, and it is true: the team did complete. Freeing the seat would abort
     // the whole transaction on a CHECK violation.
@@ -1295,6 +1299,11 @@ describe('the system refund for a failed team', () => {
     await driveRefundEffects(orderIds);
     await driveRefundEffects(orderIds);
 
+    const stats = await service.adminStatistics(asAdmin(['groupbuy:activity:read']), {
+      page: 1,
+      pageSize: 20,
+    });
+    expect(stats.items[0]).toMatchObject({ pendingRefundMembers: 2, refundedMembers: 0 });
     expect(await refundsFor(ghost.orderId)).toHaveLength(0);
     for (const orderId of [leader.orderId, joiner.orderId]) {
       const rows = await refundsFor(orderId);
@@ -1981,6 +1990,25 @@ describe('the admin surface', () => {
       const kept = await edit(fixture, { activity: 10, sku: 10, expected: 10 }, 'ended');
       expect(kept.status).toBe('ended');
     });
+  });
+
+  it('keeps tied statistics pages disjoint in both directions', async () => {
+    const admin = asAdmin(['groupbuy:activity:read']);
+    const ids: number[] = [];
+    for (let n = 0; n < 5; n++) ids.push((await makeActivity({})).activityId);
+    for (const sortOrder of ['asc', 'desc'] as const) {
+      const actual: number[] = [];
+      for (let page = 1; page <= 3; page++) {
+        const result = await service.adminStatistics(admin, {
+          sortOrder,
+          sortBy: 'paidAmount',
+          page,
+          pageSize: 2,
+        });
+        actual.push(...result.items.map((row) => Number(row.activityId)));
+      }
+      expect(actual).toEqual(sortOrder === 'asc' ? ids : [...ids].reverse());
+    }
   });
 
   it('reports what a campaign did', async () => {

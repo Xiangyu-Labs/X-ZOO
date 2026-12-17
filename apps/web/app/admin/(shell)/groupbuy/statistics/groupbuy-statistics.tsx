@@ -110,12 +110,12 @@ export function GroupbuyStatisticsPage() {
             showSorterTooltip: false,
           },
           moneyColumn<GroupbuyActivityStat>({
-            title: '支付金额',
+            title: '在团应付金额',
             dataIndex: 'paidAmount',
             sortable: true,
           }),
           {
-            title: '退款人数',
+            title: '已全额退款',
             key: 'refundedMembers',
             width: 110,
             align: 'right',
@@ -125,6 +125,27 @@ export function GroupbuyStatisticsPage() {
               ) : (
                 <Typography.Text type="warning">{row.refundedMembers}</Typography.Text>
               ),
+          },
+          {
+            title: '部分退款',
+            dataIndex: 'partialRefundMembers',
+            key: 'partialRefundMembers',
+            align: 'right',
+            width: 110,
+          },
+          {
+            title: '待退款',
+            dataIndex: 'pendingRefundMembers',
+            key: 'pendingRefundMembers',
+            align: 'right',
+            width: 110,
+          },
+          {
+            title: '付后退出',
+            dataIndex: 'releasedMembers',
+            key: 'releasedMembers',
+            align: 'right',
+            width: 110,
           },
           textColumn<GroupbuyActivityStat>({ title: '活动 ID', dataIndex: 'activityId' }),
         ]}

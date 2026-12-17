@@ -307,6 +307,9 @@ export async function adminStatistics(
       paidMembers: row.paidMembers,
       paidAmount: row.paidAmount,
       refundedMembers: row.refundedMembers,
+      releasedMembers: row.releasedMembers,
+      partialRefundMembers: row.partialRefundMembers,
+      pendingRefundMembers: row.pendingRefundMembers,
     })),
     total,
     page: query.page,
@@ -383,7 +386,7 @@ export async function adminGroupComplete(
       scope: 'groupbuy',
       scopeId: String(id),
       eventType: 'groupbuy.settle',
-      payload: { groupId: String(id), outcome: 'succeeded', virtual: true, manual: true },
+      payload: { groupId: String(id), outcome: 'succeeded', virtual: false, manual: true },
     });
     ctx.logger.info(
       { groupId: id, adminId: ctx.actor.id, reason: body.reason ?? null },
@@ -709,6 +712,7 @@ export async function myGroups(
       status: row.groupStatus,
       role: row.role,
       memberStatus: row.status,
+      payment: row.payment,
       orderId: toId(row.orderId),
       orderDeletable: deletable.has(row.orderId),
       seatsTotal: row.seatsTotal,
@@ -768,7 +772,11 @@ async function buildGroupView(ctx: Ctx, groupId: number): Promise<GroupbuyGroupV
   const paid = await repo.listPaidMembers(ctx.db, groupId);
   const userId = ctx.actor.kind === 'user' ? ctx.actor.id : null;
   const mine = userId === null ? null : await repo.findMember(ctx.db, { groupId, userId });
-  const orderVisible = mine !== null && (await repo.isOrderVisibleToOwner(ctx.db, mine.orderId));
+  const payment =
+    mine && userId !== null
+      ? await repo.visibleOrderPayment(ctx.db, mine.orderId, userId)
+      : undefined;
+  const orderVisible = payment !== undefined;
 
   return {
     groupId: toId(groupId),
@@ -803,6 +811,7 @@ async function buildGroupView(ctx: Ctx, groupId: number): Promise<GroupbuyGroupV
             orderId: toId(mine.orderId),
             paid: paid.some((member) => member.id === mine.id),
             orderVisible,
+            ...(payment ? { payment } : {}),
           },
     // The team's own clock, not the activity's 结束时间, decides (#109); a paused or
     // deleted activity still refuses, as the order does.
@@ -974,7 +983,8 @@ function toGroupListItem(row: repo.GroupRow): GroupbuyGroupListItem {
     expiresAt: row.expiresAt.toISOString(),
     succeededAt: row.succeededAt?.toISOString() ?? null,
     failedAt: row.failedAt?.toISOString() ?? null,
-    virtuallyFilled: wasVirtuallyFilled(row, row.realMembers),
+    virtuallyFilled: wasVirtuallyFilled(row, row.settlementVirtual),
+    settlementKnown: row.status !== 'succeeded' || row.settlementVirtual !== null,
     createdAt: row.createdAt.toISOString(),
   };
 }

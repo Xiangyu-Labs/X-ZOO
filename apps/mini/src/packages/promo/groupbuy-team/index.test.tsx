@@ -233,7 +233,14 @@ describe('拼团进度', () => {
       view({
         status: 'failed',
         members: [],
-        me: { role: 'leader', status: 'refunded', orderId: '70', paid: false, orderVisible: true },
+        me: {
+          role: 'leader',
+          status: 'refunded',
+          payment: { paidAmount: '59.00', refunded: true, partial: false },
+          orderId: '70',
+          paid: false,
+          orderVisible: true,
+        },
         canJoin: false,
       }),
     );
@@ -254,7 +261,14 @@ describe('拼团进度', () => {
       view({
         status: 'failed',
         members: [],
-        me: { role: 'leader', status: 'refunded', orderId: '70', paid: false, orderVisible: true },
+        me: {
+          role: 'leader',
+          status: 'refunded',
+          payment: { paidAmount: '59.00', refunded: true, partial: false },
+          orderId: '70',
+          paid: false,
+          orderVisible: true,
+        },
         canJoin: false,
       }),
     );

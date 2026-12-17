@@ -99,7 +99,9 @@ export function GroupbuyGroupsPage() {
             render: (_value: unknown, row: GroupbuyGroupListItem) => (
               <Typography.Text>
                 {row.seatsTaken} / {row.seatsTotal}
-                {row.virtuallyFilled ? (
+                {row.settlementKnown === false ? (
+                  <Tag>来源未知</Tag>
+                ) : row.virtuallyFilled ? (
                   <Tag color="purple" style={{ marginLeft: 6 }}>
                     虚拟
                   </Tag>
@@ -249,7 +251,11 @@ function GroupDrawer({
               {
                 label: '人数',
                 value: `${group.seatsTaken} / ${group.seatsTotal}${
-                  group.virtuallyFilled ? '（虚拟成团）' : ''
+                  group.settlementKnown === false
+                    ? '（成团来源未知）'
+                    : group.virtuallyFilled
+                      ? '（虚拟成团）'
+                      : ''
                 }`,
               },
               { label: '开团时间', value: <InstantText value={group.createdAt} /> },

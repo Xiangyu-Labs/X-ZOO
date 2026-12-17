@@ -123,11 +123,11 @@ describe('group shape', () => {
 });
 
 describe('虚拟成团 detection', () => {
-  it('is a succeeded team with fewer real buyers than seats', () => {
-    expect(wasVirtuallyFilled({ status: 'succeeded', seatsTotal: 3 }, 1)).toBe(true);
-    expect(wasVirtuallyFilled({ status: 'succeeded', seatsTotal: 3 }, 3)).toBe(false);
-    // A forming team is short of members by definition; that is not faking.
-    expect(wasVirtuallyFilled({ status: 'forming', seatsTotal: 3 }, 1)).toBe(false);
+  it('only attributes virtual seats to a recorded virtual completion', () => {
+    expect(wasVirtuallyFilled({ status: 'succeeded' }, true)).toBe(true);
+    expect(wasVirtuallyFilled({ status: 'succeeded' }, false)).toBe(false);
+    expect(wasVirtuallyFilled({ status: 'succeeded' }, null)).toBe(false);
+    expect(wasVirtuallyFilled({ status: 'forming' }, true)).toBe(false);
   });
 });
 

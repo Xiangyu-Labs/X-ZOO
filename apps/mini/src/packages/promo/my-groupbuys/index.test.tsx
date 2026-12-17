@@ -41,7 +41,13 @@ describe('我的拼团', () => {
   it('lists every team with its state, and opens a team', async () => {
     serve([
       team({}),
-      team({ groupId: '502', status: 'failed', memberStatus: 'refunded', orderId: '71' }),
+      team({
+        groupId: '502',
+        status: 'failed',
+        memberStatus: 'refunded',
+        payment: { paidAmount: '59.00', refunded: true, partial: false },
+        orderId: '71',
+      }),
     ]);
     await renderPage(<MyGroupbuysPage />);
     await screen.findByText('拼团中 · 还差 1 人');
