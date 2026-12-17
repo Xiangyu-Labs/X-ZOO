@@ -41,6 +41,15 @@ const VARIANT_URL = new RegExp(
   `(/${STEM})\\.w(${IMAGE_VARIANT_WIDTHS.join('|')})\\.(${EXTENSIONS})$`,
 );
 
+const ASSET_SUFFIX = new RegExp(`/(${STEM})(?:\\.w(?:480|960))?\\.([a-z0-9]{1,12})$`);
+
+/** Same key on local, object storage or a CDN, with or without a variant or query. */
+export function managedAssetKey(url: string): string | null {
+  const path = url.split(/[?#]/, 1)[0] ?? '';
+  const match = ASSET_SUFFIX.exec(path);
+  return match ? `${match[1]}.${match[2]}` : null;
+}
+
 function isVariantWidth(width: number): width is ImageVariantWidth {
   return (IMAGE_VARIANT_WIDTHS as readonly number[]).includes(width);
 }

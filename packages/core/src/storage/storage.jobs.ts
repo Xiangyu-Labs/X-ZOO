@@ -74,7 +74,12 @@ export async function cleanOrphanAttachments(
 
   const began = ctx.clock.now().getTime();
   const scan = { tables: 0, columns: 0 };
-  const referenced = await repo.referencedNeedles(ctx.db, candidates.map(needleOf), scan);
+  // One snapshot also protects a cover moved into a separate body row (or back)
+  // during the scan. A new reference cannot be acquired after the archive mark.
+  const referenced = await ctx.withTx(
+    (tx) => repo.referencedNeedles(tx, candidates.map(needleOf), scan),
+    { isolationLevel: 'repeatable read', readOnly: true },
+  );
   ctx.logger.info(
     {
       ...scan,

@@ -13,6 +13,15 @@ describe('资讯详情', () => {
     serveApi({ 'GET /api/v1/articles/61': () => ({ body: articleFixture }) });
   });
 
+  it('uses the published share title without changing the body', async () => {
+    serveApi({
+      'GET /api/v1/articles/61': () => ({ body: { ...articleFixture, shareTitle: '分享专用' } }),
+    });
+    await renderPage(<ArticlePage />);
+    await screen.findByText('第一步，温水清洗。');
+    expect(taroFake.shareHandlers.message?.()).toMatchObject({ title: '分享专用' });
+  });
+
   it('shows the article, its product, and shares its own title', async () => {
     await renderPage(<ArticlePage />);
     expect(await screen.findByText('第一步，温水清洗。')).toBeTruthy();

@@ -183,7 +183,7 @@ export function AttachmentsPage() {
                       Modal.confirm({
                         title: `确认删除选中的 ${selectedRowKeys.length} 项素材？`,
                         content:
-                          '已经被商品或页面引用的图片会跟着失效，删除前请确认。文件会在稍后由清理任务真正移除。',
+                          '从素材库归档后不能再为文章新增引用。已有引用暂时保留；启用清理后，超过保留期且不再被引用的文件才会移除。',
                         okButtonProps: { danger: true },
                         onOk: async () => {
                           const result = await removeMany.mutateAsync({
@@ -275,7 +275,7 @@ export function AttachmentsPage() {
                       route={storageAttachmentDeleteMany}
                       input={{ body: { ids: [row.id] } }}
                       title={`删除素材「${row.name}」？`}
-                      description="已经引用它的商品或页面会跟着失效。"
+                      description="从素材库归档后不能再为文章新增引用。已有引用暂时保留；启用清理后，超过保留期且不再被引用的文件才会移除。"
                       invalidate={[storageAttachmentList, storageCategoryTree]}
                       onSuccess={(result) => {
                         if (result.affected > 0) void message.success('已删除');

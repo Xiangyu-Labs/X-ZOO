@@ -60,7 +60,7 @@ export async function update(
     const parentId = await resolveParent(tx, body.parentId, id);
     const row = await repo.updateCategory(tx, id, { ...body, parentId });
     if (row === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-    return toWire(row, await repo.categoryArticleCount(tx, id));
+    return toWire(row, await repo.categoryArticleCount(tx, id, 'published'));
   });
 }
 
@@ -72,7 +72,7 @@ export async function setStatus(
   const id = fromId(params.id);
   const row = await repo.updateCategory(ctx.db, id, { status: body.status });
   if (row === null) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
-  return toWire(row, await repo.categoryArticleCount(ctx.db, id));
+  return toWire(row, await repo.categoryArticleCount(ctx.db, id, 'published'));
 }
 
 /**
@@ -90,7 +90,7 @@ export async function remove(ctx: Ctx, params: { id: string }): Promise<{ delete
     const [existing] = await repo.lockCategories(tx, [id]);
     if (!existing) throw new DomainError('CMS_CATEGORY_NOT_FOUND');
     const children = await repo.categoryChildCount(tx, id);
-    const articles = await repo.categoryArticleCount(tx, id);
+    const articles = await repo.categoryArticleCount(tx, id, 'all');
     if (children > 0 || articles > 0)
       throw new DomainError('CMS_CATEGORY_NOT_EMPTY', { details: { children, articles } });
     const affected = await repo.softDeleteCategory(tx, id, ctx.clock.now());
@@ -112,17 +112,23 @@ export async function remove(ctx: Ctx, params: { id: string }): Promise<{ delete
 export async function publicList(ctx: Ctx): Promise<PublicArticleCategoryList> {
   const rows = await repo.listVisibleCategories(ctx.db);
   const tops = rows.filter((row) => row.parentId === null);
-  const visible = new Set(tops.map((row) => row.id));
+  const byParent = new Map<number, typeof rows>();
+  for (const row of rows) {
+    if (row.parentId === null) continue;
+    const items = byParent.get(row.parentId);
+    if (items) items.push(row);
+    else byParent.set(row.parentId, [row]);
+  }
   return {
     items: tops.map((top) => ({
       id: toId(top.id),
       title: top.title,
       imageUrl: top.imageUrl,
-      children: rows
-        .filter(
-          (row) => row.parentId !== null && visible.has(row.parentId) && row.parentId === top.id,
-        )
-        .map((child) => ({ id: toId(child.id), title: child.title, imageUrl: child.imageUrl })),
+      children: (byParent.get(top.id) ?? []).map((child) => ({
+        id: toId(child.id),
+        title: child.title,
+        imageUrl: child.imageUrl,
+      })),
     })),
   };
 }
@@ -167,11 +173,12 @@ function flatten(rows: (repo.CategoryRow & { articleCount: number })[]): Article
     if (bucket) bucket.push(row);
     else byParent.set(row.parentId, [row]);
   }
+  const ids = new Set(rows.map((row) => row.id));
   const out: ArticleCategory[] = [];
   for (const row of rows) {
     // A child whose parent is filtered out still shows, or a keyword search
     // would return nothing for a term that only matches sub-categories.
-    if (row.parentId !== null && rows.some((other) => other.id === row.parentId)) continue;
+    if (row.parentId !== null && ids.has(row.parentId)) continue;
     out.push(toWire(row, row.articleCount));
     for (const child of byParent.get(row.id) ?? []) out.push(toWire(child, child.articleCount));
   }

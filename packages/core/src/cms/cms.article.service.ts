@@ -9,7 +9,8 @@ import type {
   ArticleProduct,
   ArticleStatus,
 } from '@shop/contracts/cms/schemas';
-import type { Tx } from '@shop/db';
+import type { Tx, DbOrTx } from '@shop/db';
+import { allowArticleMedia } from '../storage';
 import { productCardsFor } from '../catalog';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
@@ -74,37 +75,57 @@ export async function detail(ctx: Ctx, params: { id: string }): Promise<AdminArt
 export async function create(ctx: Ctx, body: ArticleForm): Promise<AdminArticleDetail> {
   const id = await ctx.withTx(async (tx) => {
     await assertCategory(tx, body.categoryId);
+    const contentHtml = sanitizeHtml(body.contentHtml);
+    if (!(await allowArticleMedia(tx, { coverImageUrl: body.coverImageUrl, contentHtml })))
+      throw new DomainError('CMS_ARTICLE_MEDIA_UNAVAILABLE');
     const row = await insertOrFail(tx, ctx, body);
-    await repo.upsertContent(tx, row.id, sanitizeHtml(body.contentHtml));
+    await repo.upsertContent(tx, row.id, contentHtml);
     return row.id;
   });
   return detail(ctx, { id: toId(id) });
 }
 
+async function requireChange(db: DbOrTx, id: number, row: unknown) {
+  if (!row)
+    throw new DomainError(
+      (await repo.articleExists(db, id)) ? 'CMS_ARTICLE_CHANGED' : 'CMS_ARTICLE_NOT_FOUND',
+    );
+}
+
 export async function update(
   ctx: Ctx,
   params: { id: string },
-  body: ArticleForm,
+  body: ArticleForm & { expectedUpdatedAt: string },
 ): Promise<AdminArticleDetail> {
   const id = fromId(params.id);
-  const existing = await repo.findArticle(ctx.db, id);
-  if (existing === null) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
 
   await ctx.withTx(async (tx) => {
     await assertCategory(tx, body.categoryId);
+    const existing = await repo.findArticle(tx, id);
+    if (!existing) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
+    if (existing.updatedAt.getTime() !== Date.parse(body.expectedUpdatedAt))
+      throw new DomainError('CMS_ARTICLE_CHANGED');
+    const contentHtml = sanitizeHtml(body.contentHtml);
+    if (
+      !(await allowArticleMedia(tx, { coverImageUrl: body.coverImageUrl, contentHtml }, existing))
+    )
+      throw new DomainError('CMS_ARTICLE_MEDIA_UNAVAILABLE');
     try {
-      const row = await repo.updateArticle(tx, id, {
-        ...values(body),
-        publishedAt: publishedAt(body.status, existing.publishedAt, ctx),
-      });
-      if (row === null) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
+      const row = await repo.updateArticle(
+        tx,
+        id,
+        values(body),
+        body.expectedUpdatedAt,
+        publishedAt(body.status, null, ctx),
+      );
+      await requireChange(tx, id, row);
     } catch (error) {
       if (repo.isDuplicateSlug(error)) {
         throw new DomainError('CMS_ARTICLE_SLUG_TAKEN', { details: { slug: body.slug } });
       }
       throw error;
     }
-    await repo.upsertContent(tx, id, sanitizeHtml(body.contentHtml));
+    await repo.upsertContent(tx, id, contentHtml);
   });
   return detail(ctx, params);
 }
@@ -118,17 +139,17 @@ export async function update(
 export async function setStatus(
   ctx: Ctx,
   params: { id: string },
-  body: { status: ArticleStatus },
+  body: { status: ArticleStatus; expectedUpdatedAt: string },
 ): Promise<AdminArticleDetail> {
   const id = fromId(params.id);
-  const existing = await repo.findArticle(ctx.db, id);
-  if (existing === null) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
-
-  const row = await repo.updateArticle(ctx.db, id, {
-    status: body.status,
-    publishedAt: publishedAt(body.status, existing.publishedAt, ctx),
-  });
-  if (row === null) throw new DomainError('CMS_ARTICLE_NOT_FOUND');
+  const row = await repo.updateArticle(
+    ctx.db,
+    id,
+    { status: body.status },
+    body.expectedUpdatedAt,
+    publishedAt(body.status, null, ctx),
+  );
+  await requireChange(ctx.db, id, row);
   return detail(ctx, params);
 }
 
@@ -185,6 +206,7 @@ export async function publicDetail(ctx: Ctx, params: { id: string }): Promise<Ar
   return {
     ...toPublicRow(row),
     views: views ?? row.views,
+    shareTitle: row.shareTitle,
     contentHtml: row.contentHtml,
     product: await product(ctx, row),
   };

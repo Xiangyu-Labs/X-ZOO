@@ -138,6 +138,18 @@ describe('文章分类', () => {
       sortOrder: 0,
     });
     await articles.create(harness.ctx, articleForm({ categoryId: top.id }));
+    const form = {
+      title: '编辑',
+      parentId: null,
+      intro: null,
+      imageUrl: null,
+      status: 'visible' as const,
+      sortOrder: 0,
+    };
+    expect((await categories.update(harness.ctx, { id: top.id }, form)).articleCount).toBe(0);
+    expect(
+      (await categories.setStatus(harness.ctx, { id: top.id }, { status: 'visible' })).articleCount,
+    ).toBe(0);
 
     const error = await categories
       .remove(harness.ctx, { id: top.id })
@@ -226,9 +238,58 @@ describe('文章', () => {
     const created = await articles.create(harness.ctx, articleForm({ status: 'published' }));
     expect(created.publishedAt).toBe('2026-06-01T00:00:00.000Z');
 
-    await articles.setStatus(harness.ctx, { id: created.id }, { status: 'hidden' });
-    const back = await articles.setStatus(harness.ctx, { id: created.id }, { status: 'published' });
+    const hidden = await articles.setStatus(
+      harness.ctx,
+      { id: created.id },
+      { status: 'hidden', expectedUpdatedAt: created.updatedAt },
+    );
+    await expect(
+      articles.update(
+        harness.ctx,
+        { id: created.id },
+        {
+          ...articleForm({ status: 'published', contentHtml: '<p>旧窗口</p>' }),
+          expectedUpdatedAt: created.updatedAt,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'CMS_ARTICLE_CHANGED' });
+    expect(await articles.detail(harness.ctx, { id: created.id })).toMatchObject({
+      status: 'hidden',
+      contentHtml: '',
+    });
+    const back = await articles.setStatus(
+      harness.ctx,
+      { id: created.id },
+      { status: 'published', expectedUpdatedAt: hidden.updatedAt },
+    );
     expect(back.publishedAt).toBe(created.publishedAt);
+  });
+
+  it('publishes exactly the reviewed version; edits and concurrent publication cannot reuse it', async () => {
+    const html = '<p>' + '测'.repeat(95000) + '</p>';
+    const created = await articles.create(harness.ctx, articleForm());
+    const params = { id: created.id };
+    const saved = await articles.update(harness.ctx, params, {
+      ...articleForm({ contentHtml: html, shareTitle: '分享' }),
+      expectedUpdatedAt: created.updatedAt,
+    });
+    await expect(
+      articles.setStatus(harness.ctx, params, {
+        status: 'published',
+        expectedUpdatedAt: created.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'CMS_ARTICLE_CHANGED' });
+    const publish = () =>
+      articles.setStatus(harness.ctx, params, {
+        status: 'published',
+        expectedUpdatedAt: saved.updatedAt,
+      });
+    const results = await Promise.allSettled([publish(), publish()]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await articles.publicDetail(harness.ctx, params)).toMatchObject({
+      contentHtml: html,
+      shareTitle: '分享',
+    });
   });
 
   it('refuses a duplicate slug and frees it again on delete', async () => {

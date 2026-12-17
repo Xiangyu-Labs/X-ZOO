@@ -9,6 +9,14 @@ import { defineErrors } from '../_conventions/errors';
  * exists to anybody guessing ids.
  */
 export const cmsErrors = defineErrors({
+  CMS_ARTICLE_CHANGED: {
+    status: 409,
+    message: '文章已被修改，当前内容未保存，请保留草稿，刷新对比后再操作',
+  },
+  CMS_ARTICLE_MEDIA_UNAVAILABLE: {
+    status: 409,
+    message: '文章使用了已归档或不可用的素材，请重新选择封面或正文中的文件',
+  },
   CMS_ARTICLE_NOT_FOUND: { status: 404, message: '文章不存在' },
   CMS_CATEGORY_NOT_FOUND: { status: 404, message: '文章分类不存在' },
   /** A category with children, or with articles filed under it. `details` carries `{ children, articles }`. */

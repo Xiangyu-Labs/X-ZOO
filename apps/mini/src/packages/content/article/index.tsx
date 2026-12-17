@@ -39,7 +39,7 @@ function ArticleView({ id }: { id: string }) {
   const query = useRouteQuery('cms.articleDetail', { params: { id } });
   const article = query.data;
   useShare(article ? { route: 'article', params: { id } } : null, {
-    ...(article ? { title: article.title } : {}),
+    ...(article ? { title: article.shareTitle?.trim() || article.title } : {}),
     ...(article?.coverImageUrl ? { imageUrl: assetUrl(article.coverImageUrl) ?? '' } : {}),
   });
   if (query.isPending) return <CellSkeleton rows={6} />;

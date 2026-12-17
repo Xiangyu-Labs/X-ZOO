@@ -129,7 +129,7 @@ describe('文章管理', () => {
     await waitFor(() => {
       const flip = calls.find((call) => call.method === 'POST');
       expect(flip?.url).toContain('/admin-api/cms/articles/101/status');
-      expect(flip?.body).toEqual({ status: 'hidden' });
+      expect(flip?.body).toEqual({ status: 'hidden', expectedUpdatedAt: row.updatedAt });
     });
   });
 

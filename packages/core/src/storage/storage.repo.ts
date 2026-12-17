@@ -1,4 +1,4 @@
-import type { DbOrTx } from '@shop/db';
+import type { DbOrTx, Tx } from '@shop/db';
 import {
   attachmentCategories,
   imageBackfills,
@@ -481,6 +481,30 @@ export async function storedImage(
     )
     .limit(1);
   return row;
+}
+
+// The archiving UPDATE must wait for a new reference to commit. Once archived,
+// the row cannot pass this predicate even if it is still awaiting physical removal.
+export async function lockLibraryKeys(tx: Tx, keys: string[]): Promise<boolean> {
+  if (!keys.length) return true;
+  const rows = await tx
+    .select({ key: attachments.storageKey })
+    .from(attachments)
+    .where(
+      and(
+        ATTACHMENT_ALIVE,
+        LIBRARY,
+        NOT_PRIVATE,
+        inArray(
+          attachments.storageKey,
+          keys.flatMap((k) => [k, `uploads/${k}`]),
+        ),
+      ),
+    )
+    .orderBy(asc(attachments.id))
+    .for('share');
+  const live = new Set(rows.map((r) => r.key.replace(/^uploads\//, '')));
+  return keys.every((k) => live.has(k));
 }
 
 export async function addPrivateKey(db: DbOrTx, attachmentId: number, encryptionKey: string) {

@@ -10,7 +10,11 @@ import {
   cmsArticleUpdate,
   cmsCategoryList,
 } from '@shop/contracts/cms/cms.admin.contract';
-import { articleForm, type AdminArticleListItem } from '@shop/contracts/cms/schemas';
+import {
+  articleForm,
+  adminArticleListItem,
+  type AdminArticleListItem,
+} from '@shop/contracts/cms/schemas';
 
 import { useRouteQuery } from '@/admin/api/hooks';
 import { ConfirmButton } from '@/admin/kit/confirm-button';
@@ -26,7 +30,6 @@ import {
   textColumn,
 } from '@/admin/kit/table/columns';
 import { CrudTable } from '@/admin/kit/table/crud-table';
-import { StatusToggleButton } from '@/admin/kit/status-toggle-button';
 import { Can } from '@/admin/session/can';
 
 import { ARTICLE_STATUS } from '../cms-enums';
@@ -43,6 +46,8 @@ import { ARTICLE_STATUS } from '../cms-enums';
  * 隐藏 is how a published one is taken down without deleting the URL — which
  * matters, because the storefront now actually filters on it.
  */
+
+const editor = articleForm.extend({ updatedAt: adminArticleListItem.shape.updatedAt.optional() });
 
 export function ArticlesPage() {
   // The list row carries no body, so the drawer loads the article it edits —
@@ -119,18 +124,29 @@ export function ArticlesPage() {
                   <Button type="link" size="small" onClick={() => drawer.show(row)}>
                     编辑
                   </Button>
-                  <StatusToggleButton
+                  <ConfirmButton
+                    key={row.updatedAt}
                     route={cmsArticleSetStatus}
-                    on={row.status === 'published'}
-                    input={(next) => ({
+                    input={{
                       params: { id: row.id },
-                      body: { status: next ? ('published' as const) : ('hidden' as const) },
-                    })}
-                    labels={['发布', '隐藏']}
-                    confirmTitle={`隐藏文章「${row.title}」？`}
-                    confirmDescription="隐藏后商城不再显示这篇文章。"
+                      body: {
+                        expectedUpdatedAt: row.updatedAt,
+                        status: row.status === 'published' ? 'hidden' : 'published',
+                      },
+                    }}
+                    title={`${row.status === 'published' ? '隐藏' : '发布'}文章「${row.title}」？`}
+                    description={
+                      row.status === 'published'
+                        ? '隐藏后商城不再显示这篇文章。'
+                        : '发布后将展示正文；如填写了原文链接，正文末尾会显示「阅读原文」。'
+                    }
+                    okText={row.status === 'published' ? '隐藏' : '发布'}
+                    successMessage={row.status === 'published' ? '已隐藏' : '已发布'}
+                    buttonProps={{ type: 'link', size: 'small' }}
                     invalidate={[cmsArticleList, cmsArticleDetail]}
-                  />
+                  >
+                    {row.status === 'published' ? '隐藏' : '发布'}
+                  </ConfirmButton>
                 </Can>
                 <ConfirmButton
                   route={cmsArticleDelete}
@@ -154,8 +170,9 @@ export function ArticlesPage() {
         {...drawer.props}
         size="large"
         title={editing ? '编辑文章' : '新建文章'}
-        schema={articleForm}
+        schema={editor}
         fields={[
+          { kind: 'hidden', name: 'updatedAt' },
           { kind: 'text', name: 'title', label: '标题', span: 16, maxLength: 255 },
           {
             kind: 'select',
@@ -208,11 +225,18 @@ export function ArticlesPage() {
             label: '原文链接',
             span: 24,
             maxLength: 512,
-            help: '填了之后前台直接打开这个链接，不再显示正文',
+            help: '发布后会展示正文，链接显示在正文末尾的「阅读原文」',
           },
           { kind: 'richText', name: 'contentHtml', label: '正文', span: 24, minHeight: 360 },
           { kind: 'text', name: 'shareTitle', label: '分享标题', span: 12, maxLength: 255 },
-          { kind: 'text', name: 'shareSummary', label: '分享描述', span: 12, maxLength: 255 },
+          {
+            kind: 'text',
+            name: 'shareSummary',
+            label: '分享描述',
+            help: '仅作运营备注，小程序分享卡片不展示此描述',
+            span: 12,
+            maxLength: 255,
+          },
           {
             kind: 'radio',
             name: 'status',
@@ -252,8 +276,13 @@ export function ArticlesPage() {
               }
         }
         route={editing ? cmsArticleUpdate : cmsArticleCreate}
-        toInput={(values) =>
-          editing ? { params: { id: editing.id }, body: values } : { body: values }
+        toInput={({ updatedAt, ...values }) =>
+          editing
+            ? {
+                params: { id: editing.id },
+                body: { ...values, expectedUpdatedAt: updatedAt ?? editing.updatedAt },
+              }
+            : { body: values }
         }
         invalidate={[cmsArticleList, cmsArticleDetail]}
         successMessage="已保存"

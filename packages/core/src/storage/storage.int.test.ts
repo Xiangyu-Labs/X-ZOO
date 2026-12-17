@@ -9,6 +9,8 @@ import { attachments } from '@shop/db/schema/storage';
 import { createTestCtx, type TestCtx } from '@shop/testing';
 import type { Actor, Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
+import { articleForm } from '@shop/contracts/cms/schemas';
+import { articles } from '../cms';
 import { cleanOrphanAttachments } from './storage.jobs';
 import * as repo from './storage.repo';
 import { evidenceReferences, grantEvidence } from './refund-media';
@@ -812,6 +814,36 @@ describe('cleanOrphans', () => {
     expect(left.map((row) => String(row.id)).sort()).toEqual(
       [logo.attachment.id, avatar.attachment.id].sort(),
     );
+  });
+
+  it('retains a moved article image but refuses new references both before and after cleanup', async () => {
+    const ctx = as(adminActor(adminId));
+    const uploaded = await attachmentUpload(ctx, {}, png(1, 1, 1));
+    const coverImageUrl = uploaded.attachment.url;
+    const form = articleForm.parse({ title: '阅读', coverImageUrl });
+    const created = await articles.create(ctx, form);
+    await attachmentDeleteMany(ctx, { ids: [uploaded.attachment.id] });
+    const contentHtml = `<p><img src="${coverImageUrl.replace(/\.png$/, '.w480.png')}"></p>`;
+    const moved = await articles.update(
+      ctx,
+      { id: created.id },
+      { ...form, coverImageUrl: null, contentHtml, expectedUpdatedAt: created.updatedAt },
+    );
+    await expect(
+      articles.create(ctx, { ...form, contentHtml, coverImageUrl: null }),
+    ).rejects.toMatchObject({ code: 'CMS_ARTICLE_MEDIA_UNAVAILABLE' });
+    harness.clock.set('2026-10-05T08:00:00.000Z');
+    expect(await cleanOrphanAttachments(ctx)).toMatchObject({ kept: 1 });
+    await articles.update(
+      ctx,
+      { id: created.id },
+      { ...form, coverImageUrl: null, expectedUpdatedAt: moved.updatedAt },
+    );
+    harness.clock.set('2026-10-13T08:00:00.000Z');
+    expect(await cleanOrphanAttachments(ctx)).toMatchObject({ removed: 1 });
+    await expect(articles.create(ctx, form)).rejects.toMatchObject({
+      code: 'CMS_ARTICLE_MEDIA_UNAVAILABLE',
+    });
   });
 
   it('asks again a retention later, and sweeps what the content has let go of', async () => {

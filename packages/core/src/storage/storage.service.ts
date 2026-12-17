@@ -20,6 +20,7 @@ import {
   IMAGE_VARIANT_WIDTHS,
   imageVariantUrl,
   originalImageUrl,
+  managedAssetKey,
 } from '@shop/contracts/storage/image-variants';
 import type { DbOrTx, Tx } from '@shop/db';
 import { sql } from 'drizzle-orm';
@@ -915,6 +916,36 @@ export async function storedImageReference(
   const row = await repo.storedImage(ctx.db, original, owner);
   if (!row) return null;
   return row.url;
+}
+
+interface RichMedia {
+  coverImageUrl: string | null;
+  contentHtml: string;
+}
+function articleKeys(data: RichMedia) {
+  const keys = new Set<string>();
+  const add = (url: string) => {
+    const key = managedAssetKey(url);
+    if (key) keys.add(key);
+  };
+  if (data.coverImageUrl) add(data.coverImageUrl);
+  // Only the attributes emitted by sanitizeHtml; no fetch, no URL disclosure.
+  for (const match of data.contentHtml.matchAll(/ (?:src|poster|href)="([^"]+)"/g)) {
+    if (match[1]) add(match[1]);
+  }
+  return keys;
+}
+
+/** A new managed article reference and the article itself commit together.
+ * Text-only edits (or a different size of the same image) keep prior references. */
+export async function allowArticleMedia(
+  tx: Tx,
+  next: RichMedia,
+  previous?: RichMedia,
+): Promise<boolean> {
+  const keys = articleKeys(next);
+  if (previous) for (const key of articleKeys(previous)) keys.delete(key);
+  return repo.lockLibraryKeys(tx, [...keys]);
 }
 
 export async function isStoredImageUrl(ctx: Ctx, url: string): Promise<boolean> {

@@ -164,7 +164,7 @@ export const articleForm = z.object({
   summary: z.string().trim().max(255).nullable().default(null),
   shareTitle: z.string().trim().max(255).nullable().default(null),
   shareSummary: z.string().trim().max(255).nullable().default(null),
-  /** An article that merely links out; the storefront opens this instead of the body. */
+  /** Optional 阅读原文 below the article. Setting this does not hide the body. */
   sourceUrl: z.string().max(512).nullable().default(null),
   productId: id.nullable().default(null),
   /**
@@ -180,7 +180,7 @@ export const articleForm = z.object({
 });
 export type ArticleForm = z.infer<typeof articleForm>;
 
-export const articleStatusBody = z.object({ status: articleStatus });
+export const articleStatusBody = z.object({ status: articleStatus, expectedUpdatedAt: instant });
 
 export const adminArticleListQuery = pageQuery
   .extend({
@@ -201,6 +201,7 @@ export const articleListItem = articleCore;
 export type ArticleListItem = z.infer<typeof articleListItem>;
 
 export const articleDetail = articleCore.extend({
+  shareTitle: z.string().nullable().optional(),
   contentHtml: z.string(),
   product: articleProduct.nullable(),
 });

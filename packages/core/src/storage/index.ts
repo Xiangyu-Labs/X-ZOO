@@ -44,6 +44,7 @@ export {
   GENERATE_IMAGE_VARIANTS_JOB,
   IMAGE_VARIANT_ATTEMPTS,
   isStoredImageUrl,
+  allowArticleMedia,
   storedImageReference,
   storageForAttachment,
   downloadEvidence,

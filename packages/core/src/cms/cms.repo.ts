@@ -84,11 +84,21 @@ export async function lockCategories(tx: Tx, ids: readonly number[]): Promise<Ca
     .for('update');
 }
 
-export async function categoryArticleCount(db: DbOrTx, id: number): Promise<number> {
+export async function categoryArticleCount(
+  db: DbOrTx,
+  id: number,
+  scope: 'published' | 'all',
+): Promise<number> {
   const rows = await db
     .select({ value: count() })
     .from(articles)
-    .where(and(eq(articles.categoryId, id), isNull(articles.deletedAt)));
+    .where(
+      and(
+        eq(articles.categoryId, id),
+        isNull(articles.deletedAt),
+        scope === 'published' ? eq(articles.status, 'published') : undefined,
+      ),
+    );
   return rows[0]?.value ?? 0;
 }
 
@@ -284,17 +294,44 @@ export async function insertArticle(db: DbOrTx, values: NewArticleValues): Promi
   return row;
 }
 
+// Compare the public millisecond value, not the microseconds PostgreSQL may have
+// retained on creation. Even two writes in one millisecond get distinct versions.
 export async function updateArticle(
   db: DbOrTx,
   id: number,
   values: Partial<NewArticleValues>,
+  expectedUpdatedAt: string,
+  firstPublication: Date | null,
 ): Promise<ArticleRow | null> {
   const rows = await db
     .update(articles)
-    .set({ ...values, updatedAt: sql`now()` })
-    .where(and(eq(articles.id, id), liveArticle))
+    .set({
+      ...values,
+      ...(firstPublication
+        ? {
+            publishedAt: sql`coalesce(${articles.publishedAt}, ${firstPublication.toISOString()}::timestamptz)`,
+          }
+        : {}),
+      updatedAt: sql`greatest(date_trunc('milliseconds',now()),date_trunc('milliseconds',${articles.updatedAt}) + interval '1 millisecond')`,
+    })
+    .where(
+      and(
+        eq(articles.id, id),
+        liveArticle,
+        sql`date_trunc('milliseconds',${articles.updatedAt}) = ${expectedUpdatedAt}::timestamptz`,
+      ),
+    )
     .returning();
   return rows[0] ?? null;
+}
+
+export async function articleExists(db: DbOrTx, id: number): Promise<boolean> {
+  const [row] = await db
+    .select({ id: articles.id })
+    .from(articles)
+    .where(and(eq(articles.id, id), liveArticle))
+    .limit(1);
+  return !!row;
 }
 
 export async function softDeleteArticle(db: DbOrTx, id: number, now: Date): Promise<number> {

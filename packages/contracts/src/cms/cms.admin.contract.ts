@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { id } from '../_conventions/common';
+import { id, instant } from '../_conventions/common';
 import { defineRoute } from '../_conventions/route';
 import {
   adminArticleDetail,
@@ -83,7 +83,7 @@ export const cmsArticleCreate = defineRoute({
   body: articleForm,
   response: adminArticleDetail,
   status: 201,
-  errors: ['CMS_CATEGORY_NOT_FOUND', 'CMS_ARTICLE_SLUG_TAKEN'],
+  errors: ['CMS_CATEGORY_NOT_FOUND', 'CMS_ARTICLE_SLUG_TAKEN', 'CMS_ARTICLE_MEDIA_UNAVAILABLE'],
   examples: [
     {
       name: 'published',
@@ -142,14 +142,21 @@ export const cmsArticleUpdate = defineRoute({
   summary: '编辑文章',
   tags: ['cms'],
   params: articleParams,
-  body: articleForm,
+  body: articleForm.extend({ expectedUpdatedAt: instant }),
   response: adminArticleDetail,
-  errors: ['CMS_ARTICLE_NOT_FOUND', 'CMS_CATEGORY_NOT_FOUND', 'CMS_ARTICLE_SLUG_TAKEN'],
+  errors: [
+    'CMS_ARTICLE_NOT_FOUND',
+    'CMS_ARTICLE_CHANGED',
+    'CMS_CATEGORY_NOT_FOUND',
+    'CMS_ARTICLE_SLUG_TAKEN',
+    'CMS_ARTICLE_MEDIA_UNAVAILABLE',
+  ],
   examples: [
     {
       name: 'retitle',
       params: { id: '101' },
       body: {
+        expectedUpdatedAt: adminArticleDetailExample.updatedAt,
         title: '双十一活动说明',
         categoryId: '3',
         contentHtml: '<p>活动时间：11 月 1 日至 11 月 11 日。</p>',
@@ -171,12 +178,12 @@ export const cmsArticleSetStatus = defineRoute({
   params: articleParams,
   body: articleStatusBody,
   response: adminArticleDetail,
-  errors: ['CMS_ARTICLE_NOT_FOUND'],
+  errors: ['CMS_ARTICLE_NOT_FOUND', 'CMS_ARTICLE_CHANGED'],
   examples: [
     {
       name: 'hide',
       params: { id: '101' },
-      body: { status: 'hidden' },
+      body: { status: 'hidden', expectedUpdatedAt: adminArticleExample.updatedAt },
       response: { ...adminArticleDetailExample, status: 'hidden' },
     },
   ],
