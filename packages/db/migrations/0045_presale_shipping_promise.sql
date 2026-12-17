@@ -1,0 +1,1 @@
+ALTER TABLE "presale_orders" ADD COLUMN "promised_days" integer;

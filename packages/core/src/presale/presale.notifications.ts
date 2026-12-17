@@ -40,13 +40,13 @@ export function registerPresaleNotificationEvents(): void {
     {
       code: PRESALE_EVENTS.paid,
       name: '预售付款成功提醒',
-      description: '预售订单付款后发送，告知最早发货日期',
+      description: '预售订单付款后发送，告知发货期限（北京时间）',
       audience: 'user',
-      variables: ['orderId', 'orderNo', 'activityTitle', 'amount', 'shipDate'],
+      variables: ['orderId', 'orderNo', 'activityTitle', 'amount', 'shipDate', 'shipPromise'],
       channels: [...USER_CHANNELS],
       defaults: {
         title: '预售付款成功',
-        body: '您预订的「{{activityTitle}}」已付款 ¥{{amount}}，将于 {{shipDate}} 起发货。',
+        body: '您预订的「{{activityTitle}}」已付款 ¥{{amount}}，{{shipPromise}}。',
       },
       route: ORDER_ROUTE,
     },

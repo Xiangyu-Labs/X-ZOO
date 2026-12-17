@@ -5,6 +5,7 @@ import { presaleAdminOrderList } from '@shop/contracts/presale/presale.admin.con
 import type { PresaleOrderItem } from '@shop/contracts/presale/schemas';
 
 import { PageContainer } from '@/admin/kit/page-container';
+import { InstantText } from '@/admin/kit/instant-text';
 import { StatusTag } from '@/admin/kit/status-tag';
 import {
   codeColumn,
@@ -28,7 +29,7 @@ import { PRESALE_ORDER_STAGE, PRESALE_PAYMENT_MODE } from '../presale-enums';
  * question the ordinary order list cannot answer: what did we promise, and when
  * may the parcel leave.
  *
- * 最早发货时间 is frozen on the row when the money lands, so it keeps telling
+ * 发货期限 is frozen on the row when the money lands, so it keeps telling
  * the truth after an operator shortens the campaign's 发货承诺 for later buyers.
  */
 export function PresaleOrdersPage() {
@@ -90,11 +91,21 @@ export function PresaleOrdersPage() {
             ),
           },
           instantColumn<PresaleOrderItem>({ title: '付款时间', dataIndex: 'finalPaidAt' }),
-          instantColumn<PresaleOrderItem>({
-            title: '最早发货时间',
+          {
+            title: '发货期限（北京时间）',
+            key: 'shipNotBeforeAt',
             dataIndex: 'shipNotBeforeAt',
-            sortable: true,
-          }),
+            sorter: true,
+            width: 205,
+            render: (_: unknown, row: PresaleOrderItem) =>
+              !row.shipNotBeforeAt ? (
+                '—'
+              ) : row.shipNotBeforeAt === row.finalPaidAt ? (
+                '尽快发货'
+              ) : (
+                <InstantText value={row.shipNotBeforeAt} />
+              ),
+          },
           instantColumn<PresaleOrderItem>({
             title: '下单时间',
             dataIndex: 'createdAt',

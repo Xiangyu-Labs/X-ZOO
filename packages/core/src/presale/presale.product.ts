@@ -98,11 +98,11 @@ const port: ProductPromotionPort = {
       price: activity.price,
       originalPrice: activity.originalPrice,
       endAt: activity.endAt.toISOString(),
-      canBuy: canBuy(activity, ctx.clock.now()),
+      canBuy: canBuy({ ...activity, stock: activity.sellableStock }, ctx.clock.now()),
       seatsRequired: null,
       shipAfterDays: activity.shipAfterDays,
       perOrderQuantity: activity.perOrderQuantity,
-      skus: service.toStorefrontSkus(skus),
+      skus: service.toStorefrontSkus(skus, activity.sellableStock),
     };
   },
 };

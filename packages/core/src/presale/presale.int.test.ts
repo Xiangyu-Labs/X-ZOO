@@ -646,6 +646,59 @@ describe('paying', () => {
     expect(await effectsFor(String(orderId), 'presale.paid')).toHaveLength(1);
   });
 
+  it('serializes deletion against the first reservation', async () => {
+    const fixture = await makeActivity({ stock: 8 });
+    const userId = await makeUser();
+    const outcomes = await Promise.allSettled([
+      placeOrder({ fixture, userId }),
+      service.adminActivityDelete(asAdmin(['presale:activity:delete']), {
+        id: String(fixture.activityId),
+      }),
+    ]);
+    expect(outcomes.filter((one) => one.status === 'fulfilled')).toHaveLength(1);
+    const [campaign] = await harness.ctx.db
+      .select()
+      .from(presaleActivities)
+      .where(eq(presaleActivities.id, fixture.activityId));
+    expect(campaign?.deletedAt !== null).toBe(outcomes[1].status === 'fulfilled');
+    expect(campaign?.stock).toBe(outcomes[0].status === 'fulfilled' ? 7 : 8);
+  });
+
+  it('projects exhausted campaign and variant quotas even with positive stock', async () => {
+    const fixture = await makeActivity({ stock: 10 });
+    const ctx = asUser(await makeUser());
+    const get = () => service.detail(ctx, { id: String(fixture.activityId) });
+    await harness.ctx.db
+      .update(presaleActivities)
+      .set({ totalQuota: 1, sales: 1 })
+      .where(eq(presaleActivities.id, fixture.activityId));
+    const depleted = await get();
+    expect(depleted).toMatchObject({ canBuy: false, stock: 0 });
+    expect(depleted.skus[0]?.stock).toBe(0);
+    await harness.ctx.db
+      .update(presaleActivities)
+      .set({ totalQuota: 10 })
+      .where(eq(presaleActivities.id, fixture.activityId));
+    await harness.ctx.db
+      .update(presaleActivitySkus)
+      .set({ quota: 1, sales: 1 })
+      .where(eq(presaleActivitySkus.activityId, fixture.activityId));
+    expect(await get()).toMatchObject({ canBuy: false, stock: 0 });
+  });
+
+  it('preserves the checkout promise when the campaign changes before payment', async () => {
+    const fixture = await makeActivity({ shipAfterDays: 5 });
+    const orderId = await placeOrder({ userId: await makeUser(), fixture });
+    await harness.ctx.db
+      .update(presaleActivities)
+      .set({ shipAfterDays: 18 })
+      .where(eq(presaleActivities.id, fixture.activityId));
+    await pay(orderId);
+    expect((await readPresaleOrder(orderId))?.shipNotBeforeAt?.toISOString()).toBe(
+      '2026-06-06T00:00:00.000Z',
+    );
+  });
+
   it('keeps the promise a later edit of the campaign tries to move', async () => {
     const fixture = await makeActivity({ stock: 10, shipAfterDays: 15 });
     const userId = await makeUser();
@@ -1599,7 +1652,7 @@ describe('shopper notifications', () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({ code: 'presale_paid', title: '预售付款成功' });
     expect(messages[0]?.content).toBe(
-      `您预订的「${title}」已付款 ¥59.00，将于 2026-06-17 起发货。`,
+      `您预订的「${title}」已付款 ¥59.00，最迟于 2026-06-17 04:00（北京时间）发货。`,
     );
     expect(messages[0]?.data).toMatchObject({
       route: { route: 'order', params: { id: String(orderId) } },

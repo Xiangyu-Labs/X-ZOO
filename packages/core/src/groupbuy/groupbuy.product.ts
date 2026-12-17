@@ -109,7 +109,7 @@ const port: ProductPromotionPort = {
       seatsRequired: activity.seatsRequired,
       shipAfterDays: null,
       perOrderQuantity: activity.perOrderQuantity,
-      skus: service.toStorefrontSkus(skus),
+      skus: service.toStorefrontSkus(skus, activity.sellableStock),
     };
   },
 };

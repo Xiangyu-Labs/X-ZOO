@@ -2,6 +2,7 @@ import {
   guardProductPromotionWrite,
   associateProductPromotion,
   lockProductPromotionForWrite,
+  lockPromotionDeletion,
   touchProductPromotion,
 } from '../catalog';
 import type { PageQuery } from '@shop/contracts/conventions';
@@ -198,12 +199,18 @@ export async function adminActivitySetStatus(
 export async function adminActivityDelete(ctx: Ctx, input: { id: string }): Promise<void> {
   const id = Number(input.id);
   await ctx.withTx(async (tx) => {
-    await mustFindActivity(ctx, id, tx);
+    const original = await mustFindActivity(ctx, id, tx);
+    await lockPromotionDeletion(ctx, tx, original.productId, 'presale');
+    const locked = await repo.lockActivityRemoval(tx, id);
+    if (!locked) throw new DomainError('PRESALE_ACTIVITY_NOT_FOUND');
+
     const live = await repo.countLiveOrders(tx, id);
     if (live > 0) {
       throw new DomainError('PRESALE_ACTIVITY_IN_USE', { details: { liveOrders: live } });
     }
-    await repo.softDeleteActivity(tx, { id, now: ctx.clock.now() });
+    const deleted = await repo.softDeleteActivity(tx, { id, now: ctx.clock.now() });
+    if (!deleted.won) throw new DomainError('PRESALE_ACTIVITY_NOT_FOUND');
+    await touchProductPromotion(ctx, tx, original.productId, 'presale', String(id));
   });
 }
 
@@ -345,7 +352,10 @@ export function storefrontReadable(activity: repo.ActivityRow | null): repo.Acti
 }
 
 /** The SKUs a shopper can pick: enabled ones, priced as the campaign prices them. */
-export function toStorefrontSkus(skus: readonly repo.ActivitySkuRow[]): PresaleDetail['skus'] {
+export function toStorefrontSkus(
+  skus: readonly repo.ActivitySkuRow[],
+  available: number,
+): PresaleDetail['skus'] {
   return skus
     .filter((sku) => sku.isEnabled)
     .map((sku) => ({
@@ -357,7 +367,15 @@ export function toStorefrontSkus(skus: readonly repo.ActivitySkuRow[]): PresaleD
       // The struck-through price is the catalogue's, not the campaign's:
       // showing 预售价 twice would be a discount of nothing.
       originalPrice: sku.skuOriginalPrice ?? sku.skuPrice,
-      stock: sku.stock,
+      stock: Math.max(
+        0,
+        Math.min(
+          sku.stock,
+          sku.visibleStock,
+          available,
+          sku.quota === null ? sku.stock : sku.quota - sku.sales,
+        ),
+      ),
     }));
 }
 
@@ -381,7 +399,7 @@ export async function detail(ctx: Ctx, input: { id: string }): Promise<PresaleDe
     descriptionBlocks: description
       ? storedDescriptionBlocks(description.html, description.blocks)
       : [],
-    skus: toStorefrontSkus(skus),
+    skus: toStorefrontSkus(skus, activity.sellableStock),
   };
 }
 
@@ -522,14 +540,14 @@ function toCard(row: repo.ActivityRow, now: Date): PresaleCard {
     imageUrl: row.imageUrl,
     price: row.price,
     originalPrice: row.originalPrice,
-    stock: row.stock,
+    stock: row.sellableStock,
     sales: row.sales,
     startAt: row.startAt.toISOString(),
     endAt: row.endAt.toISOString(),
     shipAfterDays: row.shipAfterDays,
     // The server's decision, never the client's: the button is disabled by the
     // same rule the `OrderKindHandler` will enforce a moment later.
-    canBuy: canBuy(row, now),
+    canBuy: canBuy({ ...row, stock: row.sellableStock }, now),
   };
 }
 

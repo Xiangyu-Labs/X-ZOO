@@ -2011,6 +2011,46 @@ describe('the admin surface', () => {
     }
   });
 
+  it('serializes deletion against the first reservation', async () => {
+    const fixture = await makeActivity({ stock: 8 });
+    const userId = await makeUser();
+    const outcomes = await Promise.allSettled([
+      placeOrder({ fixture, userId }),
+      service.adminActivityDelete(asAdmin(['groupbuy:activity:delete']), {
+        id: String(fixture.activityId),
+      }),
+    ]);
+    expect(outcomes.filter((one) => one.status === 'fulfilled')).toHaveLength(1);
+    const [campaign] = await harness.ctx.db
+      .select()
+      .from(groupbuyActivities)
+      .where(eq(groupbuyActivities.id, fixture.activityId));
+    expect(campaign?.deletedAt !== null).toBe(outcomes[1].status === 'fulfilled');
+    expect(campaign?.stock).toBe(outcomes[0].status === 'fulfilled' ? 7 : 8);
+  });
+
+  it('projects exhausted campaign and variant quotas even with positive stock', async () => {
+    const fixture = await makeActivity({ stock: 10 });
+    const ctx = asUser(await makeUser());
+    const get = () => service.detail(ctx, { id: String(fixture.activityId) });
+    await harness.ctx.db
+      .update(groupbuyActivities)
+      .set({ totalQuota: 1, sales: 1 })
+      .where(eq(groupbuyActivities.id, fixture.activityId));
+    const depleted = await get();
+    expect(depleted).toMatchObject({ canBuy: false, stock: 0 });
+    expect(depleted.skus[0]?.stock).toBe(0);
+    await harness.ctx.db
+      .update(groupbuyActivities)
+      .set({ totalQuota: 10 })
+      .where(eq(groupbuyActivities.id, fixture.activityId));
+    await harness.ctx.db
+      .update(groupbuyActivitySkus)
+      .set({ quota: 1, sales: 1 })
+      .where(eq(groupbuyActivitySkus.activityId, fixture.activityId));
+    expect(await get()).toMatchObject({ canBuy: false, stock: 0 });
+  });
+
   it('reports what a campaign did', async () => {
     const fixture = await makeActivity({ seatsRequired: 2, stock: 10 });
     const leader = await makeUser();

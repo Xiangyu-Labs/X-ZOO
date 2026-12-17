@@ -70,8 +70,19 @@ const PAID_ORDER_STATUSES = ['paid', 'shipped', 'received', 'completed'] as cons
 // ---------------------------------------------------------------------------
 
 export interface ActivityRow extends GroupbuyActivity {
+  sellableStock: number;
   productName: string;
 }
+
+/** The same limits the reservation and sale commit enforce. The admin
+ * projection keeps its raw stock values for editing. */
+const sellableStock = sql<number>`greatest(0,least(${groupbuyActivities}.stock,
+    coalesce(${groupbuyActivities}.total_quota-${groupbuyActivities}.sales,${groupbuyActivities}.stock),
+    coalesce((select sum(greatest(0,least(a.stock,ps.stock,coalesce(a.quota-a.sales,a.stock))))
+       from ${groupbuyActivitySkus} a join product_skus ps on ps.id=a.sku_id
+       where a.activity_id=${groupbuyActivities}.id and a.is_enabled and ps.is_visible),0)))`.mapWith(
+  Number,
+);
 
 export interface ActivityListFilters {
   keyword?: string | undefined;
@@ -134,7 +145,7 @@ export async function listActivities(
   const direction = filters.sortOrder === 'asc' ? asc : desc;
 
   const rows = await db
-    .select({ activity: groupbuyActivities, productName: products.name })
+    .select({ activity: groupbuyActivities, productName: products.name, sellableStock })
     .from(groupbuyActivities)
     .innerJoin(products, eq(products.id, groupbuyActivities.productId))
     .where(where)
@@ -149,7 +160,11 @@ export async function listActivities(
     .where(where);
 
   return {
-    rows: rows.map((row) => ({ ...row.activity, productName: row.productName })),
+    rows: rows.map((row) => ({
+      ...row.activity,
+      productName: row.productName,
+      sellableStock: row.sellableStock,
+    })),
     total: totalRow?.value ?? 0,
   };
 }
@@ -160,7 +175,7 @@ export async function findActivity(
   options?: { sellableProductOnly?: boolean },
 ): Promise<ActivityRow | null> {
   const [row] = await db
-    .select({ activity: groupbuyActivities, productName: products.name })
+    .select({ activity: groupbuyActivities, productName: products.name, sellableStock })
     .from(groupbuyActivities)
     .innerJoin(products, eq(products.id, groupbuyActivities.productId))
     .where(
@@ -173,7 +188,9 @@ export async function findActivity(
       ),
     )
     .limit(1);
-  return row ? { ...row.activity, productName: row.productName } : null;
+  return row
+    ? { ...row.activity, productName: row.productName, sellableStock: row.sellableStock }
+    : null;
 }
 
 export async function insertActivity(
@@ -248,6 +265,16 @@ export async function closeActivity(
   });
 }
 
+/** Lock the activity after its parent, without taking the SKU locks in
+ * reverse order to a concurrent reservation/payment. */
+export async function lockActivityRemoval(tx: Tx, id: number) {
+  const [found] = await tx
+    .select({ id: groupbuyActivities.id })
+    .from(groupbuyActivities)
+    .where(and(eq(groupbuyActivities.id, id), isNull(groupbuyActivities.deletedAt)))
+    .for('no key update');
+  return found !== undefined;
+}
 export async function softDeleteActivity(
   tx: Tx,
   args: { id: number; now: Date },
@@ -413,6 +440,7 @@ export async function foldActivityViews(
 // ---------------------------------------------------------------------------
 
 export interface ActivitySkuRow {
+  visibleStock: number;
   id: number;
   activityId: number;
   skuId: number;
@@ -430,6 +458,10 @@ export interface ActivitySkuRow {
 }
 
 const activitySkuSelection = {
+  visibleStock:
+    sql<number>`case when ${productSkus.isVisible} then ${productSkus.stock} else 0 end`.mapWith(
+      Number,
+    ),
   id: groupbuyActivitySkus.id,
   activityId: groupbuyActivitySkus.activityId,
   skuId: groupbuyActivitySkus.skuId,
@@ -644,6 +676,7 @@ export async function reserveActivityStock(
 
   const activity = await conditionalUpdate(tx, groupbuyActivities, {
     where: and(
+      isNull(groupbuyActivities.deletedAt),
       eq(groupbuyActivities.id, args.activityId),
       sql`${groupbuyActivities.stock} >= ${args.quantity}`,
       sql`(${groupbuyActivities.totalQuota} is null or ${groupbuyActivities.sales} + ${args.quantity} <= ${groupbuyActivities.totalQuota})`,
@@ -908,6 +941,7 @@ export interface GroupRow extends GroupbuyGroup {
   activityStatus: ActivityStatus;
   activityStartAt: Date;
   activityDeletedAt: Date | null;
+  activityStock: number;
   leaderNickname: string | null;
   leaderAvatarUrl: string | null;
   /** Null for old teams whose settlement provenance can no longer be proved. */
@@ -934,6 +968,7 @@ const groupSelection = {
   activityStatus: groupbuyActivities.status,
   activityStartAt: groupbuyActivities.startAt,
   activityDeletedAt: groupbuyActivities.deletedAt,
+  activityStock: sellableStock,
   leaderNickname: users.nickname,
   leaderAvatarUrl: users.avatarUrl,
   settlementVirtual,
@@ -949,6 +984,7 @@ function toGroupRow(row: {
   activityStatus: ActivityStatus;
   activityStartAt: Date;
   activityDeletedAt: Date | null;
+  activityStock: number;
   leaderNickname: string | null;
   leaderAvatarUrl: string | null;
   settlementVirtual: boolean | null;

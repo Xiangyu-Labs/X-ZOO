@@ -316,6 +316,13 @@
       "when": 1797494316204,
       "tag": "0044_system_refund_obligations",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797495309414,
+      "tag": "0045_presale_shipping_promise",
+      "breakpoints": true
     }
   ]
 }

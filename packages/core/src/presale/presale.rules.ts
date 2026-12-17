@@ -143,11 +143,8 @@ export function assertActivityPriceApplied(args: {
 /**
  * 预售发货：付款后 N 天内发货.
  *
- * The promise is made when the money arrives, not when the order is placed, so
- * an order that sat unpaid for a week does not ship a week early. Frozen onto
- * `presale_orders.ship_not_before_at` rather than recomputed, because the
- * operator may shorten `shipAfterDays` later and a promise already made to a
- * shopper is not theirs to move.
+ * The interval starts at payment. The legacy name is preserved; the date is
+ * a deadline, never a ban on earlier shipment. Zero days means 尽快发货.
  */
 export function shipNotBefore(paidAt: Date, shipAfterDays: number): Date {
   return new Date(paidAt.getTime() + shipAfterDays * 86_400_000);

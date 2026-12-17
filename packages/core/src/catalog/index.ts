@@ -224,4 +224,8 @@ export {
 } from './catalog.promotion';
 export { productPromotionForm } from './catalog.promotion.rules';
 
-export { lockProductPromotionForWrite, touchProductPromotion } from './catalog.promotion';
+export {
+  lockProductPromotionForWrite,
+  touchProductPromotion,
+  lockPromotionDeletion,
+} from './catalog.promotion';

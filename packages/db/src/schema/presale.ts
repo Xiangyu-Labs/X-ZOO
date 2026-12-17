@@ -191,7 +191,10 @@ export const presaleOrders = pgTable(
     finalPaidAt: instant(),
     /** Deadline for the balance. The expiry sweep reads it. */
     finalDueAt: instant(),
-    /** Earliest ship date, derived from `presale_activities.shipAfterDays` at payment. */
+    /** New orders keep the days shown at checkout. Null means a legacy order. */
+    promisedDays: integer(),
+    /** Latest promised shipment time. Legacy column name retained for compatibility.
+     * Equal to finalPaidAt for zero days (as soon as possible), not a hold. */
     shipNotBeforeAt: instant(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

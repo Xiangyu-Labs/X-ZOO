@@ -190,6 +190,7 @@ export const presaleKindHandler: OrderKindHandler = {
     }
 
     await repo.insertPresaleOrder(tx, {
+      promisedDays: meta.shipAfterDays,
       orderId,
       activityId: meta.activityId,
       // Snapshot: the activity may be re-configured after the order was placed,
@@ -208,9 +209,7 @@ export const presaleKindHandler: OrderKindHandler = {
   },
 
   /**
-   * 确认订单's 发货时间: the activity's `shipAfterDays` as it stands. The promise itself is
-   * made at payment (`handlePaid` stamps `ship_not_before_at` from the same column), so
-   * this is what the shopper gets unless the operator edits the campaign in between.
+   * The day count is frozen with the order; the clock starts at payment.
    */
   async previewTerms(db, selections) {
     const activityId = Number(selections['activityId']);
@@ -333,6 +332,7 @@ async function handlePaid(tx: Tx, ctx: Ctx, event: { orderId: number; at: Date }
 
   const [reservation] = await repo.listStockLedger(tx, event.orderId);
   const activity = await repo.findActivityRow(tx, presale.activityId);
+  const days = presale.promisedDays ?? activity?.shipAfterDays ?? 0;
 
   const moved = await repo.setStage(tx, {
     orderId: event.orderId,
@@ -341,7 +341,7 @@ async function handlePaid(tx: Tx, ctx: Ctx, event: { orderId: number; at: Date }
     now: event.at,
     patch: {
       finalPaidAt: event.at,
-      shipNotBeforeAt: shipNotBefore(event.at, activity?.shipAfterDays ?? 0),
+      shipNotBeforeAt: shipNotBefore(event.at, days),
     },
   });
   if (!moved.won) return;
@@ -388,7 +388,7 @@ async function handlePaid(tx: Tx, ctx: Ctx, event: { orderId: number; at: Date }
     payload: {
       orderId: String(event.orderId),
       activityId: String(presale.activityId),
-      shipAfterDays: String(activity?.shipAfterDays ?? 0),
+      shipAfterDays: String(days),
     },
   });
 }

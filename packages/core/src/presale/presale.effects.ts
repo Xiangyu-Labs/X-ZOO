@@ -156,6 +156,10 @@ async function handlePaidEffect(ctx: Ctx, effect: Effect): Promise<void> {
   const notice = await repo.findOrderNotice(ctx.db, Number(payload.orderId));
   if (!notice || notice.stage !== 'final_paid' || notice.shipNotBeforeAt === null) return;
   const shipDate = formatShopTime(notice.shipNotBeforeAt, 'day');
+  const shipPromise =
+    notice.shipNotBeforeAt.getTime() === notice.finalPaidAt?.getTime()
+      ? '将尽快发货'
+      : `最迟于 ${formatShopTime(notice.shipNotBeforeAt, 'minute')}（北京时间）发货`;
 
   await ctx.withTx((tx) =>
     notify(tx, ctx, {
@@ -168,6 +172,7 @@ async function handlePaidEffect(ctx: Ctx, effect: Effect): Promise<void> {
         activityTitle: notice.activityTitle,
         amount: notice.paidAmount ?? '',
         shipDate,
+        shipPromise,
       },
     }),
   );

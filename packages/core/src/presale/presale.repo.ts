@@ -72,8 +72,19 @@ const LIVE_ORDER_STATUSES = ['pending_payment', 'paid', 'shipped', 'received'] a
 // ---------------------------------------------------------------------------
 
 export interface ActivityRow extends PresaleActivity {
+  sellableStock: number;
   productName: string;
 }
+
+/** The same limits the reservation and sale commit enforce. The admin
+ * projection keeps its raw stock values for editing. */
+const sellableStock = sql<number>`greatest(0,least(${presaleActivities}.stock,
+    coalesce(${presaleActivities}.total_quota-${presaleActivities}.sales,${presaleActivities}.stock),
+    coalesce((select sum(greatest(0,least(a.stock,ps.stock,coalesce(a.quota-a.sales,a.stock))))
+       from ${presaleActivitySkus} a join product_skus ps on ps.id=a.sku_id
+       where a.activity_id=${presaleActivities}.id and a.is_enabled and ps.is_visible),0)))`.mapWith(
+  Number,
+);
 
 export interface ActivityListFilters {
   keyword?: string | undefined;
@@ -135,7 +146,7 @@ export async function listActivities(
   const direction = filters.sortOrder === 'asc' ? asc : desc;
 
   const rows = await db
-    .select({ activity: presaleActivities, productName: products.name })
+    .select({ activity: presaleActivities, productName: products.name, sellableStock })
     .from(presaleActivities)
     .innerJoin(products, eq(products.id, presaleActivities.productId))
     .where(where)
@@ -150,7 +161,11 @@ export async function listActivities(
     .where(where);
 
   return {
-    rows: rows.map((row) => ({ ...row.activity, productName: row.productName })),
+    rows: rows.map((row) => ({
+      ...row.activity,
+      productName: row.productName,
+      sellableStock: row.sellableStock,
+    })),
     total: totalRow?.value ?? 0,
   };
 }
@@ -161,7 +176,7 @@ export async function findActivity(
   options?: { sellableProductOnly?: boolean },
 ): Promise<ActivityRow | null> {
   const [row] = await db
-    .select({ activity: presaleActivities, productName: products.name })
+    .select({ activity: presaleActivities, productName: products.name, sellableStock })
     .from(presaleActivities)
     .innerJoin(products, eq(products.id, presaleActivities.productId))
     .where(
@@ -174,7 +189,9 @@ export async function findActivity(
       ),
     )
     .limit(1);
-  return row ? { ...row.activity, productName: row.productName } : null;
+  return row
+    ? { ...row.activity, productName: row.productName, sellableStock: row.sellableStock }
+    : null;
 }
 
 /**
@@ -231,6 +248,16 @@ export async function setActivityStatus(
   });
 }
 
+/** Lock the activity after its parent, without taking the SKU locks in
+ * reverse order to a concurrent reservation/payment. */
+export async function lockActivityRemoval(tx: Tx, id: number) {
+  const [found] = await tx
+    .select({ id: presaleActivities.id })
+    .from(presaleActivities)
+    .where(and(eq(presaleActivities.id, id), isNull(presaleActivities.deletedAt)))
+    .for('no key update');
+  return found !== undefined;
+}
 export async function softDeleteActivity(
   tx: Tx,
   args: { id: number; now: Date },
@@ -246,6 +273,7 @@ export async function softDeleteActivity(
 // ---------------------------------------------------------------------------
 
 export interface ActivitySkuRow {
+  visibleStock: number;
   id: number;
   activityId: number;
   skuId: number;
@@ -262,6 +290,10 @@ export interface ActivitySkuRow {
 }
 
 const activitySkuSelection = {
+  visibleStock:
+    sql<number>`case when ${productSkus.isVisible} then ${productSkus.stock} else 0 end`.mapWith(
+      Number,
+    ),
   id: presaleActivitySkus.id,
   activityId: presaleActivitySkus.activityId,
   skuId: presaleActivitySkus.skuId,
@@ -472,6 +504,7 @@ export async function reserveActivityStock(
 
   const activity = await conditionalUpdate(tx, presaleActivities, {
     where: and(
+      isNull(presaleActivities.deletedAt),
       eq(presaleActivities.id, args.activityId),
       sql`${presaleActivities.stock} >= ${args.quantity}`,
       sql`(${presaleActivities.totalQuota} is null or ${presaleActivities.sales} + ${args.quantity} <= ${presaleActivities.totalQuota})`,
@@ -654,6 +687,7 @@ export async function insertPresaleOrder(
 
 /** Everything a notice about one presale order says. */
 export interface OrderNoticeRow {
+  finalPaidAt: Date | null;
   orderId: number;
   orderNo: string;
   paidAmount: string | null;
@@ -673,6 +707,7 @@ export async function findOrderNotice(db: DbOrTx, orderId: number): Promise<Orde
       userId: orders.userId,
       stage: presaleOrders.stage,
       shipNotBeforeAt: presaleOrders.shipNotBeforeAt,
+      finalPaidAt: presaleOrders.finalPaidAt,
       activityId: presaleActivities.id,
       activityTitle: presaleActivities.title,
     })

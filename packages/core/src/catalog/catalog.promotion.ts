@@ -154,6 +154,13 @@ export async function lockProductPromotionForWrite(
   if (!(await repo.lockPromotionProduct(tx, productId)))
     throw new DomainError('CATALOG_PRODUCT_NOT_FOUND');
 }
+/** Deletion keeps the domain-specific delete permission. Use exactly the
+ * same parent lock as checkout, without expanding edit permissions. */
+export async function lockPromotionDeletion(ctx: Ctx, tx: Tx, productId: number, kind: Kind) {
+  if (!hasPermission(ctx.actor, `${kind}:activity:delete`)) throw new DomainError('FORBIDDEN');
+  await repo.lockPromotionProducts(tx, [productId]);
+}
+
 export async function touchProductPromotion(
   ctx: Ctx,
   tx: Tx,

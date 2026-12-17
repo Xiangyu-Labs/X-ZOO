@@ -3,6 +3,7 @@ import {
   guardProductPromotionWrite,
   associateProductPromotion,
   lockProductPromotionForWrite,
+  lockPromotionDeletion,
   touchProductPromotion,
 } from '../catalog';
 import type { PageQuery } from '@shop/contracts/conventions';
@@ -241,12 +242,18 @@ export async function adminActivitySetStatus(
 export async function adminActivityDelete(ctx: Ctx, input: { id: string }): Promise<void> {
   const id = Number(input.id);
   await ctx.withTx(async (tx) => {
-    await mustFindActivity(ctx, id, tx);
+    const original = await mustFindActivity(ctx, id, tx);
+    await lockPromotionDeletion(ctx, tx, original.productId, 'groupbuy');
+    const locked = await repo.lockActivityRemoval(tx, id);
+    if (!locked) throw new DomainError('GROUPBUY_ACTIVITY_NOT_FOUND');
+
     const forming = await repo.countFormingGroups(tx, id);
     if (forming > 0) {
       throw new DomainError('GROUPBUY_ACTIVITY_IN_USE', { details: { formingGroups: forming } });
     }
-    await repo.softDeleteActivity(tx, { id, now: ctx.clock.now() });
+    const deleted = await repo.softDeleteActivity(tx, { id, now: ctx.clock.now() });
+    if (!deleted.won) throw new DomainError('GROUPBUY_ACTIVITY_NOT_FOUND');
+    await touchProductPromotion(ctx, tx, original.productId, 'groupbuy', String(id));
   });
 }
 
@@ -540,7 +547,10 @@ export async function banners(
  * The SKUs a shopper can pick: enabled ones, priced as the campaign prices
  * them. Shared with the product page's promotion block (`groupbuy.product.ts`).
  */
-export function toStorefrontSkus(skus: readonly repo.ActivitySkuRow[]): GroupbuyDetail['skus'] {
+export function toStorefrontSkus(
+  skus: readonly repo.ActivitySkuRow[],
+  available: number,
+): GroupbuyDetail['skus'] {
   return skus
     .filter((sku) => sku.isEnabled)
     .map((sku) => ({
@@ -550,7 +560,15 @@ export function toStorefrontSkus(skus: readonly repo.ActivitySkuRow[]): Groupbuy
       imageUrl: sku.imageUrl,
       price: sku.price,
       originalPrice: sku.skuOriginalPrice ?? sku.skuPrice,
-      stock: sku.stock,
+      stock: Math.max(
+        0,
+        Math.min(
+          sku.stock,
+          sku.visibleStock,
+          available,
+          sku.quota === null ? sku.stock : sku.quota - sku.sales,
+        ),
+      ),
     }));
 }
 
@@ -560,7 +578,7 @@ export function toStorefrontSkus(skus: readonly repo.ActivitySkuRow[]): Groupbuy
  * `OrderKindHandler` will enforce a moment later.
  */
 export function canJoin(row: repo.ActivityRow, now: Date): boolean {
-  return isActivityOpen(row, now) && row.stock > 0;
+  return isActivityOpen(row, now) && row.sellableStock > 0;
 }
 
 export async function detail(ctx: Ctx, input: { id: string }): Promise<GroupbuyDetail> {
@@ -593,7 +611,7 @@ export async function detail(ctx: Ctx, input: { id: string }): Promise<GroupbuyD
     descriptionBlocks: description
       ? storedDescriptionBlocks(description.html, description.blocks)
       : [],
-    skus: toStorefrontSkus(skus),
+    skus: toStorefrontSkus(skus, activity.sellableStock),
     myOpenGroupId: toIdOrNull(myOpenGroup?.id ?? null),
     myOpenGroupRole: myOpenGroup?.role ?? null,
   };
@@ -817,6 +835,7 @@ async function buildGroupView(ctx: Ctx, groupId: number): Promise<GroupbuyGroupV
     // deleted activity still refuses, as the order does.
     canJoin:
       mine === null &&
+      row.activityStock > 0 &&
       isGroupJoinable(row, now) &&
       isActivityOpenForJoin(
         {
@@ -961,7 +980,7 @@ function toCard(row: repo.ActivityRow, formingGroups: number, now: Date): Groupb
     price: row.price,
     originalPrice: row.originalPrice,
     seatsRequired: row.seatsRequired,
-    stock: row.stock,
+    stock: row.sellableStock,
     sales: row.sales,
     startAt: row.startAt.toISOString(),
     endAt: row.endAt.toISOString(),
