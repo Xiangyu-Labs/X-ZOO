@@ -120,6 +120,67 @@ async function resolveNeed(
   }
 }
 
+const SOURCE_CONCURRENCY = 4;
+const CARD_BATCH = 100;
+
+/** Schedule distinct sources, never all the slots of every tab at once. Manual picks
+ * share one inventory of cards, then recover each editor's order (including duplicates). */
+async function fillSlots(
+  ctx: Ctx,
+  requests: { need: DataNeed; block: PublicBlock; slot: string }[],
+  resolvers: DataResolvers,
+  batchProducts: boolean,
+) {
+  const groups = new Map<string, typeof requests>();
+  const manual: { ids: string[]; block: PublicBlock; slot: string }[] = [];
+  for (const request of requests) {
+    const { need, block, slot } = request;
+    if (batchProducts && need.kind === 'products' && need.source.mode === 'manual') {
+      manual.push({ ids: need.source.ids, block, slot });
+      continue;
+    }
+    const key = JSON.stringify(need);
+    const same = groups.get(key) ?? [];
+    same.push(request);
+    groups.set(key, same);
+  }
+  const jobs = Array.from(groups.values(), (group) => async () => {
+    const value = await resolveNeed(ctx, group[0]!.need, resolvers);
+    for (const { block, slot } of group) block.data[slot] = value;
+  });
+  const ids = [...new Set(manual.flatMap((entry) => entry.ids))];
+  const cards = new Map<string, ProductSummary>();
+  const failed = new Set<string>();
+  for (let from = 0; from < ids.length; from += CARD_BATCH) {
+    const slice = ids.slice(from, from + CARD_BATCH);
+    jobs.push(async () => {
+      const rows = await resolveNeed(
+        ctx,
+        { kind: 'products', source: { mode: 'manual', ids: slice } },
+        resolvers,
+      );
+      if (!rows) {
+        for (const id of slice) failed.add(id);
+        return;
+      }
+      for (const item of rows as ProductSummary[]) cards.set(item.id, item);
+    });
+  }
+  let next = 0;
+  async function worker() {
+    while (next < jobs.length) {
+      const run = jobs[next++]!;
+      await run();
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(jobs.length, SOURCE_CONCURRENCY) }, worker));
+  for (const entry of manual) {
+    entry.block.data[entry.slot] = entry.ids.some((id) => failed.has(id))
+      ? null
+      : entry.ids.flatMap((id) => cards.get(id) ?? []);
+  }
+}
+
 /**
  * Builds the public layer from a stored document: migrate, parse, drop what
  * cannot be served, cap the data blocks, resolve their data in parallel.
@@ -142,7 +203,8 @@ async function buildPublicPage(
 
   const root = pageRootProps.safeParse(document.root.props);
   let dataBlocks = 0;
-  const pending: Promise<PublicBlock>[] = [];
+  const blocks: PublicBlock[] = [];
+  const requests: { need: DataNeed; block: PublicBlock; slot: string }[] = [];
   for (const block of document.blocks.slice(0, DECOR_LIMITS.blocks)) {
     const definition = registry.get(block.type);
     if (!definition) continue; // unknown type: skipped (DECOR-016)
@@ -160,29 +222,23 @@ async function buildPublicPage(
     const personalNeeds = definition.personal
       ? (definition.personal as (props: unknown) => Record<string, PersonalNeed>)(props)
       : {};
-    pending.push(
-      (async () => {
-        const entries = await Promise.all(
-          Object.entries(needs).map(
-            async ([slot, need]) => [slot, await resolveNeed(anonymous, need, resolvers)] as const,
-          ),
-        );
-        return {
-          id: block.id,
-          type: block.type,
-          v: definition.v,
-          props,
-          data: Object.fromEntries(entries),
-          kinds: Object.fromEntries(Object.entries(needs).map(([slot, need]) => [slot, need.kind])),
-          personalNeeds,
-        };
-      })(),
-    );
+    const output: PublicBlock = {
+      id: block.id,
+      type: block.type,
+      v: definition.v,
+      props,
+      data: {},
+      kinds: Object.fromEntries(Object.entries(needs).map(([slot, need]) => [slot, need.kind])),
+      personalNeeds,
+    };
+    blocks.push(output);
+    for (const [slot, need] of Object.entries(needs)) requests.push({ block: output, slot, need });
   }
+  await fillSlots(anonymous, requests, resolvers, options.resolvers?.products === undefined);
   return {
     ...source,
     root: { props: root.success ? root.data : pageRootProps.parse({}) },
-    blocks: await Promise.all(pending),
+    blocks,
     resolvedAt: ctx.clock.now().toISOString(),
   };
 }
@@ -412,33 +468,57 @@ async function refreshGuestCoupons(ctx: Ctx, page: PublicPage) {
   }
 }
 
+// Share only the cold public build in this database. Visibility, platform and wallets
+// are applied to each caller after this promise settles. Remove failed work, too.
+const building = new WeakMap<Ctx['db'], Map<number, Promise<PublicPage>>>();
+async function shareBuild(db: Ctx['db'], revision: number, build: () => Promise<PublicPage>) {
+  const scope = building.get(db) ?? new Map<number, Promise<PublicPage>>();
+  building.set(db, scope);
+  const pending = scope.get(revision);
+  if (pending) return pending;
+  const request = build();
+  scope.set(revision, request);
+  try {
+    return await request;
+  } finally {
+    scope.delete(revision);
+  }
+}
+
 /** A published revision, through the cache. */
 async function servePublished(
   ctx: Ctx,
-  row: repo.DocumentWithLive,
+  row: repo.LivePointer,
   input: ResolveInput,
   options: ResolveOptions,
 ): Promise<ResolvedPage> {
-  const revisionId = row.document.publishedRevisionId;
-  if (revisionId === null || row.live === null) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
+  const revisionId = row.publishedRevisionId;
+  if (revisionId === null) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
   const cacheable = options.registry === undefined && options.resolvers === undefined;
   let page = cacheable ? await readCachedPage<PublicPage>(ctx, revisionId) : null;
   if (!page) {
-    const revision = await repo.findRevision(ctx.db, revisionId);
-    if (!revision) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
-    page = await buildPublicPage(
-      ctx,
-      {
-        id: String(row.document.id),
-        kind: row.document.kind,
-        revision: revision.number,
-        preview: false,
-        version: `rev-${revision.id}`,
-      },
-      revision.content as StoredDocument,
-      options,
-    );
-    if (cacheable) await writeCachedPage(ctx, revisionId, page);
+    const build = async () => {
+      const revision = await repo.findRevision(ctx.db, revisionId);
+      if (!revision) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
+      const built = await buildPublicPage(
+        ctx,
+        {
+          id: String(row.id),
+          kind: row.kind,
+          revision: revision.number,
+          preview: false,
+          version: `rev-${revision.id}`,
+        },
+        revision.content as StoredDocument,
+        options,
+      );
+      const degraded = built.blocks.some((block) =>
+        Object.values(block.data).some((value) => value === null),
+      );
+      if (cacheable && !degraded) await writeCachedPage(ctx, revisionId, built);
+      return built;
+    };
+    page = cacheable ? await shareBuild(ctx.db, revisionId, build) : await build();
   } else {
     await Promise.all([refreshPrices(ctx, page), refreshGuestCoupons(ctx, page)]);
   }
@@ -451,7 +531,7 @@ export async function resolveHome(
   input: ResolveInput,
   options: ResolveOptions = {},
 ): Promise<ResolvedPage> {
-  const row = await repo.findDesignated(ctx.db, 'home');
+  const row = await repo.livePointer(ctx.db, 'home');
   if (!row) throw new DomainError('DECOR_HOME_NOT_SET');
   return servePublished(ctx, row, input, options);
 }
@@ -465,7 +545,7 @@ export async function resolveUserCenter(
   input: ResolveInput,
   options: ResolveOptions = {},
 ): Promise<ResolvedPage> {
-  const row = await repo.findDesignated(ctx.db, 'user_center');
+  const row = await repo.livePointer(ctx.db, 'user_center');
   if (row) return servePublished(ctx, row, input, options);
   const page = await buildPublicPage(
     ctx,
@@ -510,8 +590,8 @@ export async function resolveDocument(
     );
     return finish(ctx, page, input, options);
   }
-  const row = await repo.findDocument(ctx.db, id);
-  if (!row || row.document.publishedRevisionId === null) {
+  const row = await repo.livePointer(ctx.db, id);
+  if (!row || row.publishedRevisionId === null) {
     throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
   }
   return servePublished(ctx, row, input, options);

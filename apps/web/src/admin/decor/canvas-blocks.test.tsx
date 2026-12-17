@@ -109,7 +109,7 @@ describe('the batch-1 blocks on the canvas', () => {
         {renderBlock('productTabs', fixtureProductTabs)}
       </DecorCanvasDataProvider>,
     );
-    expect(screen.getByText('推荐')).toBeInTheDocument();
+    expect(await screen.findByText('推荐')).toBeInTheDocument();
     expect(await screen.findByText('厨房收纳三件套')).toBeInTheDocument();
   });
 
@@ -160,9 +160,19 @@ describe('the batch-2 blocks on the canvas', () => {
     expect(actions).toEqual(['claim', 'claim', 'claim']);
   });
 
-  it('says a list with nothing to preview is hidden in the store, instead of vanishing', () => {
+  it('says a list with nothing to preview is hidden in the store, instead of vanishing', async () => {
+    renderAdmin(
+      <DecorCanvasDataProvider value={{ resolve: async () => [] }}>
+        {renderBlock('couponList', fixtureCouponList)}
+      </DecorCanvasDataProvider>,
+    );
+    expect(await screen.findByText('暂无可领取的优惠券，商城中不显示此组件')).toBeInTheDocument();
+  });
+
+  it('distinguishes an unsupported source from no offers', async () => {
     renderAdmin(renderBlock('couponList', fixtureCouponList));
-    expect(screen.getByText('暂无可领取的优惠券，商城中不显示此组件')).toBeInTheDocument();
+    expect(await screen.findByText('当前数据源无法预览')).toBeInTheDocument();
+    expect(screen.queryByText('暂无可领取的优惠券，商城中不显示此组件')).toBeNull();
   });
 
   it('shows a presale’s end time, not a countdown against the editor’s clock', async () => {

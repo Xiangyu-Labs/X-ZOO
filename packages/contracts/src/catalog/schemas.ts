@@ -1215,6 +1215,8 @@ export const productSkuMatrix = z.object({
 
 export const storefrontProductListQuery = pageQuery
   .extend({
+    /** Automatic displays exclude sold-out products before sorting and pagination. */
+    inStock: z.literal('true').optional(),
     /** This visible category and all of its visible descendants, before pagination. */
     categoryRootId: id.optional(),
     keyword: z.string().trim().max(64).optional(),

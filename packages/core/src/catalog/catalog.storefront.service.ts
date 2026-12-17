@@ -124,6 +124,7 @@ export async function productList(
   }
 
   const { rows, total } = await repo.listSellableProducts(ctx.db, {
+    inStock: query.inStock === 'true',
     now: ctx.clock.now(),
     keyword: keyword || undefined,
     categoryId: query.categoryId === undefined ? undefined : Number(query.categoryId),

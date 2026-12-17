@@ -59,7 +59,7 @@ function toRevisionSummary(row: Omit<repo.RevisionRow, 'content'>): RevisionSumm
   };
 }
 
-function toSummary({ document, live }: repo.DocumentWithLive): DecorDocumentSummary {
+function toSummary({ document, live }: repo.SummaryWithLive): DecorDocumentSummary {
   return {
     id: String(document.id),
     kind: document.kind,

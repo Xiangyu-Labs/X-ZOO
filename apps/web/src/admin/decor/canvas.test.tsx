@@ -1,5 +1,5 @@
-import { catalogAdminProductList } from '@shop/contracts/catalog/catalog.product.admin.contract';
-import { adminProductListItemExample } from '@shop/contracts/catalog/schemas';
+import { catalogProductList } from '@shop/contracts/catalog/catalog.storefront.contract';
+import { productCardExample } from '@shop/contracts/catalog/schemas';
 import { articleListPublic } from '@shop/contracts/cms/cms.storefront.contract';
 import { articleListItemExample } from '@shop/contracts/cms/schemas';
 import {
@@ -27,7 +27,7 @@ import { version, type ReactElement } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { on, stubRoutes } from '@/test/api';
-import { renderAdmin } from '@/test/render';
+import { renderAdmin, testIdentity } from '@/test/render';
 import {
   DecorCanvasDataProvider,
   createAdminCanvasData,
@@ -251,11 +251,11 @@ describe('the canvas navigation bar — 顶部导航栏', () => {
 });
 
 describe('admin canvas data', () => {
-  const row = { ...adminProductListItemExample, id: '7', name: '丝绒礼盒', stock: 3 };
+  const row = { ...productCardExample, id: '7', name: '丝绒礼盒', stock: 3 };
 
   it('previews a manual list in its order, on-shelf only, through the ids filter', async () => {
     const calls = stubRoutes([
-      on(catalogAdminProductList, {
+      on(catalogProductList, {
         items: [{ ...row, id: '9', name: '乙' }, row],
         total: 2,
         page: 1,
@@ -264,13 +264,14 @@ describe('admin canvas data', () => {
     ]);
     const products = await previewProducts({ mode: 'manual', ids: ['7', '9'] });
     expect(products.map((product) => product.id)).toEqual(['7', '9']);
-    expect(calls[0]?.url).toContain('tab=on_shelf');
+    expect(calls[0]?.url).toContain('/api/v1/catalog/products?');
+    expect(calls[0]?.url).not.toContain('inStock=');
     expect(calls[0]?.url).toContain(`ids=${encodeURIComponent('7,9')}`);
   });
 
   it('previews a rule with stock only, at most limit, in the chosen order', async () => {
     const calls = stubRoutes([
-      on(catalogAdminProductList, {
+      on(catalogProductList, {
         items: [
           { ...row, id: '1', stock: 0 },
           { ...row, id: '2' },
@@ -290,6 +291,62 @@ describe('admin canvas data', () => {
     expect(products.map((product) => product.id)).toEqual(['2']);
     expect(calls[0]?.url).toContain('categoryId=5');
     expect(calls[0]?.url).toContain('sortBy=sales');
+    expect(calls[0]?.url).toContain('inStock=true');
+    expect(calls[0]?.url).toContain('pageSize=1');
+  });
+
+  it('renders the public default order and campaign card instead of requesting a protected list', async () => {
+    const calls = stubRoutes([
+      on(catalogProductList, {
+        items: [
+          {
+            ...row,
+            cardImageUrl: 'https://cdn.example.com/picked.png',
+            price: '9.00',
+            originalPrice: '20.00',
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 2,
+      }),
+    ]);
+    const products = await previewProducts({
+      mode: 'label',
+      labelId: '5',
+      sort: 'default',
+      limit: 2,
+    });
+    expect(products).toMatchObject([
+      { id: '7', image: 'https://cdn.example.com/picked.png', price: '9.00', marketPrice: '20.00' },
+    ]);
+    expect(calls[0]?.url).toContain('/api/v1/catalog/products?');
+    expect(calls[0]?.url).not.toContain('sortBy=');
+  });
+  it('draws a product grid for a decor-only viewer without catalogue administration access', async () => {
+    const calls = stubRoutes([
+      on(catalogProductList, { items: [row], page: 1, pageSize: 1, total: 1 }),
+    ]);
+    renderAdmin(
+      <DecorCanvasDataProvider value={createAdminCanvasData()}>
+        {renderBlock('productGrid', {
+          ...fixtureProductGrid,
+          source: { mode: 'manual', ids: ['7'] },
+        })}
+      </DecorCanvasDataProvider>,
+      { identity: { ...testIdentity, permissions: ['decor:page:read'] } },
+    );
+    expect(await screen.findByText('丝绒礼盒')).toBeInTheDocument();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toContain('/api/v1/catalog/products?');
+  });
+  it('shows a load error instead of an empty result on the canvas', async () => {
+    renderAdmin(
+      <DecorCanvasDataProvider value={{ resolve: () => Promise.reject(new Error('busy')) }}>
+        {renderBlock('productGrid', fixtureProductGrid)}
+      </DecorCanvasDataProvider>,
+    );
+    expect(await screen.findByText('部分预览数据加载失败，请稍后刷新')).toBeInTheDocument();
   });
 
   it('previews nothing for a rule not set up yet, or a manual pick with nothing picked', async () => {

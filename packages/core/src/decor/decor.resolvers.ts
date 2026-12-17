@@ -1,4 +1,4 @@
-import type { ProductCard } from '@shop/contracts/catalog/schemas';
+import { automaticProductQuery, toProductSummary } from '@shop/contracts/decor/product-summary';
 import type { ClaimableCoupon } from '@shop/contracts/coupon/schemas';
 import type { ArticleListItem } from '@shop/contracts/cms/schemas';
 import type {
@@ -44,30 +44,7 @@ export type DataResolvers = {
   [K in DataNeedKind]: (ctx: Ctx, need: NeedOf<K>) => Promise<ResolvedByKind[K]>;
 };
 
-/** A catalog product card as a block receives it. */
-export function toProductSummary(card: ProductCard): ProductSummary {
-  const summary: ProductSummary = {
-    id: card.id,
-    title: card.name,
-    image: card.cardImageUrl ?? card.imageUrl,
-    price: card.price,
-  };
-  if (card.originalPrice !== null && Number(card.originalPrice) > Number(card.price)) {
-    summary.marketPrice = card.originalPrice;
-  }
-  const tag = card.labels[0]?.name;
-  if (tag) summary.tag = [...tag].slice(0, 8).join('');
-  if (card.stock <= 0) summary.soldOut = true;
-  return summary;
-}
-
-const SORTS = {
-  default: {},
-  sales: { sortBy: 'sales', sortOrder: 'desc' },
-  newest: { sortBy: 'createdAt', sortOrder: 'desc' },
-  priceAsc: { sortBy: 'price', sortOrder: 'asc' },
-  priceDesc: { sortBy: 'price', sortOrder: 'desc' },
-} as const;
+export { toProductSummary } from '@shop/contracts/decor/product-summary';
 
 /**
  * Products for a source (DECOR-013).
@@ -76,8 +53,7 @@ const SORTS = {
  *   or deleted, and keeping a sold-out product (marked `soldOut`): the
  *   operator chose it, and it will be back.
  * - `category` / `label`: the rule, re-run: on-shelf products *with stock*
- *   only, in the chosen order, at most `limit`. The catalog is asked for a few
- *   more than `limit` so sold-out products can be dropped without coming up short.
+ *   only, in the chosen order, at most `limit`. Filter before slicing the page.
  */
 export async function resolveProducts(ctx: Ctx, source: ProductSource): Promise<ProductSummary[]> {
   if (source.mode === 'manual') {
@@ -85,14 +61,7 @@ export async function resolveProducts(ctx: Ctx, source: ProductSource): Promise<
     const cards = await catalog.productCardsFor(ctx, source.ids.map(Number));
     return cards.map(toProductSummary);
   }
-  const { items } = await catalog.productList(ctx, {
-    page: 1,
-    pageSize: Math.min(100, source.limit * 2 + 10),
-    ...(source.mode === 'category'
-      ? { categoryId: source.categoryId }
-      : { labelId: source.labelId }),
-    ...SORTS[source.sort],
-  });
+  const { items } = await catalog.productList(ctx, automaticProductQuery(source));
   return items
     .filter((card) => card.stock > 0)
     .slice(0, source.limit)

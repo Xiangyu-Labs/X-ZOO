@@ -553,6 +553,7 @@ export async function listProducts(
 }
 
 export interface StorefrontProductFilter {
+  inStock?: boolean;
   categoryRootId?: number | undefined;
   keyword?: string | undefined;
   categoryId?: number | undefined;
@@ -626,6 +627,7 @@ export async function listSellableProducts(
   const where = allOf(
     eq(products.status, 'on_shelf'),
     liveProduct(),
+    args.inStock ? gt(products.stock, 0) : undefined,
     args.keyword
       ? or(
           sql`${products.name} ilike ${likePattern(args.keyword)}`,

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { decorBlocks } from '@shop/contracts/decor/all-blocks';
 import { blockProps } from '@shop/contracts/decor/base';
@@ -30,6 +30,7 @@ import * as catalog from '../catalog';
 import * as coupon from '../coupon';
 import { anonymousActor, type Actor, type Ctx } from '../kernel/context';
 import { withTx } from '../kernel/tx';
+import * as documents from './decor.repo';
 import * as decor from './index';
 
 /**
@@ -754,6 +755,9 @@ describe('resolved data — DECOR-013', () => {
       await product({ price: '20.00' }, { categoryId: category }),
     ];
     await product({ stock: 0 }, { categoryId: category });
+    // A long leading run of sold-out products cannot starve the first page.
+    for (let i = 0; i < 17; i += 1)
+      await product({ stock: 0, price: '1.00' }, { categoryId: category });
     await product({ status: 'off_shelf' }, { categoryId: category });
     const labelled = await product({}, { labelId: label });
     await product({ stock: 0 }, { labelId: label });
@@ -806,6 +810,32 @@ describe('resolved data — DECOR-013', () => {
     expect(page.personal).toBeNull();
   });
 
+  it('deduplicates repeated sources and bounds parallel data work on a cold page', async () => {
+    let calls = 0,
+      active = 0,
+      peak = 0;
+    await previewOf(
+      Array.from({ length: 18 }, (_, i) =>
+        grid(`g${i}`, { mode: 'category', categoryId: String((i % 9) + 1), limit: 2 }),
+      ),
+      anonymous(),
+      {
+        registry: testRegistry,
+        resolvers: {
+          products: async () => {
+            calls++;
+            active++;
+            peak = Math.max(peak, active);
+            await Promise.resolve();
+            active--;
+            return [];
+          },
+        },
+      },
+    );
+    expect(calls).toBe(9);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
   it('DECOR-013: a resolver that fails costs its slot, not the page', async () => {
     const a = await product();
     const page = await previewOf(
@@ -824,6 +854,55 @@ describe('resolved data — DECOR-013', () => {
 });
 
 describe('page cache — DECOR-014', () => {
+  it('does not select a large draft on storefront or editor lists', async () => {
+    const id = await live('home', [], 'home');
+    const large = doc([
+      { id: 'legacy', type: 'legacy', v: 1, props: { body: '正文'.repeat(20_000) } },
+    ]);
+    await ctx.db
+      .update(decorDocuments)
+      .set({ draft: large })
+      .where(eq(decorDocuments.id, Number(id)));
+    const pointer = await documents.livePointer(ctx.db, 'home');
+    const list = await documents.listDocuments(ctx.db, { offset: 0, limit: 1 });
+    const full = await documents.findDocument(ctx.db, Number(id));
+    expect(Object.keys(pointer!).sort()).toEqual(['id', 'kind', 'publishedRevisionId']);
+    expect(list.items[0]!.document).not.toHaveProperty('draft');
+    expect(full!.document.draft).toEqual(large);
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(100_000);
+    expect(Buffer.byteLength(JSON.stringify(list.items[0]))).toBeLessThan(2000);
+    expect((await decor.resolveHome(anonymous(), NO_CLIENT)).blocks).toEqual([]);
+  });
+
+  it('shares a cold build, batches manual cards and never caches transiently failed slots', async () => {
+    const a = await product(),
+      b = await product();
+    await live(
+      'home',
+      [grid('a', { mode: 'manual', ids: [a, b] }), grid('b', { mode: 'manual', ids: [b, a] })],
+      'home',
+    );
+    const resolve = vi.spyOn(decor.defaultResolvers, 'products');
+    try {
+      resolve.mockRejectedValueOnce(new Error('temporary'));
+      const degraded = await decor.resolveHome(anonymous(), NO_CLIENT);
+      expect(degraded.blocks[0]!.data.products).toBeNull();
+      expect(
+        await harness.redis.get(decor.revisionCacheKey(Number(degraded.version.slice(4)))),
+      ).toBeNull();
+      const pages = await Promise.all(
+        Array.from({ length: 5 }, () => decor.resolveHome(anonymous(), NO_CLIENT)),
+      );
+      expect(resolve).toHaveBeenCalledTimes(2);
+      for (const page of pages) {
+        expect(idsIn(page, 0, 'products')).toEqual([a, b]);
+        expect(idsIn(page, 1, 'products')).toEqual([b, a]);
+      }
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
   it('#119 — refreshes only product pricing across both 秒杀 boundaries within a cached home revision', async () => {
     const id = await product({ price: '69.99' });
     const productId = Number(id);

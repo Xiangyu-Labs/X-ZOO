@@ -1,8 +1,10 @@
 'use client';
 
-import { catalogAdminProductList } from '@shop/contracts/catalog/catalog.product.admin.contract';
-import { catalogFlashSaleList } from '@shop/contracts/catalog/catalog.storefront.contract';
-import type { AdminProductListItem } from '@shop/contracts/catalog/schemas';
+import { automaticProductQuery, toProductSummary } from '@shop/contracts/decor/product-summary';
+import {
+  catalogFlashSaleList,
+  catalogProductList,
+} from '@shop/contracts/catalog/catalog.storefront.contract';
 import { articleListPublic } from '@shop/contracts/cms/cms.storefront.contract';
 import type { ArticleListItem } from '@shop/contracts/cms/schemas';
 import {
@@ -43,7 +45,7 @@ import { callRoute } from '../api';
  * `resolve` returns what the storefront resolver would put in the slot, or
  * `null` for a need the canvas does not preview (the block then draws its
  * empty state). The admin implementation (`createAdminCanvasData`) previews
- * products through the admin catalogue, and coupons, 新人券, 拼团, 预售, 限时秒杀 and
+ * products through the public catalogue, and coupons, 新人券, 拼团, 预售, 限时秒杀 and
  * 资讯 through the storefront's own public lists — the same filters the page
  * resolver applies (DECOR-013), as a signed-out shopper sees them. Per-shopper
  * state (领取状态, held 新人券) is never previewed.
@@ -71,7 +73,7 @@ export function DecorCanvasDataProvider({
  * still loading, failed or not previewed is absent. Each need is cached by its
  * value, so an unrelated edit does not refetch.
  */
-export function useCanvasSlots(needs: Readonly<Record<string, DataNeed>>): Record<string, unknown> {
+export function useCanvasSlots(needs: Readonly<Record<string, DataNeed>>) {
   const source = useContext(DecorCanvasDataContext);
   const entries = Object.entries(needs);
   const results = useQueries({
@@ -80,7 +82,7 @@ export function useCanvasSlots(needs: Readonly<Record<string, DataNeed>>): Recor
       queryFn: async () => (await source.resolve(need)) ?? null,
       staleTime: 60_000,
       retry: false,
-      // A canvas that cannot preview a slot draws the block's empty state;
+      // Failed feeds get an inline notice, not a silent empty state;
       // a toast per block on every edit would only be noise.
       meta: { presentError: false },
     })),
@@ -90,37 +92,19 @@ export function useCanvasSlots(needs: Readonly<Record<string, DataNeed>>): Recor
     const data = results[index]?.data;
     if (data !== undefined && data !== null) slots[slot] = data;
   });
-  return slots;
+  const notice = results.some((result) => result.isError)
+    ? '部分预览数据加载失败，请稍后刷新'
+    : results.some((result) => result.isSuccess && result.data === null)
+      ? '当前数据源无法预览'
+      : results.some((result) => result.isPending)
+        ? '正在加载预览数据'
+        : null;
+  return { slots, notice };
 }
 
 // ---------------------------------------------------------------------------
 // the admin's implementation
 // ---------------------------------------------------------------------------
-
-/** As `toProductSummary` in the core resolver, from the admin product row. */
-export function adminProductSummary(row: AdminProductListItem): ProductSummary {
-  const summary: ProductSummary = {
-    id: row.id,
-    title: row.name,
-    image: row.imageUrl,
-    price: row.price,
-  };
-  if (row.originalPrice !== null && Number(row.originalPrice) > Number(row.price)) {
-    summary.marketPrice = row.originalPrice;
-  }
-  const tag = row.labels[0]?.name;
-  if (tag) summary.tag = [...tag].slice(0, 8).join('');
-  if (row.stock <= 0) summary.soldOut = true;
-  return summary;
-}
-
-const SORTS = {
-  default: {},
-  sales: { sortBy: 'sales', sortOrder: 'desc' },
-  newest: { sortBy: 'createdAt', sortOrder: 'desc' },
-  priceAsc: { sortBy: 'price', sortOrder: 'asc' },
-  priceDesc: { sortBy: 'price', sortOrder: 'desc' },
-} as const;
 
 /**
  * Products for a source, the way the storefront resolver picks them
@@ -131,30 +115,20 @@ export async function previewProducts(source: ProductSource): Promise<ProductSum
   if (source.mode === 'manual') {
     const ids = source.ids.filter((id) => /^[1-9]\d*$/.test(id));
     if (ids.length === 0) return [];
-    const page = await callRoute(catalogAdminProductList, {
-      query: { page: 1, pageSize: ids.length, tab: 'on_shelf', ids: ids.join(',') },
+    const page = await callRoute(catalogProductList, {
+      query: { page: 1, pageSize: ids.length, ids: ids.join(',') },
     });
     const byId = new Map(page.items.map((row) => [row.id, row]));
     return ids.flatMap((id) => {
       const row = byId.get(id);
-      return row ? [adminProductSummary(row)] : [];
+      return row ? [toProductSummary(row)] : [];
     });
   }
-  const page = await callRoute(catalogAdminProductList, {
-    query: {
-      page: 1,
-      pageSize: Math.min(100, source.limit * 2 + 10),
-      tab: 'on_shelf',
-      ...(source.mode === 'category'
-        ? { categoryId: source.categoryId }
-        : { labelId: source.labelId }),
-      ...SORTS[source.sort],
-    },
-  });
+  const page = await callRoute(catalogProductList, { query: automaticProductQuery(source) });
   return page.items
     .filter((row) => row.stock > 0)
     .slice(0, source.limit)
-    .map(adminProductSummary);
+    .map(toProductSummary);
 }
 
 /** As `toCouponSummary` in the core resolver: the template, without caller state. */

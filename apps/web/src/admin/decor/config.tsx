@@ -165,7 +165,7 @@ function BlockCanvas({
       return {};
     }
   }, [definition, parsed]);
-  const slots = useCanvasSlots(needs);
+  const { slots, notice } = useCanvasSlots(needs);
   const Block = COMPONENTS[definition.type];
   if (!Block) {
     return (
@@ -179,7 +179,10 @@ function BlockCanvas({
   return (
     <BlockBoundary label={definition.meta.label} watch={props}>
       {note ? <CanvasTag>{note}</CanvasTag> : null}
-      <Block props={drawn} data={slots} host={CANVAS_HOST} />
+      {notice ? <CanvasNotice>{notice}</CanvasNotice> : null}
+      {!notice || Object.keys(slots).length > 0 ? (
+        <Block props={drawn} data={slots} host={CANVAS_HOST} />
+      ) : null}
     </BlockBoundary>
   );
 }

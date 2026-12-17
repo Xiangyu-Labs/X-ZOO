@@ -34,6 +34,38 @@ export interface DocumentWithLive {
   live: Omit<RevisionRow, 'content'> | null;
 }
 
+export type SummaryWithLive = {
+  document: Pick<
+    DocumentRow,
+    | 'id'
+    | 'kind'
+    | 'name'
+    | 'title'
+    | 'designation'
+    | 'draftVersion'
+    | 'publishedRevisionId'
+    | 'publishedDraftVersion'
+    | 'createdAt'
+    | 'updatedAt'
+  >;
+  live: DocumentWithLive['live'];
+};
+
+const summaryColumns = {
+  id: decorDocuments.id,
+  kind: decorDocuments.kind,
+  name: decorDocuments.name,
+  title: decorDocuments.title,
+  designation: decorDocuments.designation,
+  draftVersion: decorDocuments.draftVersion,
+  publishedRevisionId: decorDocuments.publishedRevisionId,
+  publishedDraftVersion: decorDocuments.publishedDraftVersion,
+  createdAt: decorDocuments.createdAt,
+  updatedAt: decorDocuments.updatedAt,
+};
+
+export type LivePointer = Pick<DocumentRow, 'id' | 'kind' | 'publishedRevisionId'>;
+
 const live = isNull(decorDocuments.deletedAt);
 
 const revisionSummaryColumns = {
@@ -52,7 +84,7 @@ async function withLive(
   page?: { limit: number; offset: number },
 ) {
   const query = db
-    .select({ document: decorDocuments, live: revisionSummaryColumns })
+    .select({ document: summaryColumns, live: revisionSummaryColumns })
     .from(decorDocuments)
     .leftJoin(decorRevisions, eq(decorRevisions.id, decorDocuments.publishedRevisionId))
     .where(where)
@@ -73,7 +105,7 @@ export async function listDocuments(
     limit: number;
     offset: number;
   },
-): Promise<{ items: DocumentWithLive[]; total: number }> {
+): Promise<{ items: SummaryWithLive[]; total: number }> {
   const parts: (SQL | undefined)[] = [live];
   if (options.kind) parts.push(eq(decorDocuments.kind, options.kind));
   if (options.keyword) {
@@ -87,7 +119,12 @@ export async function listDocuments(
 }
 
 export async function findDocument(db: DbOrTx, id: number): Promise<DocumentWithLive | null> {
-  const [row] = await withLive(db, and(eq(decorDocuments.id, id), live));
+  const [row] = await db
+    .select({ document: decorDocuments, live: revisionSummaryColumns })
+    .from(decorDocuments)
+    .leftJoin(decorRevisions, eq(decorRevisions.id, decorDocuments.publishedRevisionId))
+    .where(and(eq(decorDocuments.id, id), live))
+    .limit(1);
   return row ?? null;
 }
 
@@ -95,8 +132,30 @@ export async function findDocument(db: DbOrTx, id: number): Promise<DocumentWith
 export async function findDesignated(
   db: DbOrTx,
   designation: DesignationValue,
-): Promise<DocumentWithLive | null> {
+): Promise<SummaryWithLive | null> {
   const [row] = await withLive(db, and(eq(decorDocuments.designation, designation), live));
+  return row ?? null;
+}
+
+export async function livePointer(
+  db: DbOrTx,
+  key: DesignationValue | number,
+): Promise<LivePointer | null> {
+  const [row] = await db
+    .select({
+      id: decorDocuments.id,
+      kind: decorDocuments.kind,
+      publishedRevisionId: decorDocuments.publishedRevisionId,
+    })
+    .from(decorDocuments)
+    .innerJoin(decorRevisions, eq(decorRevisions.id, decorDocuments.publishedRevisionId))
+    .where(
+      and(
+        live,
+        typeof key === 'number' ? eq(decorDocuments.id, key) : eq(decorDocuments.designation, key),
+      ),
+    )
+    .limit(1);
   return row ?? null;
 }
 
