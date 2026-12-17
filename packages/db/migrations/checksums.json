@@ -283,5 +283,10 @@
     "tag": "0056_oa_material_scopes",
     "when": 1797507053446,
     "hash": "33b57a2a8244cddc54bd4ae023c587d703b17ae1b398bf48c07724f96c825414"
+  },
+  {
+    "tag": "0057_article_attachment_hints",
+    "when": 1797509381278,
+    "hash": "ca2dd88268acd9755178f20b0ece0b62b530862dd1d1e59faa5e8a499d03ed0d"
   }
 ]

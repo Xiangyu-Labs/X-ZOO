@@ -10,7 +10,7 @@ import type {
   ArticleStatus,
 } from '@shop/contracts/cms/schemas';
 import type { Tx, DbOrTx } from '@shop/db';
-import { allowArticleMedia } from '../storage';
+import { allowArticleMedia, indexArticleMedia } from '../storage';
 import { productCardsFor } from '../catalog';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
@@ -80,6 +80,7 @@ export async function create(ctx: Ctx, body: ArticleForm): Promise<AdminArticleD
       throw new DomainError('CMS_ARTICLE_MEDIA_UNAVAILABLE');
     const row = await insertOrFail(tx, ctx, body);
     await repo.upsertContent(tx, row.id, contentHtml);
+    await indexArticleMedia(tx, row.id, { coverImageUrl: body.coverImageUrl, contentHtml });
     return row.id;
   });
   return detail(ctx, { id: toId(id) });
@@ -126,6 +127,7 @@ export async function update(
       throw error;
     }
     await repo.upsertContent(tx, id, contentHtml);
+    await indexArticleMedia(tx, id, { coverImageUrl: body.coverImageUrl, contentHtml });
   });
   return detail(ctx, params);
 }

@@ -400,6 +400,13 @@
       "when": 1797507053446,
       "tag": "0056_oa_material_scopes",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797509381278,
+      "tag": "0057_article_attachment_hints",
+      "breakpoints": true
     }
   ]
 }

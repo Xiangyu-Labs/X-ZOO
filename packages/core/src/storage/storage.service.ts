@@ -936,6 +936,11 @@ function articleKeys(data: RichMedia) {
   return keys;
 }
 
+export async function indexArticleMedia(tx: Tx, articleId: number, data: RichMedia) {
+  const refs = [...articleKeys(data)].map((key) => key.replace(/\.[A-Za-z0-9]+$/, ''));
+  await repo.replaceArticleRefs(tx, articleId, refs);
+}
+
 /** A new managed article reference and the article itself commit together.
  * Text-only edits (or a different size of the same image) keep prior references. */
 export async function allowArticleMedia(

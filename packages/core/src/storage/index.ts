@@ -45,6 +45,7 @@ export {
   IMAGE_VARIANT_ATTEMPTS,
   isStoredImageUrl,
   allowArticleMedia,
+  indexArticleMedia,
   storedImageReference,
   storageForAttachment,
   downloadEvidence,

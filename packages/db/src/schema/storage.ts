@@ -15,6 +15,7 @@ import {
 import { createdAt, deletedAt, fk, instant, pk, updatedAt } from './_shared';
 import { admins } from './auth';
 import { users } from './user';
+import { articles } from './cms';
 
 /**
  * The media library.
@@ -153,6 +154,23 @@ export const attachmentScanReceipts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index('attachment_scan_receipts_expiry_idx').on(t.expiresAt)],
+);
+
+// Positive-use hints only. Missing rows (old content, an older writer, other
+// fields) must never be interpreted as proof that an object is unreferenced.
+export const attachmentArticleRefs = pgTable(
+  'attachment_article_refs',
+  {
+    id: pk(),
+    articleId: fk()
+      .notNull()
+      .references(() => articles.id, { onDelete: 'cascade' }),
+    needle: varchar({ length: 512 }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('attachment_article_refs_article_needle_uq').on(t.articleId, t.needle),
+    index('attachment_article_refs_needle_idx').on(t.needle),
+  ],
 );
 
 // One durable high-water mark per operator invocation. The cursor is the

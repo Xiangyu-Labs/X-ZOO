@@ -816,6 +816,29 @@ describe('cleanOrphans', () => {
     );
   });
 
+  it('keeps the same answer with indexed and historical article references, skipping the wide scan only on positive evidence', async () => {
+    const ctx = as(adminActor(adminId));
+    const uploaded = await attachmentUpload(ctx, {}, png(1, 1, 1));
+    const key = await storageKeyOf(uploaded.attachment.id);
+    const needle = key.replace(/\.[A-Za-z0-9]+$/, '');
+    const entry = await articles.create(
+      ctx,
+      articleForm.parse({ title: '素材跟踪', coverImageUrl: uploaded.attachment.url }),
+    );
+    const indexed = { tables: 0, columns: 0, indexed: 0, fallbackRows: 0 };
+    expect(await repo.referencedNeedles(ctx.db, [needle], indexed)).toEqual(new Set([needle]));
+    expect(indexed).toEqual({ tables: 0, columns: 0, indexed: 1, fallbackRows: 0 });
+    // Remove just the hint to emulate an older writer, with identical content.
+    await ctx.withTx((tx) => repo.replaceArticleRefs(tx, Number(entry.id), []));
+    const historical = { tables: 0, columns: 0, indexed: 0, fallbackRows: 0 };
+    expect(await repo.referencedNeedles(ctx.db, [needle], historical)).toEqual(new Set([needle]));
+    expect(historical.fallbackRows).toBeGreaterThan(0);
+    expect(historical.tables).toBeGreaterThan(0);
+    await attachmentDeleteMany(ctx, { ids: [uploaded.attachment.id] });
+    harness.clock.set('2026-10-05T08:00:00.000Z');
+    expect(await cleanOrphanAttachments(ctx)).toMatchObject({ kept: 1, removed: 0 });
+  });
+
   it('retains a moved article image but refuses new references both before and after cleanup', async () => {
     const ctx = as(adminActor(adminId));
     const uploaded = await attachmentUpload(ctx, {}, png(1, 1, 1));

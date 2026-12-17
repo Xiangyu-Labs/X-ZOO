@@ -1,6 +1,7 @@
 import type { DbOrTx, Tx } from '@shop/db';
 import {
   attachmentCategories,
+  attachmentArticleRefs,
   imageBackfills,
   attachments,
   privateAttachmentKeys,
@@ -743,7 +744,18 @@ export async function listSweepableAttachments(
  * a column it forgets is a picture this job deletes (`admins.avatar`, a
  * shopper's image answer in `orders.custom_form`).
  */
+export async function replaceArticleRefs(tx: Tx, articleId: number, needles: readonly string[]) {
+  await tx.delete(attachmentArticleRefs).where(eq(attachmentArticleRefs.articleId, articleId));
+  const unique = [...new Set(needles)];
+  for (let index = 0; index < unique.length; index += 200) {
+    await tx
+      .insert(attachmentArticleRefs)
+      .values(unique.slice(index, index + 200).map((needle) => ({ articleId, needle })));
+  }
+}
+
 const NOT_CONTENT_TABLES = [
+  'attachment_article_refs',
   'attachments',
   'private_attachment_keys',
   'attachment_writes',
@@ -793,10 +805,17 @@ const regexpLiteral = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$
 export async function referencedNeedles(
   db: DbOrTx,
   needles: readonly string[],
-  counters?: { tables: number; columns: number },
+  counters?: { tables: number; columns: number; fallbackRows: number; indexed: number },
 ): Promise<Set<string>> {
   const found = new Set<string>();
   if (needles.length === 0) return found;
+  const owned = await db
+    .selectDistinct({ needle: attachmentArticleRefs.needle })
+    .from(attachmentArticleRefs)
+    .where(inArray(attachmentArticleRefs.needle, [...needles]));
+  for (const { needle } of owned) found.add(needle);
+  if (counters) counters.indexed = found.size;
+  if (needles.every((needle) => found.has(needle))) return found;
 
   const columns = await db.execute<{ table_name: string; column_name: string }>(sql`
     select c.table_name, c.column_name
@@ -832,12 +851,16 @@ export async function referencedNeedles(
       names.map((name) => sql`${sql.identifier(name)}::text`),
       sql`, `,
     );
-    const hits = await db.execute<{ needle: string }>(sql`
-      select distinct m[1] as needle
-        from (select concat_ws(' ', ${text}) as body from ${sql.identifier(table)}) as c,
-             regexp_matches(c.body, ${pattern}, 'g') as m
-       where c.body ~ ${pattern}`);
-    for (const hit of hits.rows) found.add(hit.needle);
+    // Count each source row once (also those without matches) and evaluate the
+    // expensive pattern only once per row. Ordinality distinguishes repeated uses.
+    const hits = await db.execute<{ needles: string[] | null; examined: string }>(sql`
+       select array_agg(distinct matched[1]) filter (where matched is not null) as needles,
+              count(*) filter (where position_in_body is null or position_in_body=1) as examined
+         from (select concat_ws(' ', ${text}) as body from ${sql.identifier(table)}) as c
+         left join lateral regexp_matches(c.body, ${pattern}, 'g') with ordinality
+              as matches(matched,position_in_body) on true`);
+    if (counters) counters.fallbackRows += Number(hits.rows[0]?.examined ?? 0);
+    for (const hit of hits.rows[0]?.needles ?? []) found.add(hit);
   }
   return found;
 }

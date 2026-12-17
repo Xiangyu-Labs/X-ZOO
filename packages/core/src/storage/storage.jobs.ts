@@ -73,7 +73,7 @@ export async function cleanOrphanAttachments(
   if (candidates.length === 0) return { examined: 0, removed: 0, kept: 0, failed: 0 };
 
   const began = ctx.clock.now().getTime();
-  const scan = { tables: 0, columns: 0 };
+  const scan = { tables: 0, columns: 0, fallbackRows: 0, indexed: 0 };
   // One snapshot also protects a cover moved into a separate body row (or back)
   // during the scan. A new reference cannot be acquired after the archive mark.
   const referenced = await ctx.withTx(
