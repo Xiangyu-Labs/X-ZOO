@@ -177,6 +177,9 @@ export async function configGroupList(ctx: Ctx): Promise<{ groups: ConfigGroupSu
   const summaries = allConfigGroups()
     .map((def) => {
       const descriptor = describeGroup(def);
+      const writePermission = writePermissionFor(descriptor.permission);
+      const writable =
+        hasPermission(ctx.actor, writePermission) && !tokenExcluded(ctx, writePermission);
       return {
         group: descriptor.group,
         title: descriptor.title,
@@ -184,8 +187,8 @@ export async function configGroupList(ctx: Ctx): Promise<{ groups: ConfigGroupSu
         ...(descriptor.category === undefined ? {} : { category: descriptor.category }),
         permission: descriptor.permission,
         fieldCount: descriptor.fields.length,
-        writable: hasPermission(ctx.actor, writePermissionFor(descriptor.permission)),
-        testable: descriptor.test !== undefined,
+        writable,
+        testable: writable && descriptor.test !== undefined,
         fieldIndex: descriptor.fields.map((field) => ({
           key: field.key,
           label: field.label,
@@ -247,8 +250,11 @@ async function groupStatus(ctx: Ctx, def: ConfigGroupDef): Promise<ConfigGroupSt
  */
 const CONSOLE_ONLY_GROUP_ATOMS: ReadonlySet<string> = new Set(['payment:config:write']);
 
+function tokenExcluded(ctx: Ctx, writePermission: string) {
+  return ctx.actor.apiTokenId !== undefined && CONSOLE_ONLY_GROUP_ATOMS.has(writePermission);
+}
 function refuseTokenForConsoleGroup(ctx: Ctx, writePermission: string): void {
-  if (ctx.actor.apiTokenId !== undefined && CONSOLE_ONLY_GROUP_ATOMS.has(writePermission)) {
+  if (tokenExcluded(ctx, writePermission)) {
     throw new DomainError('AUTH_TOKEN_CONSOLE_ONLY');
   }
 }

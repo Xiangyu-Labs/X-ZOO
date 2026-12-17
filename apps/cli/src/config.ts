@@ -1,7 +1,8 @@
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveConfig, type ShopConfig } from './args';
+import { resolveConfig, UsageError, type ShopConfig } from './args';
 
 /**
  * Where `shop login` keeps the shop's address and the token:
@@ -15,6 +16,8 @@ export function configPath(): string {
 }
 
 export async function loadConfig(): Promise<ShopConfig | null> {
+  if (process.env.SHOP_ORIGIN !== undefined || process.env.SHOP_TOKEN !== undefined)
+    return resolveConfig(null, process.env);
   let saved: Partial<ShopConfig> | null = null;
   try {
     saved = JSON.parse(await readFile(configPath(), 'utf8')) as Partial<ShopConfig>;
@@ -26,10 +29,21 @@ export async function loadConfig(): Promise<ShopConfig | null> {
 
 export async function saveConfig(config: ShopConfig): Promise<string> {
   const file = configPath();
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  // `mode` only applies when the file is created; tighten an older one too.
-  await chmod(file, 0o600);
+  const dir = path.dirname(file);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await lstat(dir)).isDirectory()) throw new UsageError('登录配置目录无效');
+  await chmod(dir, 0o700);
+  const temporary = path.join(dir, `.config-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, `${JSON.stringify(config)}\n`, {
+      mode: 0o600,
+      flag: 'wx',
+      flush: true,
+    });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
   return file;
 }
 

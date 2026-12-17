@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer, type McpHttpHandler } from '@modelcontextp
 import { z } from 'zod';
 import {
   callOperation,
+  outcomeOf,
   describeOperation,
   DOMAIN_LABELS,
   GUIDE,
@@ -87,7 +88,13 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
     async ({ query, domain, limit }) =>
       text(
         searchOperations(query, { ...(limit ? { limit } : {}), ...(domain ? { domain } : {}) }).map(
-          (op) => ({ id: op.id, summary: op.summary, method: op.method, domain: op.domain }),
+          (op) => ({
+            id: op.id,
+            summary: op.summary,
+            method: op.method,
+            domain: op.domain,
+            permission: op.permission,
+          }),
         ),
       ),
   );
@@ -114,9 +121,10 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
     {
       title: '执行后台操作',
       description:
-        '以当前管理员身份执行一个后台操作，会真实生效并写入操作日志。返回 HTTP 状态和服务器的回答；出错时回答里有中文原因和出错字段，改正后重试。',
+        '以当前令牌执行操作。写入会真实生效；结果未知先核对，不要重复提交。严格模式会标出部分完成、无变更、已受理、失败、截断和未知结果。',
       inputSchema: z.object({
         id: z.string().describe('操作 id'),
+        strict: z.boolean().optional().describe('仅已全部完成视为成功；排队或跳过不会自动重试'),
         // Every value typed: some clients (Gemini, OpenAI strict mode) refuse
         // or mangle a schema that is a bare "anything".
         params: z
@@ -134,11 +142,12 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     },
-    async ({ id, params, query, body }) => {
+    async ({ id, params, query, body, strict }) => {
       try {
         const result = await callOperation(
           {
             origin: deps.internalOrigin,
+            output: 'summary',
             token: caller.token,
             ...(caller.realIp ? { headers: { 'x-real-ip': caller.realIp } } : {}),
             ...(deps.fetch ? { fetch: deps.fetch } : {}),
@@ -150,7 +159,15 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
             ...(body === undefined ? {} : { body }),
           },
         );
-        return text({ status: result.status, data: result.data }, !result.ok);
+        const outcome = outcomeOf(id, result);
+        return text(
+          {
+            status: result.status,
+            data: result.data,
+            ...(strict || outcome !== 'complete' ? { outcome } : {}),
+          },
+          !result.ok || (strict === true && outcome !== 'complete'),
+        );
       } catch (error) {
         if (error instanceof OperationError) return text(error.message, true);
         throw error;
@@ -178,7 +195,10 @@ export function buildShopMcpServer(caller: Caller, deps: McpDeps): McpServer {
         account: caller.admin.account,
         isSuper: caller.admin.isSuper,
         token: caller.admin.tokenName,
-        permissionCount: caller.admin.isSuper ? '全部' : caller.admin.permissions.length,
+        permissionCount: caller.admin.isSuper
+          ? '超级管理员，仍受令牌限制'
+          : caller.admin.permissions.length,
+        restrictions: '以服务端权限为准。控制台专属操作和支付配置写入、测试不能用令牌执行。',
       }),
   );
 

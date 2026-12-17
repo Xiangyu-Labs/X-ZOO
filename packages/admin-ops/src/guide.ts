@@ -15,13 +15,13 @@ const domains = Object.entries(DOMAIN_LABELS)
 
 export const GUIDE = `# 商城后台操作指南
 
-你以一名后台管理员的身份操作这家商城，权限和该管理员在后台里的权限完全一样。每一次修改都会写入后台「操作日志」，并标明是通过 API 令牌完成的。
+你以一名后台管理员的身份操作这家商城，操作目录列出令牌可使用的接口及所需权限，并不保证当前账号有权执行。即使超级管理员，令牌也不能代替控制台做权限管理或修改、测试支付配置。受审计的写入会标明 API 令牌。
 
 ## 怎么做事
 1. 先用 search_operations 按中文描述找操作（例如「新建商品」「保存配置」「管理员列表」），可以按领域筛选：${domains}。
 2. 调用前先用 describe_operation 读参数结构和示例，照示例的格式填写。不要猜字段名。
 3. 用 call_operation 执行：path 里的 :id 这类参数放 params，GET 的筛选条件放 query，POST/PUT 的内容放 body。
-4. 服务器会用中文返回错误原因和出错的字段（details），照着改正后再试。
+4. 参数被拒时核实字段（details）。写入超时或回执异常代表结果未知，先核对记录，不要直接重发。strict 模式区分完成、部分完成、无变更、已受理、失败、截断和未知。排队不等于送达，跳过名单也要核对。
 5. 修改前先读取一次现状（列表或详情），修改后告诉用户具体改了什么（名称、id、前后的值）。
 
 ## 约定
@@ -58,8 +58,7 @@ export const GUIDE = `# 商城后台操作指南
 - 店名、客服电话、主题色等也在各配置分组里，先读后改。
 
 ### 管理员和身份
-- system.roleList 查看身份（角色）；system.adminCreate 新建管理员，需要账号、姓名、初始密码（至少 8 位）和身份 id（roleIds）。
-- 停用管理员用 system.adminSetStatus，重置密码用 system.adminResetPassword。
+- system.roleList 查看身份（角色）。创建、停用管理员或重置密码请让用户在控制台完成。
 
 ### 订单和售后
 - order.adminList、order.adminDetail 查看订单；order.adminShip 发货。

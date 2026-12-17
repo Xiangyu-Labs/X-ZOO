@@ -4,6 +4,7 @@ import {
   parseBody,
   parseLimit,
   parsePairs,
+  parseCommand,
   resolveConfig,
   UsageError,
 } from './args';
@@ -75,15 +76,44 @@ describe('resolveConfig', () => {
     expect(
       resolveConfig(saved, { SHOP_ORIGIN: 'https://other.test/admin', SHOP_TOKEN: 'shp_env' }),
     ).toEqual({ origin: 'https://other.test', token: 'shp_env' });
-    expect(resolveConfig(saved, { SHOP_TOKEN: 'shp_env' })).toEqual({
-      origin: 'https://x-zoo.vip',
-      token: 'shp_env',
-    });
-    expect(resolveConfig(saved, { SHOP_ORIGIN: 'https://x-zoo.vip/' })).toEqual(saved);
+    expect(() => resolveConfig(saved, { SHOP_TOKEN: 'shp_env' })).toThrow(UsageError);
+    expect(() => resolveConfig(saved, { SHOP_ORIGIN: saved.origin })).toThrow(UsageError);
+    expect(
+      resolveConfig(
+        { origin: 'invalid' },
+        { SHOP_ORIGIN: 'https://store.test', SHOP_TOKEN: 'env' },
+      ),
+    ).toEqual({ origin: 'https://store.test', token: 'env' });
   });
 
   it('never sends the saved token to another SHOP_ORIGIN', () => {
     expect(() => resolveConfig(saved, { SHOP_ORIGIN: 'https://other.test' })).toThrow(/SHOP_TOKEN/);
     expect(() => resolveConfig(null, { SHOP_TOKEN: 'shp_env' })).toThrow(UsageError);
+  });
+});
+
+describe('command-specific arguments', () => {
+  it.each([
+    ['call catalog.adminProductList --origin https://shop.test'],
+    ['upload image --token hidden'],
+    ['login --origin https://shop.test --origin https://wrong.test --token -'],
+    ['call action extra'],
+    ['upload one two'],
+    ['describe op --query name=hidden'],
+    ['whoami --bad=hidden'],
+    ['call action -b'],
+    ['guide extra'],
+    ['logout --origin=https://shop.test'],
+    ['call action --output target --preview'],
+  ])('refuses ignored or malformed options before I/O: %s', (line) => {
+    const parse = () => parseCommand(line.split(' '));
+    expect(parse).toThrow(UsageError);
+    expect(parse).not.toThrow(/hidden/);
+  });
+  it('preserves repeated queries and supports a preview', () => {
+    expect(
+      parseCommand(['call', 'catalog.adminProductList', '--preview', '-q', 'a=b', '-q', 'a=c'])
+        .values,
+    ).toMatchObject({ preview: true, query: ['a=b', 'a=c'] });
   });
 });

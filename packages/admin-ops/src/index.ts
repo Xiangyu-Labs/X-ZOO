@@ -12,6 +12,7 @@ export {
   type OperationDetail,
 } from './catalog';
 export {
+  outcomeOf,
   callOperation,
   fillPath,
   OperationError,

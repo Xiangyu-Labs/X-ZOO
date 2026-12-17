@@ -255,6 +255,19 @@ describe('a personal API token', () => {
     expect(admin.status).toBe(403);
     expect((await admin.json()).code).toBe('AUTH_TOKEN_CONSOLE_ONLY');
 
+    const { GET: configGroups } = await import('../../app/admin-api/system/config-groups/route');
+    const list = await configGroups(
+      request('GET', '/admin-api/system/config-groups', undefined, bearer(token)),
+    );
+    const { groups } = (await list.json()) as {
+      groups: { group: string; writable: boolean; testable: boolean }[];
+    };
+    expect(groups.find((row) => row.group === 'payment')).toMatchObject({
+      writable: false,
+      testable: false,
+    });
+    expect(groups.find((row) => row.group === 'site')).toMatchObject({ writable: true });
+
     const { PUT: saveConfig } = await import('../../app/admin-api/system/config/[group]/route');
     const payment = await saveConfig(
       request(
@@ -373,6 +386,8 @@ describe('the MCP endpoint', () => {
   /** `call_operation` loops back to `/admin-api`; here the loop ends at the route module. */
   const loopback: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
+    if (url.pathname === '/admin-api/orders/deletions')
+      return Response.json({ deleted: 2, skippedIds: ['9003'] });
     if (url.pathname === '/admin-api/orders') {
       expect(url.searchParams.getAll('status')).toEqual(['paid', 'shipped']);
       expect(url.searchParams.get('deleted')).toBe('false');
@@ -420,6 +435,23 @@ describe('the MCP endpoint', () => {
     expect(response.headers.get('www-authenticate')).toContain(
       `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
     );
+  });
+
+  it('reports partial work in strict mode without discarding the skipped list', async () => {
+    await seedAdmin();
+    const token = await mintToken(await consoleHeaders());
+    for (const strict of [false, true]) {
+      const response = await rpc(token, 'tools/call', {
+        name: 'call_operation',
+        arguments: { id: 'order.adminDeleteMany', body: { ids: ['9001', '9002', '9003'] }, strict },
+      });
+      const result = await resultOf<{ isError?: boolean; content: { text: string }[] }>(response);
+      expect(result.isError ?? false).toBe(strict);
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+        outcome: 'partial',
+        data: { deleted: 2, skippedIds: ['9003'] },
+      });
+    }
   });
 
   it('preserves repeated statuses from MCP through admin-ops to the orders route', async () => {

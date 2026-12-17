@@ -73,6 +73,9 @@ export interface OperationDetail extends Operation {
   params: unknown;
   query: unknown;
   body: unknown;
+  response: unknown;
+  expectedStatus: number;
+  outcomeGuide: string;
   /** Worked examples from the contract: the input parts only. */
   examples: { name: string; params?: unknown; query?: unknown; body?: unknown }[];
   errors: readonly string[];
@@ -176,7 +179,8 @@ export function searchOperations(
   const limit = options.limit ?? 15;
   const all = listOperations().filter((op) => !options.domain || op.domain === options.domain);
   const normalised = normalise(query);
-  if (normalised.trim() === '') return all.slice(0, options.domain ? 100 : limit);
+  if (normalised.trim() === '')
+    return all.slice(0, options.limit ?? (options.domain ? 100 : limit));
   const terms = normalised.split(/\s+/).filter((term) => term.length > 0);
   const chars = new Set([...normalised.replace(/[\sa-z0-9._/-]/g, '')]);
   return all
@@ -205,6 +209,10 @@ export function describeOperation(id: string): OperationDetail | null {
     params: jsonSchemaOf(route.params),
     query: jsonSchemaOf(route.query),
     body: jsonSchemaOf(route.body),
+    response: jsonSchemaOf(route.response),
+    expectedStatus: route.status ?? 200,
+    outcomeGuide:
+      '检查业务回执：skippedIds / skippedUserIds 表示跳过，通知重试仅代表排队，ok=false 为业务失败，truncated=true 表示不完整；结果未知先核对，勿重发。',
     examples: route.examples.slice(0, 2).map((example) => ({
       name: example.name,
       ...(example.params === undefined ? {} : { params: example.params }),
