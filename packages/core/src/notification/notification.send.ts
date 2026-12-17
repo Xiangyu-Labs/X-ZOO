@@ -339,6 +339,9 @@ export function smsCode(reason: string): string | null {
  * know (a transport error, a code missing from the tables).
  */
 export function explainChannelReason(reason: string): string | null {
+  if (reason === 'stale notification') return '订单或包裹状态已改变，无须发送';
+  if (reason === 'notification preparation failed') return '发送前读取配置失败，可稍后重试';
+
   const known = SKIP_REASONS[reason];
   if (known !== undefined) return known;
   const wechat = wechatCode(reason);

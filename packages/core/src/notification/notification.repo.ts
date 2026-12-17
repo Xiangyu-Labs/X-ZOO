@@ -1,3 +1,5 @@
+import { orders, shipments } from '@shop/db/schema/order';
+import { expressCompanies } from '@shop/db/schema/reference';
 import type { DbOrTx, Tx } from '@shop/db';
 import { adminRoles, admins, rolePermissions, roles } from '@shop/db/schema/auth';
 import {
@@ -41,6 +43,39 @@ export type { NotificationChannels };
 // ---------------------------------------------------------------------------
 // durable notification receipts
 // ---------------------------------------------------------------------------
+export async function reminderState(db: DbOrTx, id: number, userId: number) {
+  const [row] = await db
+    .select({
+      orderNo: orders.orderNo,
+      amount: orders.payableAmount,
+      expiresAt: orders.payExpiresAt,
+      status: orders.status,
+    })
+    .from(orders)
+    .where(and(eq(orders.id, id), eq(orders.userId, userId), isNull(orders.deletedAt)));
+  return row;
+}
+export async function shipmentState(db: DbOrTx, id: number, userId: number) {
+  const [row] = await db
+    .select({
+      id: shipments.id,
+      orderId: orders.id,
+      orderNo: orders.orderNo,
+      amount: orders.paidAmount,
+      status: shipments.status,
+      deliveryMode: shipments.deliveryMode,
+      expressCompanyName: expressCompanies.name,
+      trackingNo: shipments.trackingNo,
+      courierName: shipments.courierName,
+      courierPhone: shipments.courierPhone,
+    })
+    .from(shipments)
+    .innerJoin(orders, eq(orders.id, shipments.orderId))
+    .leftJoin(expressCompanies, eq(expressCompanies.id, shipments.expressCompanyId))
+    .where(and(eq(shipments.id, id), eq(orders.userId, userId), isNull(orders.deletedAt)));
+  return row;
+}
+
 type Receipt = typeof notificationDeliveries.$inferInsert;
 export async function reserveDeliveries(db: DbOrTx, receipts: Receipt[]): Promise<Set<string>> {
   if (!receipts.length) return new Set();

@@ -36,6 +36,7 @@ import {
   NOTIFICATION_SCOPE,
   parseFailureMessage,
   readClaimedChannels,
+  readOutcome,
   type FanOutOutcome,
 } from './notification.service';
 
@@ -409,12 +410,4 @@ export function readableError(lastError: string | null): string | null {
   if (failed) return failedChannelsInWords(failed);
   if (lastError.startsWith('no handler for ')) return '发送程序没有部署，请联系技术人员';
   return '发送程序出错，请联系技术人员查看服务日志';
-}
-
-/** The stored outcome, or `null` for a row without one (or one this code cannot read). */
-function readOutcome(value: unknown): FanOutOutcome | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const { sent, skipped, failed } = value as Partial<FanOutOutcome>;
-  if (!Array.isArray(sent) || !Array.isArray(skipped) || !Array.isArray(failed)) return null;
-  return { sent, skipped, failed };
 }

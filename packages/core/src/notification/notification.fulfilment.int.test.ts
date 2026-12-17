@@ -10,7 +10,7 @@ import { effects } from '@shop/db/schema/system';
 import { userAddresses, users } from '@shop/db/schema/user';
 import { createTestCtx, type TestCtx } from '@shop/testing';
 import { registerCatalogDomain } from '../catalog';
-import { drainEffects, recordEffect } from '../effects';
+import { drainEffects, recordEffect, dispatchEffectsOnce } from '../effects';
 import type { Actor, Ctx } from '../kernel/context';
 import { Money } from '../kernel/money';
 import { withTx } from '../kernel/tx';
@@ -231,6 +231,65 @@ async function notificationPayload(scopeId: string) {
 // ---------------------------------------------------------------------------
 
 describe('NOTIF-007 — the fulfilment messages carry what their wording names', () => {
+  it.each(['cancel', 'correct'])(
+    'checks a parcel changed between the two queues: %s',
+    async (change) => {
+      const placed = await paidOrder([await makeProduct(), await makeProduct()]);
+      const admin = asAdmin(await makeAdmin());
+      const shipment = await order.adminShip(
+        admin,
+        { id: String(placed.orderId) },
+        {
+          deliveryMode: 'express',
+          expressCompanyId: String(await makeExpressCompany()),
+          trackingNo: 'SF10',
+          lines: [{ orderItemId: String(placed.itemIds[0]), quantity: 1 }],
+        },
+      );
+      expect(
+        await dispatchEffectsOnce(harness.ctx, {
+          only: { scope: 'shipment', scopeId: shipment.id, eventType: 'shipment.dispatched' },
+        }),
+      ).toMatchObject({ done: 1 });
+      expect(
+        (await notificationPayload(`order_shipped:shipment:${shipment.id}`))?.data['trackingNo'],
+      ).toBe('SF10');
+      if (change === 'cancel')
+        await order.cancelShipment(admin, { id: shipment.id }, { reason: '填错了' });
+      else await order.updateShipment(admin, { id: shipment.id }, { trackingNo: 'SF11' });
+      await drain();
+      const copies = await inbox(placed.userId, 'order_shipped');
+      expect(copies.map((copy) => copy.data?.['trackingNo'])).toEqual(
+        change === 'cancel' ? [] : ['SF11'],
+      );
+    },
+  );
+  it('does not attribute an administrative receipt to the buyer', async () => {
+    const placed = await paidOrder([await makeProduct()]);
+    const adminId = await makeAdmin();
+    await order.adminShip(
+      asAdmin(adminId),
+      { id: String(placed.orderId) },
+      {
+        deliveryMode: 'express',
+        expressCompanyId: String(await makeExpressCompany()),
+        trackingNo: 'SF12',
+        lines: [],
+      },
+    );
+    expect(
+      await order.receiveOrder(harness.ctx, {
+        orderId: placed.orderId,
+        by: 'admin',
+        operatorAdminId: adminId,
+      }),
+    ).toMatchObject({ received: true });
+    await drain();
+    expect(
+      await notificationPayload(`admin_order_received:order:${placed.orderId}`),
+    ).toBeUndefined();
+    expect(await inbox(placed.userId, 'order_received')).toHaveLength(1);
+  });
   it('tells the buyer the order number, the carrier and the tracking number of an express parcel', async () => {
     const placed = await paidOrder([await makeProduct()]);
     const company = await makeExpressCompany();

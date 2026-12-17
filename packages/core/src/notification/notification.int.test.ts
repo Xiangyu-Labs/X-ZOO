@@ -311,6 +311,76 @@ describe('fan-out', () => {
 });
 
 describe('a channel that fails', () => {
+  it('does not send to a previously skipped channel or erase delivery when the switch changes', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 83 }, userId });
+    await dispatchEffectsOnce(harness.ctx);
+    await enableSms('order_paid');
+    const fail = smsPort(() => ({ ok: false, errorCode: 'isv.BUSINESS_LIMIT_CONTROL' }));
+    registerSmsPort(fail);
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 84 }, userId });
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ retried: 1 });
+    await harness.ctx.db
+      .update(notificationTemplates)
+      .set({ isEnabled: false })
+      .where(eq(notificationTemplates.code, 'order_paid'));
+    harness.clock.advance(60000);
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ done: 1 });
+    const [effect] = await harness.ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.scopeId, 'order_paid:order:84'));
+    expect(effect?.outcome).toMatchObject({
+      sent: ['inApp'],
+      failed: [],
+      skipped: expect.arrayContaining([
+        { channel: 'wechatOa', reason: 'channel disabled' },
+        { channel: 'sms', reason: 'template disabled' },
+      ]),
+    });
+    expect(fail.calls).toBe(1);
+  });
+  it('keeps legacy delivery unconfirmed even after manual retry resets attempts', async () => {
+    const userId = await makeUser();
+    await record({ event: 'order_paid', subject: { scope: 'order', id: 85 }, userId });
+    const scopeId = 'order_paid:order:85';
+    const [parked] = await harness.ctx.db
+      .update(effectsTable)
+      .set({
+        status: 'unknown',
+        attempts: 8,
+        dispatchedAt: harness.clock.now(),
+        payload: { event: 'order_paid', subject: { scope: 'order', id: '85' }, userId, data: {} },
+        outcome: {
+          sent: ['sms'],
+          skipped: [],
+          failed: [{ channel: 'wechatOa', reason: 'timeout' }],
+        },
+      })
+      .where(eq(effectsTable.scopeId, scopeId))
+      .returning();
+    const admin = harness.as({
+      kind: 'admin',
+      id: 1,
+      permissions: ['notification:log:handle'],
+      isSuper: true,
+    });
+    expect((await notificationAdmin.retryLog(admin, { id: String(parked!.id) })).succeeded).toBe(
+      true,
+    );
+    expect(await dispatchEffectsOnce(harness.ctx)).toMatchObject({ retried: 1 });
+    const [effect] = await harness.ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.scopeId, scopeId));
+    expect(effect?.attempts).toBe(1);
+    expect(effect?.outcome).toMatchObject({
+      sent: ['sms'],
+      failed: expect.arrayContaining([{ channel: 'inApp', reason: 'delivery unconfirmed' }]),
+    });
+    expect(await messagesFor('userId', userId)).toHaveLength(0);
+  });
+
   it('bounds the rendered title by database characters while rejecting overlong templates', async () => {
     const userId = await makeUser();
     await record({ event: 'order_paid', subject: { scope: 'order', id: 86 }, userId });

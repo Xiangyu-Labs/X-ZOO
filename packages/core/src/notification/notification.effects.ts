@@ -1,6 +1,7 @@
+import { deliveryVariables } from './notification.delivery';
 import { registerEffectHandler } from '../effects';
 import { onOrderCancelled, onOrderCompleted, onOrderPaid, onOrderRefunded } from '../order/ports';
-import { registerFulfilmentNotifier, type FulfilmentNoticeShipment } from '../order';
+import { registerFulfilmentNotifier } from '../order';
 import { AVATAR_REJECTED_EVENT, onAvatarRejected } from '../user';
 import {
   fanOut,
@@ -132,7 +133,7 @@ export function installNotificationHooks(): void {
           data: { ...data, ...(shipment === null ? {} : deliveryVariables(shipment)) },
         });
         // 用户确认收货提醒 was offered in 消息管理 and never sent (NOTIF-009).
-        if (notice.kind === 'order.received') {
+        if (notice.kind === 'order.received' && notice.payload['by'] === 'user') {
           await notify(tx, ctx, {
             event: 'admin_order_received',
             subject: { scope: 'order', id: notice.orderId },
@@ -142,44 +143,6 @@ export function installNotificationHooks(): void {
       });
     },
   });
-}
-
-/**
- * What `order_shipped` says about the parcel, for each way it can travel.
- *
- * `company` and `trackingNo` are a courier's, and only an express parcel has
- * them; `deliveryInfo` is the one sentence that reads right for all three, and
- * is what the default wording uses (NOTIF-007).
- */
-export function deliveryVariables(shipment: FulfilmentNoticeShipment): Record<string, string> {
-  if (shipment.deliveryMode === 'express') {
-    const company = shipment.expressCompanyName ?? '';
-    const trackingNo = shipment.trackingNo ?? '';
-    return {
-      company,
-      trackingNo,
-      deliveryInfo: [company, trackingNo === '' ? '' : `运单号 ${trackingNo}`]
-        .filter((part) => part !== '')
-        .join(' '),
-    };
-  }
-  if (shipment.deliveryMode === 'merchant_delivery') {
-    const courier = [shipment.courierName ?? '', shipment.courierPhone ?? '']
-      .filter((part) => part !== '')
-      .join(' ');
-    return {
-      company: '商家配送',
-      trackingNo: '',
-      courierName: shipment.courierName ?? '',
-      courierPhone: shipment.courierPhone ?? '',
-      deliveryInfo: courier === '' ? '由商家配送' : `由商家配送，配送员 ${courier}`,
-    };
-  }
-  return {
-    company: '虚拟发货',
-    trackingNo: '',
-    deliveryInfo: '虚拟商品已发放，可在订单详情中查看',
-  };
 }
 
 /**

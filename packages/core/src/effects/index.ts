@@ -60,6 +60,9 @@ export interface EffectInput extends EffectKey {
 }
 
 export interface Effect extends EffectKey {
+  /** Durable state from before this lease, even when a manual retry reset the attempt count. */
+  previousOutcome?: unknown;
+  previouslyDispatched?: boolean;
   id: number;
   payload: unknown;
   /** 1 on the first run. */
@@ -236,6 +239,8 @@ export async function dispatchEffectsOnce(
       eventType: row.eventType,
       payload: row.payload,
       attempts: row.attempts,
+      previousOutcome: row.previousOutcome,
+      previouslyDispatched: row.previouslyDispatched === true,
       leaseUntil: row.nextRunAt,
     };
     const handler = getEffectHandler(row.scope, row.eventType);

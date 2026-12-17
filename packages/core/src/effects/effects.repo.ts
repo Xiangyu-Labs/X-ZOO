@@ -6,6 +6,8 @@ import { allOf, conditionalUpdate, type ConditionalUpdateResult } from '../kerne
 /** The only file that touches the `effects` table. */
 
 export interface EffectRow {
+  previousOutcome?: unknown;
+  previouslyDispatched?: boolean;
   id: number;
   scope: string;
   scopeId: string;
@@ -109,6 +111,8 @@ export async function claimDue(
     status: row.status,
     // The caller sees the attempt number it is about to make.
     attempts: row.attempts + 1,
+    previousOutcome: row.outcome,
+    previouslyDispatched: row.dispatchedAt !== null || row.attempts > 0 || row.lastError !== null,
     nextRunAt: new Date(options.now.getTime() + options.leaseMs),
     lastError: row.lastError,
     lastErrorSummary: row.lastErrorSummary,

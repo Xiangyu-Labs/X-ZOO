@@ -1317,6 +1317,31 @@ describe('未付款提醒 — ORDER-015', () => {
     });
   });
 
+  it.each(['paid', 'expired'])('withdraws an already recorded reminder once %s', async (reason) => {
+    const { orderId } = await makeOrder();
+    expect(await order.remindUnpaid(harness.ctx, { orderId })).toEqual({ sent: true });
+    if (reason === 'paid')
+      await harness.ctx.db
+        .update(orders)
+        .set({ status: 'paid', paidAt: harness.clock.now(), paidAmount: '120.00' })
+        .where(eq(orders.id, orderId));
+    else harness.clock.advance(3600_000);
+    const only = {
+      scope: 'notification',
+      scopeId: `order_unpaid_reminder:order:${orderId}`,
+      eventType: 'notification.send',
+    };
+    expect(await dispatchEffectsOnce(harness.ctx, { only })).toMatchObject({ done: 1 });
+    const [effect] = await harness.ctx.db
+      .select()
+      .from(effectsTable)
+      .where(eq(effectsTable.scopeId, only.scopeId));
+    expect(effect?.outcome).toMatchObject({
+      sent: [],
+      failed: [],
+      skipped: expect.arrayContaining([{ channel: 'inApp', reason: 'stale notification' }]),
+    });
+  });
   it('says nothing about an order already paid', async () => {
     const { orderId } = await makeOrder();
     await harness.ctx.db

@@ -917,7 +917,7 @@ export async function receiveOrder(ctx: Ctx, input: ReceiptInput): Promise<Recei
       scope: 'order',
       scopeId: String(order.id),
       eventType: 'order.received',
-      payload: { orderId: order.id, userId: order.userId },
+      payload: { orderId: order.id, userId: order.userId, by: input.by },
     });
 
     const { reviewWindowDays } = await ctx.config.getIn(tx, orderFulfilConfig);

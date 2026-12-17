@@ -1,3 +1,4 @@
+import { currentData, type FanOutPayload } from './notification.delivery';
 import { NotificationPreparationError } from './notification.prepare';
 import { WechatPreparationError } from '../wechat';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +22,6 @@ import {
   sendSms,
   sendWechatMini,
   sendWechatOa,
-  toTemplateData,
   type ChannelOutcome,
 } from './notification.send';
 import { publishToAdmin, type AdminStreamEvent } from './notification.stream';
@@ -105,6 +105,7 @@ export async function notify(tx: Tx, ctx: Ctx, input: NotifyInput): Promise<bool
     eventType: NOTIFICATION_EVENT_TYPE,
     payload: {
       event: input.event,
+      deliveryVersion: 2,
       subject: { scope: input.subject.scope, id: String(input.subject.id) },
       ...(input.userId === undefined ? {} : { userId: input.userId }),
       data: input.data ?? {},
@@ -141,11 +142,12 @@ export async function readClaimedChannels(
 // fan-out
 // ---------------------------------------------------------------------------
 
-interface FanOutPayload {
-  event: string;
-  subject: { scope: string; id: string };
-  userId?: number;
-  data: Record<string, unknown>;
+/** The stored outcome, or `null` for a row without one (or one this code cannot read). */
+export function readOutcome(value: unknown): FanOutOutcome | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { sent, skipped, failed } = value as Partial<FanOutOutcome>;
+  if (!Array.isArray(sent) || !Array.isArray(skipped) || !Array.isArray(failed)) return null;
+  return { sent, skipped, failed };
 }
 
 /**
@@ -237,9 +239,31 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
     return report;
   }
 
+  const prior = readOutcome(effect.previousOutcome);
+  if (prior) {
+    report.sent.push(...prior.sent);
+    report.skipped.push(...prior.skipped.filter((e) => !report.sent.includes(e.channel)));
+  }
+  const open = (channel: NotificationChannel) =>
+    !report.sent.includes(channel) &&
+    !report.skipped.some((entry) => entry.channel === channel) &&
+    !report.failed.some((entry) => entry.channel === channel);
   const skipAll = (reason: string) =>
-    report.skipped.push(...event.channels.map((channel) => ({ channel, reason })));
-
+    report.skipped.push(...event.channels.filter(open).map((channel) => ({ channel, reason })));
+  // Before durable receipts a partial send could outlive its Redis marker.
+  // Resetting attempts is not a fresh dispatch. Hold undocumented recipients for review.
+  const legacy = payload?.deliveryVersion !== 2 && effect.previouslyDispatched === true;
+  if (legacy) {
+    const claimed =
+      event.audience === 'user'
+        ? await readClaimedChannels(ctx, effect.scopeId, [payload?.userId ?? null], event.channels)
+        : [];
+    for (const channel of event.channels.filter(open)) {
+      if (claimed.includes(channel)) report.sent.push(channel);
+      else report.failed.push({ channel, reason: DELIVERY_UNCERTAIN });
+    }
+    return report;
+  }
   const template = await ensureTemplate(ctx, event);
   if (!template.isEnabled) {
     skipAll('template disabled');
@@ -247,7 +271,6 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
   }
   const channels = template.channels;
 
-  const data = toTemplateData(payload?.data ?? {});
   const recipients =
     event.audience === 'admin'
       ? (await repo.findAdminRecipients(ctx.db, event.permission ?? '')).map((row) => row.id)
@@ -262,9 +285,30 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
   }
 
   // -- in-app, per recipient ------------------------------------------------
-  const inApp = channels.inApp;
-  if (inApp?.enabled) {
+  for (const channel of event.channels.filter(open)) {
+    if (
+      !channels[channel]?.enabled ||
+      (prior && !prior.failed.some((item) => item.channel === channel))
+    )
+      report.skipped.push({ channel, reason: 'channel disabled' });
+  }
+  // Freeze the first selection before the first side effect. An interrupted dispatch
+  // may resume its unfinished channels but must not acquire a newly enabled one.
+  if (effect.leaseUntil)
+    await recordEffectOutcome(ctx, effect, {
+      sent: report.sent,
+      skipped: report.skipped,
+      failed: event.channels
+        .filter(open)
+        .map((channel) => ({ channel, reason: DELIVERY_IN_PROGRESS })),
+    });
+  if (open('inApp')) {
     try {
+      const data = await currentData(ctx, payload);
+      if (!data) {
+        skipAll('stale notification');
+        return report;
+      }
       await deliverInApp(ctx, { effect, event, channels, data, recipients, report });
     } catch (error) {
       // Like an outbound channel, a failed in-app write must not cost the
@@ -272,37 +316,33 @@ async function deliver(ctx: Ctx, effect: Effect): Promise<FanOutReport> {
       ctx.logger.warn({ err: error, event: event.code }, 'in-app notification write failed');
       report.failed.push({ channel: 'inApp', reason: IN_APP_WRITE_FAILED });
     }
-  } else {
-    report.skipped.push({ channel: 'inApp', reason: 'channel disabled' });
   }
 
   // -- the outbound channels, user audience only ----------------------------
   if (event.audience === 'user') {
     const userId = recipients[0] ?? null;
     for (const channel of ['wechatOa', 'wechatMini', 'sms'] as const) {
-      if (!event.channels.includes(channel)) continue;
+      if (!event.channels.includes(channel) || !open(channel)) continue;
       const key = claimKey(effect.scopeId, channel, userId);
-      if (effect.attempts === 1 && !channels[channel]?.enabled) {
-        report.skipped.push({ channel, reason: 'channel disabled' });
-        continue;
-      }
       try {
-        const ticket = randomUUID();
+        const data = await currentData(ctx, payload);
+        if (!data) {
+          skipAll('stale notification');
+          return report;
+        }
         const now = ctx.clock.now();
-        // During a rolling upgrade an old worker may already have started
-        // this external call. Its old SET NX marker is ambiguous, not a receipt.
-        const legacy = effect.attempts > 1 && (await ctx.redis.get(key)) === '1';
+        const ticket = randomUUID();
         const owned = await repo.reserveDeliveries(ctx.db, [
           {
             key,
             ticket,
             effectId: effect.id,
-            state: legacy ? 'uncertain' : 'sending',
+            state: 'sending',
             createdAt: now,
             updatedAt: now,
           },
         ]);
-        if (!owned.has(key) || legacy) {
+        if (!owned.has(key)) {
           const prior = await repo.priorDelivery(ctx.db, key, now);
           if (prior === 'sent') report.sent.push(channel);
           else
