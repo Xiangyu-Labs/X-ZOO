@@ -165,18 +165,56 @@ async function saveDraft(headers: Headers, id: string, document: unknown, versio
   );
 }
 
-async function publish(headers: Headers, id: string, body: unknown = { note: '上线' }) {
+async function reviewed(headers: Headers, id: string) {
+  const { GET } = await import('./documents/[id]/route');
+  const result = await GET(get(`/admin-api/decor/documents/${id}`, headers), params({ id }));
+  expect(result.status).toBe(200);
+  const entry = (await result.json()) as { draftVersion: string; published: { id: string } | null };
+  return { version: entry.draftVersion, expectedLiveId: entry.published?.id ?? null };
+}
+
+async function publish(
+  headers: Headers,
+  id: string,
+  body: { note: string; version?: string } = { note: '上线' },
+) {
   const { POST } = await import('./documents/[id]/publish/route');
   return POST(
-    json('POST', `/admin-api/decor/documents/${id}/publish`, body, headers),
+    json(
+      'POST',
+      `/admin-api/decor/documents/${id}/publish`,
+      { ...(await reviewed(headers, id)), ...body },
+      headers,
+    ),
     params({ id }),
   );
 }
 
 async function designate(headers: Headers, designation: string, documentId: string | null) {
+  const { GET } = await import('./designations/route');
+  const previous = await GET(get('/admin-api/decor/designations', headers));
+  const current = (
+    (await previous.json()) as Record<
+      string,
+      { id: string; published: { id: string } | null } | null
+    >
+  )[designation];
+  const expectedTargetLiveId = documentId
+    ? (await reviewed(headers, documentId)).expectedLiveId
+    : null;
   const { PUT } = await import('./designations/[designation]/route');
   return PUT(
-    json('PUT', `/admin-api/decor/designations/${designation}`, { documentId }, headers),
+    json(
+      'PUT',
+      `/admin-api/decor/designations/${designation}`,
+      {
+        documentId,
+        expectedDocumentId: current?.id ?? null,
+        expectedLiveId: current?.published?.id ?? null,
+        expectedTargetLiveId,
+      },
+      headers,
+    ),
     params({ designation }),
   );
 }
@@ -210,7 +248,7 @@ describe('/admin-api/decor — permissions', () => {
       json(
         'POST',
         `/admin-api/decor/documents/${created.id}/revisions/1/rollback`,
-        { note: '' },
+        { note: '', expectedLiveId: '1' },
         writer,
       ),
       params({ id: created.id, number: '1' }),
@@ -305,7 +343,7 @@ describe('/admin-api/decor — the document lifecycle', () => {
       json(
         'POST',
         `/admin-api/decor/documents/${created.id}/revisions/1/rollback`,
-        { note: '回滚' },
+        { note: '回滚', expectedLiveId: (await reviewed(headers, created.id)).expectedLiveId },
         headers,
       ),
       params({ id: created.id, number: '1' }),

@@ -28,6 +28,7 @@ export function RevisionsDrawer({
   open,
   onClose,
   liveNumber,
+  liveId,
   viewing,
   onView,
   onRolledBack,
@@ -37,6 +38,7 @@ export function RevisionsDrawer({
   onClose: () => void;
   /** The revision the storefront serves now. */
   liveNumber: number | undefined;
+  liveId: string | undefined;
   /** The revision open in the canvas, if any. */
   viewing: number | undefined;
   onView: (revision: RevisionSummary) => void;
@@ -74,11 +76,14 @@ export function RevisionsDrawer({
                     查看
                   </Button>,
                   <ConfirmButton
-                    key="rollback"
+                    key={liveId ?? 'rollback'}
                     route={decorRollback}
                     input={{
                       params: { id, number: revision.number },
-                      body: { note: `回滚到第 ${revision.number} 版` },
+                      body: {
+                        expectedLiveId: liveId ?? revision.id,
+                        note: `回滚到第 ${revision.number} 版`,
+                      },
                     }}
                     title={`回滚到第 ${revision.number} 版？`}
                     description="以这一版的内容发布一个新版本，小程序立即生效；正在编辑的草稿不受影响。"
@@ -90,7 +95,7 @@ export function RevisionsDrawer({
                     ]}
                     onSuccess={(result) => onRolledBack(result, revision)}
                     permission="decor:page:publish"
-                    buttonProps={{ type: 'link', size: 'small', disabled: live }}
+                    buttonProps={{ type: 'link', size: 'small', disabled: live || !liveId }}
                   >
                     回滚
                   </ConfirmButton>,

@@ -9,6 +9,7 @@ export const decorErrors = defineErrors({
    * tab). Nothing was written; reload and redo. `details.version` is the
    * current token.
    */
+  DECOR_LIVE_CHANGED: { status: 409, message: '线上页面已变更，请刷新后重新确认' },
   DECOR_VERSION_CONFLICT: { status: 409, message: '页面已被其他人修改，请刷新后重新保存' },
   /**
    * The document does not check. On save: the envelope (frame, block ids, size)

@@ -4,6 +4,8 @@ import {
   decorDocumentGet,
   decorDraftSave,
   decorPublish,
+  decorRevisionGet,
+  decorRevisionList,
 } from '@shop/contracts/decor/decor.admin.contract';
 import type { ResponseOf } from '@shop/contracts/_conventions/route';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -223,6 +225,7 @@ describe('装修页面编辑器', () => {
     expect(calls.find((call) => call.path.endsWith('/publish'))?.body).toEqual({
       version: '4',
       note: '换上春季主图',
+      expectedLiveId: null,
     });
   });
 
@@ -259,6 +262,43 @@ describe('装修页面编辑器', () => {
     // Publishing dialog starts closing (open=false) after validation failure so operator can fix issues.
     await waitFor(() => expect(dialog.className).toContain('ant-zoom-leave'));
   });
+
+  it.each([true, false])(
+    'keeps unsaved edits unless loading a revision is confirmed: %s',
+    async (confirm) => {
+      const revision = {
+        id: '11',
+        number: 1,
+        note: '旧版',
+        restoredFrom: null,
+        authorAdminId: '1',
+        createdAt: '2026-09-01T10:00:00+08:00',
+      };
+      const calls = stubRoutes([
+        on(decorDocumentGet, detail({ published: revision })),
+        on(decorRevisionList, { items: [revision] }),
+        on(decorRevisionGet, { ...revision, content: detail().draft }),
+      ]);
+      render();
+      await edit();
+      const original = screen.getByTestId('canvas-title');
+      await userEvent.click(screen.getByRole('button', { name: zhName('发布记录') }));
+      await userEvent.click(await screen.findByRole('button', { name: zhName('查看') }));
+      await userEvent.click(await screen.findByRole('button', { name: '载入到编辑器' }));
+      if (!confirm) {
+        await userEvent.click(await screen.findByRole('button', { name: '保留修改' }));
+        expect(original).toBeInTheDocument();
+        expect(screen.getByText('未保存')).toBeInTheDocument();
+        expect(saves(calls)).toHaveLength(0);
+        return;
+      }
+      await userEvent.click(await screen.findByRole('button', { name: '确认载入' }));
+      await waitFor(() => expect(screen.getAllByTestId('canvas-title')).toHaveLength(1));
+      expect(screen.getByTestId('canvas-title')).toHaveTextContent('春季首页');
+      expect(original).not.toBeInTheDocument();
+      expect(saves(calls)).toHaveLength(0);
+    },
+  );
 
   it('guards unsaved changes: the browser prompt and the back button', async () => {
     stubRoutes([on(decorDocumentGet, detail())]);

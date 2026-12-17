@@ -169,7 +169,7 @@ interface Conflict {
   /** The current token, to overwrite with. */
   version: string | undefined;
   /** What to do once the overwrite is saved. */
-  then: { publish: string } | null;
+  then: { publish: string; expectedLiveId: string | null } | null;
 }
 
 type RevisionDetail = ResponseOf<typeof decorRevisionGet>;
@@ -221,7 +221,7 @@ function EditorSession({
   // or a publish that comes back with issues opens it.
   const [showIssues, setShowIssues] = useState(false);
   const [conflict, setConflict] = useState<Conflict | null>(null);
-  const [publishing, setPublishing] = useState(false);
+  const [publishing, setPublishing] = useState<{ expectedLiveId: string | null } | null>(null);
   const [note, setNote] = useState('');
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -305,12 +305,16 @@ function EditorSession({
   };
 
   /** Saves when needed, then publishes that draft. */
-  const publish = async (publishNote: string, version?: string): Promise<boolean> => {
+  const publish = async (
+    publishNote: string,
+    expectedLiveId: string | null,
+    version?: string,
+  ): Promise<boolean> => {
     let token = version ?? saved.version;
     if (version === undefined && dirty) {
-      const next = await save({ then: { publish: publishNote } });
+      const next = await save({ then: { publish: publishNote, expectedLiveId } });
       if (!next) {
-        setPublishing(false);
+        setPublishing(null);
         return false;
       }
       token = next;
@@ -318,20 +322,20 @@ function EditorSession({
     try {
       const result = await publishDraft.mutateAsync({
         params: { id },
-        body: { version: token, note: publishNote },
+        body: { version: token, note: publishNote, expectedLiveId },
       });
       setSaved((current) => ({
         ...current,
         issues: [],
         warnings: snapshot.ok ? locateIssues(result.warnings, snapshot.document) : [],
       }));
-      setPublishing(false);
+      setPublishing(null);
       setNote('');
       void message.success(`已发布第 ${result.revision.number} 版`);
       return true;
     } catch (error) {
-      setPublishing(false);
-      fail(error, { publish: publishNote });
+      setPublishing(null);
+      fail(error, { publish: publishNote, expectedLiveId });
       return false;
     }
   };
@@ -341,7 +345,7 @@ function EditorSession({
     const { version, then } = conflict;
     setConflict(null);
     const next = await save({ version, then });
-    if (next && then) await publish(then.publish, next);
+    if (next && then) await publish(then.publish, then.expectedLiveId, next);
   };
 
   const leave = () => leaveTo(listHref);
@@ -373,6 +377,18 @@ function EditorSession({
     setData(next);
     setViewing(null);
     void message.info('已载入编辑器，保存草稿后生效');
+  };
+
+  const offerLoad = (revision: RevisionDetail) => {
+    if (!dirty) return loadIntoEditor(revision.content);
+    modal.confirm({
+      title: '替换未保存的修改？',
+      content: '载入这版将替换编辑器中未保存的内容和撤销记录，不会改写已保存的草稿。',
+      okText: '确认载入',
+      cancelText: '保留修改',
+      zIndex: 1100,
+      onOk: () => loadIntoEditor(revision.content),
+    });
   };
 
   const rolledBack = (result: RollbackResult, from: RevisionSummary) => {
@@ -463,7 +479,11 @@ function EditorSession({
         </Button>
       ) : null}
       {canPublish ? (
-        <Button type="primary" disabled={busy} onClick={() => setPublishing(true)}>
+        <Button
+          type="primary"
+          disabled={busy}
+          onClick={() => setPublishing({ expectedLiveId: live.published?.id ?? null })}
+        >
           发布
         </Button>
       ) : null}
@@ -510,7 +530,7 @@ function EditorSession({
                 live={viewing.revision.number === liveNumber}
                 canLoad={canWrite}
                 onBack={() => setViewing(null)}
-                onLoad={() => loadIntoEditor(viewing.revision.content)}
+                onLoad={() => offerLoad(viewing.revision)}
                 onRevisions={() => setRevisionsOpen(true)}
               />
             }
@@ -523,6 +543,7 @@ function EditorSession({
         open={revisionsOpen}
         onClose={() => setRevisionsOpen(false)}
         liveNumber={liveNumber}
+        liveId={live.published?.id}
         viewing={viewing?.revision.number}
         onView={(revision) => view(revision)}
         onRolledBack={rolledBack}
@@ -536,12 +557,12 @@ function EditorSession({
       />
 
       <Modal
-        open={publishing}
+        open={publishing !== null}
         title="发布页面"
         okText={dirty ? '保存并发布' : '发布'}
         confirmLoading={busy}
-        onOk={() => publish(note.trim())}
-        onCancel={() => setPublishing(false)}
+        onOk={() => (publishing ? publish(note.trim(), publishing.expectedLiveId) : undefined)}
+        onCancel={() => setPublishing(null)}
         zIndex={1100}
       >
         <Space direction="vertical" style={{ width: '100%' }}>

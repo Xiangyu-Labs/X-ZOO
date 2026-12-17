@@ -45,8 +45,8 @@ export const GUIDE = `# 商城后台操作指南
 1. decor.adminDesignations 查看当前首页和个人中心分别是哪个页面；decor.adminDocumentList 列出所有页面。
 2. decor.adminDocumentGet 读取页面（含草稿），记下返回的 version。
 3. 修改 document 里的模块，调用 decor.adminDraftSave 保存草稿，body 为 { document, version }。
-4. 草稿确认无误后，调用 decor.adminPublish 发布，body 为 { version }。发布会直接上线。
-5. 改坏了可以用 decor.adminRevisionList 找到旧版本，再用 decor.adminRollback 回滚。
+4. 草稿确认无误后，调用 decor.adminPublish 发布，body 为 { version, expectedLiveId }，后者是确认时所见线上 published.id（尚未发布则传 null）。发布会直接上线。
+5. 改坏了可以用 decor.adminRevisionList 找到旧版本，再用 decor.adminRollback 回滚，必须传确认时的 expectedLiveId。线上已变化时先刷新，重新确认后再操作。
 
 ### 网站设置、备案号
 - system.configGroupList 列出所有配置分组，system.configGet 读取某一组（params.group，例如 "site"）。

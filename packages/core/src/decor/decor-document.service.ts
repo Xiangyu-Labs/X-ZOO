@@ -19,6 +19,7 @@ import type {
 } from '@shop/contracts/decor/schemas';
 import type { Designation, DocumentKind } from '@shop/contracts/decor/constants';
 
+import type { Tx } from '@shop/db';
 import { anonymousActor, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { dropCachedPage } from './decor.cache';
@@ -259,6 +260,47 @@ export async function saveDraft(
 // publishing
 // ---------------------------------------------------------------------------
 
+const liveKey = (id: number | null) => (id === null ? null : String(id));
+
+// The previous pointer uniquely identifies a transition: even a rollback appends a new revision.
+// The same actor retrying that exact change may read its receipt but can never advance it twice.
+async function checkTransition(
+  tx: Tx,
+  document: repo.DocumentRow,
+  input: { expectedLiveId?: string | null; note: string },
+  author: number | null,
+  restoredFrom: number | null,
+): Promise<repo.RevisionRow | null> {
+  if (
+    input.expectedLiveId === undefined ||
+    input.expectedLiveId === liveKey(document.publishedRevisionId)
+  )
+    return null;
+  const current =
+    document.publishedRevisionId === null
+      ? null
+      : await repo.findRevision(tx, document.publishedRevisionId);
+  if (
+    current &&
+    current.documentId === document.id &&
+    current.authorAdminId === author &&
+    current.note === input.note &&
+    current.restoredFrom === restoredFrom &&
+    (restoredFrom !== null || document.publishedDraftVersion === document.draftVersion)
+  ) {
+    const previous =
+      current.number > 1
+        ? await repo.findRevisionByNumber(tx, document.id, current.number - 1)
+        : null;
+    if (
+      (previous || current.number === 1) &&
+      liveKey(previous?.id ?? null) === input.expectedLiveId
+    )
+      return current;
+  }
+  throw new DomainError('DECOR_LIVE_CHANGED');
+}
+
 /**
  * Publishes the draft (DECOR-007): one transaction that row-locks the
  * document, re-reads the draft, checks it strictly, numbers and inserts the
@@ -271,7 +313,7 @@ export async function saveDraft(
  */
 export async function publish(
   ctx: Ctx,
-  input: { id: string; version?: string | undefined; note: string },
+  input: { id: string; version?: string | undefined; note: string; expectedLiveId?: string | null },
 ): Promise<PublishResponse> {
   const id = Number(input.id);
   const now = ctx.clock.now();
@@ -283,9 +325,11 @@ export async function publish(
         details: { version: String(document.draftVersion) },
       });
     }
+    const replay = await checkTransition(tx, document, input, adminIdOf(ctx), null);
     if (
       document.publishedRevisionId !== null &&
-      document.publishedDraftVersion === document.draftVersion
+      document.publishedDraftVersion === document.draftVersion &&
+      !replay
     ) {
       throw new DomainError('DECOR_NOTHING_TO_PUBLISH');
     }
@@ -293,6 +337,7 @@ export async function publish(
     if (!checked.ok || checked.issues.length > 0) {
       throw new DomainError('DECOR_DOCUMENT_INVALID', { details: { issues: checked.issues } });
     }
+    if (replay) return { previous: null, revision: replay, checked };
     const revision = await repo.insertRevision(tx, {
       documentId: id,
       number: await repo.nextRevisionNumber(tx, id),
@@ -348,19 +393,21 @@ export async function getRevision(
  */
 export async function rollback(
   ctx: Ctx,
-  input: { id: string; number: number; note: string },
+  input: { id: string; number: number; note: string; expectedLiveId?: string },
 ): Promise<PublishResponse> {
   const id = Number(input.id);
   const now = ctx.clock.now();
   const outcome = await ctx.withTx(async (tx) => {
     const document = await repo.lockDocument(tx, id);
     if (!document) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
+    const replay = await checkTransition(tx, document, input, adminIdOf(ctx), input.number);
     const source = await repo.findRevisionByNumber(tx, id, input.number);
     if (!source) throw new DomainError('DECOR_REVISION_NOT_FOUND');
     const checked = checkDocument(source.content, { kind: document.kind });
     if (!checked.ok || checked.issues.length > 0) {
       throw new DomainError('DECOR_DOCUMENT_INVALID', { details: { issues: checked.issues } });
     }
+    if (replay) return { previous: null, revision: replay, checked };
     const revision = await repo.insertRevision(tx, {
       documentId: id,
       number: await repo.nextRevisionNumber(tx, id),
@@ -403,11 +450,26 @@ export async function getDesignations(ctx: Ctx): Promise<DesignationsResponse> {
  */
 export async function designate(
   ctx: Ctx,
-  input: { designation: Designation; documentId: string | null },
+  input: {
+    designation: Designation;
+    documentId: string | null;
+    expectedDocumentId?: string | null;
+    expectedLiveId?: string | null;
+    expectedTargetLiveId?: string | null;
+  },
 ): Promise<DesignationsResponse> {
   const now = ctx.clock.now();
   await ctx.withTx(async (tx) => {
     await repo.lockDesignation(tx, input.designation);
+    if (input.expectedDocumentId !== undefined) {
+      const designated = await repo.findDesignated(tx, input.designation);
+      const current = designated ? await repo.lockDocument(tx, designated.document.id) : null;
+      if (
+        input.expectedDocumentId !== liveKey(current?.id ?? null) ||
+        input.expectedLiveId !== liveKey(current?.publishedRevisionId ?? null)
+      )
+        throw new DomainError('DECOR_LIVE_CHANGED');
+    }
     if (input.documentId === null) {
       await repo.clearDesignation(tx, input.designation, null, now);
       return;
@@ -417,6 +479,12 @@ export async function designate(
     if (!document) throw new DomainError('DECOR_DOCUMENT_NOT_FOUND');
     if (document.kind !== input.designation) throw new DomainError('DECOR_KIND_MISMATCH');
     if (document.publishedRevisionId === null) throw new DomainError('DECOR_NOT_PUBLISHED');
+    if (
+      input.expectedTargetLiveId !== undefined &&
+      input.expectedTargetLiveId !== liveKey(document.publishedRevisionId)
+    ) {
+      throw new DomainError('DECOR_LIVE_CHANGED');
+    }
     await repo.clearDesignation(tx, input.designation, id, now);
     if (document.designation !== input.designation) {
       await repo.setDesignation(tx, id, input.designation, now);

@@ -103,12 +103,13 @@ export type SaveDraftResponse = z.infer<typeof saveDraftResponse>;
 
 export const publishBody = z.object({
   /** The draft token the operator is looking at; publishing fails if the draft moved on. */
-  version: draftVersion.optional(),
+  version: draftVersion,
+  expectedLiveId: id.nullable(),
   note: revisionNote.default(''),
 });
 export type PublishBody = z.infer<typeof publishBody>;
 
-export const rollbackBody = z.object({ note: revisionNote.default('') });
+export const rollbackBody = z.object({ expectedLiveId: id, note: revisionNote.default('') });
 
 export const publishResponse = z.object({
   document: decorDocumentSummary,
@@ -127,6 +128,9 @@ export const designationParams = z.object({ designation });
 export const designateBody = z.object({
   /** The document to serve; `null` clears the designation (个人中心 falls back to the built-in page). */
   documentId: id.nullable(),
+  expectedDocumentId: id.nullable(),
+  expectedLiveId: id.nullable(),
+  expectedTargetLiveId: id.nullable(),
 });
 
 export const designationsResponse = z.object({

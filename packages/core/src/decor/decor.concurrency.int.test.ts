@@ -147,6 +147,66 @@ describe('concurrent publishes — DECOR-007', () => {
   });
 });
 
+describe('confirmed live changes', () => {
+  it('replays a single confirmed operation, refuses stale publication and permits a new confirmation', async () => {
+    const id = await published();
+    const base = await decor.getDocument(ctx, { id });
+    const saved = await decor.saveDraft(ctx, {
+      id,
+      document: doc('new'),
+      version: base.draftVersion,
+    });
+    const request = {
+      id,
+      version: saved.version,
+      expectedLiveId: base.published!.id,
+      note: '上线',
+    };
+    const second = await decor.publish(ctx, request);
+    expect((await decor.publish(ctx, request)).revision).toEqual(second.revision);
+    const rollback = { id, number: 1, note: '恢复', expectedLiveId: second.revision.id };
+    const [a, b] = await Promise.all([
+      decor.rollback(ctx, rollback),
+      decor.rollback(ctx, rollback),
+    ]);
+    expect(a.revision.id).toBe(b.revision.id);
+    await expect(
+      decor.publish(ctx, { ...request, expectedLiveId: second.revision.id }),
+    ).rejects.toMatchObject({ code: 'DECOR_LIVE_CHANGED' });
+    await expect(
+      decor.rollback(ctx, { ...rollback, expectedLiveId: base.published!.id }),
+    ).rejects.toMatchObject({ code: 'DECOR_LIVE_CHANGED' });
+    expect(await revisionsOf(id)).toHaveLength(3);
+    expect(
+      (await decor.publish(ctx, { ...request, expectedLiveId: a.revision.id })).revision.number,
+    ).toBe(4);
+  });
+
+  it('pins both sides of a designation and the page being cleared', async () => {
+    const from = await published('home');
+    const to = await published('home');
+    const old = await decor.designate(ctx, { designation: 'home', documentId: from });
+    const next = await decor.getDocument(ctx, { id: to });
+    const change = {
+      designation: 'home' as const,
+      documentId: to,
+      expectedDocumentId: from,
+      expectedLiveId: old.home!.published!.id,
+      expectedTargetLiveId: next.published!.id,
+    };
+    const rollback = await decor.rollback(ctx, { id: to, number: 1, note: '更改' });
+    await expect(decor.designate(ctx, change)).rejects.toMatchObject({
+      code: 'DECOR_LIVE_CHANGED',
+    });
+    const confirmed = { ...change, expectedTargetLiveId: rollback.revision.id };
+    expect((await decor.designate(ctx, confirmed)).home?.id).toBe(to);
+    await expect(
+      decor.designate(ctx, { ...change, documentId: null, expectedTargetLiveId: null }),
+    ).rejects.toMatchObject({ code: 'DECOR_LIVE_CHANGED' });
+    expect((await decor.getDesignations(ctx)).home?.id).toBe(to);
+  });
+});
+
 describe('concurrent rollbacks — DECOR-011', () => {
   it('DECOR-011: N rollbacks at once each append a revision, numbered without gaps or duplicates', async () => {
     const id = await published();

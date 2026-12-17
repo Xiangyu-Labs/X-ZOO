@@ -90,6 +90,7 @@ const autumn: Summary = {
   ...base,
   id: '2',
   name: '秋季首页',
+  published: { ...revision, id: '38' },
   designation: null,
   hasUnpublishedChanges: true,
 };
@@ -175,7 +176,12 @@ describe('店铺装修列表', () => {
     await waitFor(() => {
       const put = calls.find((call) => call.method === 'PUT');
       expect(put?.path).toBe('/admin-api/decor/designations/home');
-      expect(put?.body).toEqual({ documentId: '2' });
+      expect(put?.body).toEqual({
+        documentId: '2',
+        expectedDocumentId: '1',
+        expectedLiveId: '31',
+        expectedTargetLiveId: '38',
+      });
     });
   });
 

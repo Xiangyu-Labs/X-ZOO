@@ -96,8 +96,17 @@ function DesignationsCard() {
           {entry(`${DESIGNATIONS.user_center}：`, userCenter, '内置页面')}
           {userCenter ? (
             <ConfirmButton
+              key={JSON.stringify([userCenter.id, userCenter.published?.id])}
               route={decorDesignate}
-              input={{ params: { designation: 'user_center' }, body: { documentId: null } }}
+              input={{
+                params: { designation: 'user_center' },
+                body: {
+                  documentId: null,
+                  expectedDocumentId: userCenter.id,
+                  expectedLiveId: userCenter.published?.id ?? null,
+                  expectedTargetLiveId: null,
+                },
+              }}
               title="恢复为内置个人中心？"
               description="小程序的个人中心会立即改回内置页面；装修过的页面保留，可以再次启用。"
               invalidate={INVALIDATE}
@@ -125,12 +134,26 @@ export function DecorDocumentList() {
     const target = DESIGNATION_OF_KIND[row.kind];
     if (!target) return null;
     const current = designations.data?.[target] ?? null;
-    const reason =
-      row.designation === target ? '已在使用中' : row.published ? undefined : '请先发布页面';
+    const reason = !designations.data
+      ? '请等待当前页面信息加载'
+      : row.designation === target
+        ? '已在使用中'
+        : row.published
+          ? undefined
+          : '请先发布页面';
     return (
       <ConfirmButton
+        key={JSON.stringify([current?.id, current?.published?.id, row.id, row.published?.id])}
         route={decorDesignate}
-        input={{ params: { designation: target }, body: { documentId: row.id } }}
+        input={{
+          params: { designation: target },
+          body: {
+            documentId: row.id,
+            expectedDocumentId: current?.id ?? null,
+            expectedLiveId: current?.published?.id ?? null,
+            expectedTargetLiveId: row.published?.id ?? null,
+          },
+        }}
         title={`将「${row.name}」${DESIGNATE_LABELS[target]}？`}
         description={
           <>

@@ -234,6 +234,7 @@ export const decorPublish = defineRoute({
   errors: [
     'DECOR_DOCUMENT_NOT_FOUND',
     'DECOR_VERSION_CONFLICT',
+    'DECOR_LIVE_CHANGED',
     'DECOR_DOCUMENT_INVALID',
     'DECOR_NOTHING_TO_PUBLISH',
   ],
@@ -241,7 +242,7 @@ export const decorPublish = defineRoute({
     {
       name: 'ok',
       params: { id: '7' },
-      body: { version: '12', note: '国庆活动' },
+      body: { version: '12', expectedLiveId: '40', note: '国庆活动' },
       response: {
         document: decorDocumentSummaryExample,
         revision: revisionSummaryExample,
@@ -301,12 +302,17 @@ export const decorRollback = defineRoute({
   params: revisionParams,
   body: rollbackBody,
   response: publishResponse,
-  errors: ['DECOR_DOCUMENT_NOT_FOUND', 'DECOR_REVISION_NOT_FOUND', 'DECOR_DOCUMENT_INVALID'],
+  errors: [
+    'DECOR_DOCUMENT_NOT_FOUND',
+    'DECOR_REVISION_NOT_FOUND',
+    'DECOR_LIVE_CHANGED',
+    'DECOR_DOCUMENT_INVALID',
+  ],
   examples: [
     {
       name: 'ok',
       params: { id: '7', number: '2' },
-      body: {},
+      body: { expectedLiveId: '41' },
       response: {
         document: { ...decorDocumentSummaryExample, hasUnpublishedChanges: true },
         revision: { ...revisionSummaryExample, id: '42', number: 4, note: '', restoredFrom: 2 },
@@ -370,12 +376,22 @@ export const decorDesignate = defineRoute({
   params: designationParams,
   body: designateBody,
   response: designationsResponse,
-  errors: ['DECOR_DOCUMENT_NOT_FOUND', 'DECOR_KIND_MISMATCH', 'DECOR_NOT_PUBLISHED'],
+  errors: [
+    'DECOR_DOCUMENT_NOT_FOUND',
+    'DECOR_KIND_MISMATCH',
+    'DECOR_NOT_PUBLISHED',
+    'DECOR_LIVE_CHANGED',
+  ],
   examples: [
     {
       name: 'ok',
       params: { designation: 'home' },
-      body: { documentId: '7' },
+      body: {
+        documentId: '7',
+        expectedDocumentId: null,
+        expectedLiveId: null,
+        expectedTargetLiveId: '41',
+      },
       response: { home: decorDocumentSummaryExample, user_center: null },
     },
   ],

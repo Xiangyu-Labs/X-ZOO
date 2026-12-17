@@ -114,6 +114,13 @@ test('DECOR-011 DECOR-014: create, save, publish, publish again and roll back �
   await expect(page.getByText('查看第 1 版（只读）')).toBeVisible();
   await page.getByRole('button', { name: '返回编辑' }).click();
   await expect(page.getByText('查看第 1 版（只读）')).toHaveCount(0);
+  await setTitle(page, 'E2E 保留我的编辑');
+  await page.getByRole('button', { name: cjk('发布记录') }).click();
+  await first.getByRole('button', { name: cjk('查看') }).click();
+  await page.getByRole('button', { name: '载入到编辑器' }).click();
+  await page.getByRole('button', { name: '保留修改' }).click();
+  await page.getByRole('button', { name: '返回编辑' }).click();
+  await expect(page.locator('input[title="页面标题"]:visible')).toHaveValue('E2E 保留我的编辑');
 });
 
 test('DECOR-012: the preview frames the saved draft through a preview token', async ({
@@ -156,7 +163,7 @@ test('DECOR-008: designating a published page as 首页 serves it as the home pa
     data: { kind: 'home', name },
   });
   expect(created.status(), await created.text()).toBe(201);
-  const { id } = (await created.json()) as { id: string };
+  const { id, draftVersion } = (await created.json()) as { id: string; draftVersion: string };
 
   await page.goto('/admin/decor');
   const row = page.getByRole('row').filter({ hasText: name });
@@ -164,7 +171,7 @@ test('DECOR-008: designating a published page as 首页 serves it as the home pa
   await expect(row.getByRole('button', { name: '设为首页' })).toBeDisabled();
 
   const published = await adminApi.post(`/admin-api/decor/documents/${id}/publish`, {
-    data: { note: '' },
+    data: { note: '', version: draftVersion, expectedLiveId: null },
   });
   expect(published.status(), await published.text()).toBe(200);
   await page.reload();

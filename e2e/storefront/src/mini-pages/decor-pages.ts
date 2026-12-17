@@ -66,6 +66,12 @@ export async function saveDecorDraft(
   return { id: draft.id, draftVersion: saved.version };
 }
 
+async function currentLiveId(api: APIRequestContext, id: string) {
+  const response = await api.get(`/admin-api/decor/documents/${id}`);
+  expect(response.status(), await response.text()).toBe(200);
+  return ((await response.json()) as { published: { id: string } | null }).published?.id ?? null;
+}
+
 /** 发布 the saved draft; answers the revision number shoppers now see. */
 export async function publishDecorPage(
   adminApi: APIRequestContext,
@@ -73,7 +79,11 @@ export async function publishDecorPage(
   note: string,
 ): Promise<number> {
   const response = await adminApi.post(`/admin-api/decor/documents/${draft.id}/publish`, {
-    data: { version: draft.draftVersion, note },
+    data: {
+      version: draft.draftVersion,
+      expectedLiveId: await currentLiveId(adminApi, draft.id),
+      note,
+    },
   });
   expect(response.status(), await response.text()).toBe(200);
   const body = (await response.json()) as { revision: { number: number } };
@@ -95,8 +105,18 @@ export async function designateDecorHome(
   adminApi: APIRequestContext,
   documentId: string | number,
 ): Promise<void> {
+  const current = await adminApi.get('/admin-api/decor/designations');
+  expect(current.status(), await current.text()).toBe(200);
+  const { home } = (await current.json()) as {
+    home: { id: string; published: { id: string } | null } | null;
+  };
   const response = await adminApi.put('/admin-api/decor/designations/home', {
-    data: { documentId: String(documentId) },
+    data: {
+      documentId: String(documentId),
+      expectedDocumentId: home?.id ?? null,
+      expectedLiveId: home?.published?.id ?? null,
+      expectedTargetLiveId: await currentLiveId(adminApi, String(documentId)),
+    },
   });
   expect(response.status(), await response.text()).toBe(200);
 }
