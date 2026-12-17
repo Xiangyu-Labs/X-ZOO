@@ -249,17 +249,31 @@ function CrudTableInner<R extends AnyRouteDef, T>({
     return built;
   }, [filters, filterValues]);
 
+  const sortFields = useMemo(
+    () =>
+      columns.map((column) => {
+        if (!('sorter' in column) || !column.sorter) return undefined;
+        const key = ('dataIndex' in column ? column.dataIndex : undefined) ?? column.key;
+        return key === undefined ? undefined : Array.isArray(key) ? key.join('.') : String(key);
+      }),
+    [columns],
+  );
+
   const effectiveQuery = useMemo(() => {
     const built: Record<string, unknown> = { ...fixedQuery, ...filterQuery };
     if (sortRaw) {
       const [field, order] = sortRaw.split(':');
-      if (field && (order === 'asc' || order === 'desc')) {
+      if (
+        field &&
+        (renderCard || !columns.length || sortFields.includes(field)) &&
+        (order === 'asc' || order === 'desc')
+      ) {
         built[sortKeys.field] = field;
         built[sortKeys.order] = order;
       }
     }
     return built;
-  }, [fixedQuery, filterQuery, sortRaw, sortKeys]);
+  }, [fixedQuery, filterQuery, sortRaw, sortKeys, renderCard, columns.length, sortFields]);
   const query = useMemo(
     () => ({ page, pageSize, ...effectiveQuery }),
     [page, pageSize, effectiveQuery],
@@ -351,9 +365,10 @@ function CrudTableInner<R extends AnyRouteDef, T>({
     pagination,
     _tableFilters,
     sorter,
+    extra,
   ) => {
     const single = Array.isArray(sorter) ? sorter[0] : sorter;
-    const field = single?.field;
+    const field = single?.field ?? single?.columnKey;
     const order = single?.order;
     const sortValue =
       field && order
@@ -363,7 +378,7 @@ function CrudTableInner<R extends AnyRouteDef, T>({
     write({
       [key('page')]: String(pagination.current ?? 1),
       [key('pageSize')]: String(pagination.pageSize ?? pageSize),
-      [key('sort')]: sortValue,
+      ...(extra.action === 'sort' ? { [key('sort')]: sortValue, [key('page')]: '1' } : {}),
     });
   };
 
@@ -389,7 +404,10 @@ function CrudTableInner<R extends AnyRouteDef, T>({
               filters: filterQuery,
               effectiveQuery,
               // A placeholder is the previous filters' page: its total is not these filters'.
-              total: data && !result.isPlaceholderData ? data.total : undefined,
+              total:
+                data && !result.isPlaceholderData && !result.isFetching && !result.isError
+                  ? data.total
+                  : undefined,
             })
           : toolbar}
       </TableToolbar>
@@ -487,7 +505,19 @@ function CrudTableInner<R extends AnyRouteDef, T>({
           rowKey={rowKey as never}
           size={size}
           bordered={bordered}
-          columns={columns}
+          columns={columns.map((column, index) => {
+            const field = sortFields[index];
+            if (!field) return column;
+            return {
+              ...column,
+              sortOrder:
+                effectiveQuery[sortKeys.field] === field
+                  ? effectiveQuery[sortKeys.order] === 'desc'
+                    ? ('descend' as const)
+                    : ('ascend' as const)
+                  : null,
+            };
+          })}
           dataSource={data?.items ?? []}
           loading={result.isFetching}
           {...defined({ expandable })}

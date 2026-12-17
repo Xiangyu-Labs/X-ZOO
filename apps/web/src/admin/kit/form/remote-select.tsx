@@ -2,8 +2,9 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Select, Spin } from 'antd';
-import { useDeferredValue, useState, type CSSProperties, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 
+import { useDebouncedValue } from '../use-debounced-value';
 import { defined } from '../props';
 
 export interface RemoteSelectOption {
@@ -19,7 +20,7 @@ export interface RemoteSelectProps {
    * when it is mounted), then once per distinct typed keyword. A caller that
    * has the server's `keyword` query sends it; the page size is the caller's.
    */
-  loadOptions: (keyword: string) => Promise<readonly RemoteSelectOption[]>;
+  loadOptions: (keyword: string, signal?: AbortSignal) => Promise<readonly RemoteSelectOption[]>;
   /** Query identity, so two pickers on one page do not share results. */
   cacheKey: string;
   /**
@@ -40,13 +41,45 @@ export interface RemoteSelectProps {
   style?: CSSProperties | undefined;
 }
 
+type SavedOption = { option: RemoteSelectOption; at: number };
+/** Bound memory by the selection. A cached older page cannot undo a rename. */
+export function rememberSelection(
+  previous: ReadonlyMap<string, SavedOption>,
+  ids: readonly string[],
+  known: readonly RemoteSelectOption[],
+  page: readonly RemoteSelectOption[],
+  at: number,
+) {
+  const next = new Map<string, SavedOption>();
+  const wanted = new Set(ids);
+  for (const id of wanted) {
+    const old = previous.get(id);
+    if (old) next.set(id, old);
+  }
+  for (const option of known)
+    if (wanted.has(option.value) && !next.get(option.value)?.at)
+      next.set(option.value, { option, at: 0 });
+  for (const option of page) {
+    if (wanted.has(option.value) && at >= (next.get(option.value)?.at ?? 0))
+      next.set(option.value, { option, at });
+  }
+  if (
+    next.size === previous.size &&
+    [...next].every(
+      ([key, v]) => previous.get(key)?.at === v.at && previous.get(key)?.option === v.option,
+    )
+  )
+    return previous;
+  return next;
+}
+
 /**
  * A select whose options are searched on the server.
  *
  * The kit's plain `select` takes a fixed list, which silently truncates at
  * whatever page the page fetched: the 101st label cannot be chosen and there is
  * no sign that it exists. This control sends the typed keyword to the route
- * instead, and remembers every option it has seen so a multi-select's chosen
+ * instead, and remembers only selected options so a multi-select's chosen
  * tags do not turn back into ids when the next search replaces the rows.
  *
  * `filterOption={false}` is deliberate: antd filtering the current page would
@@ -70,43 +103,34 @@ export function RemoteSelect({
 }: RemoteSelectProps) {
   const [keyword, setKeyword] = useState('');
   // A keystroke is not an HTTP call: defer until the input settles.
-  const term = useDeferredValue(keyword);
+  const term = useDebouncedValue(keyword);
+  const settling = keyword !== term;
 
   const query = useQuery({
     queryKey: ['kit.remoteSelect', cacheKey, term],
-    queryFn: () => loadOptions(term),
-    enabled: active,
+    queryFn: ({ signal }) => loadOptions(term, signal),
+    enabled: active && !settling,
+    gcTime: 30_000,
     staleTime: 30_000,
   });
 
-  const loaded = query.data ?? [];
-  // The option labels seen so far, for values that are no longer in `loaded`.
-  // Merge during render (React's "adjust state when a prop changes" pattern):
-  // an effect would paint one frame with the selected tag as its raw id.
-  const loadedSignature = loaded.map((option) => String(option.value)).join('\u0000');
-  const knownSignature = (knownOptions ?? []).map((option) => String(option.value)).join('\u0000');
-  const [cache, setCache] = useState<{
-    loadedSignature: string;
-    knownSignature: string;
-    options: ReadonlyMap<string, RemoteSelectOption>;
-  }>(() => ({
-    loadedSignature: '',
-    knownSignature: '',
-    options: new Map((knownOptions ?? []).map((option) => [option.value, option])),
-  }));
-  if (cache.loadedSignature !== loadedSignature || cache.knownSignature !== knownSignature) {
-    const options = new Map(cache.options);
-    for (const option of [...(knownOptions ?? []), ...loaded]) options.set(option.value, option);
-    setCache({ loadedSignature, knownSignature, options });
-  }
-
+  const loaded = active && !settling && !query.isError ? (query.data ?? []) : [];
   const selected = value === undefined ? [] : Array.isArray(value) ? value : [value];
-  const options = [...loaded];
-  for (const key of selected) {
-    if (options.some((option) => option.value === key)) continue;
-    const known = cache.options.get(key);
-    if (known !== undefined) options.push(known);
-  }
+  const [cache, setCache] = useState<{ key: string; options: ReadonlyMap<string, SavedOption> }>(
+    () => ({ key: cacheKey, options: new Map() }),
+  );
+  const remembered = rememberSelection(
+    cache.key === cacheKey ? cache.options : new Map(),
+    selected,
+    knownOptions ?? [],
+    loaded,
+    query.dataUpdatedAt,
+  );
+  if (remembered !== cache.options) setCache({ key: cacheKey, options: remembered });
+  const indexed = new Map(loaded.map((option) => [option.value, option]));
+  for (const [key, entry] of remembered) indexed.set(key, entry.option);
+  const options = [...indexed.values()];
+  const loading = settling || query.isFetching;
 
   return (
     <Select
@@ -125,11 +149,11 @@ export function RemoteSelect({
         // The next open starts from the whole list, not the last search.
         if (!open) setKeyword('');
       }}
-      loading={query.isFetching}
+      loading={loading}
       options={options as never}
       placeholder={placeholder}
       notFoundContent={
-        query.isFetching ? (
+        loading ? (
           <Spin size="small" />
         ) : query.isError ? (
           '加载失败，请重新输入以重试'

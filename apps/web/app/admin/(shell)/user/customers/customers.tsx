@@ -1,8 +1,19 @@
 'use client';
 
-import { Avatar, Button, Input, Modal, Space, Tag, Tooltip, Typography, message } from 'antd';
+import {
+  Avatar,
+  Checkbox,
+  Button,
+  Input,
+  Modal,
+  Space,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
 import Link from 'next/link';
-import { useDeferredValue, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   userAdminBatchSetGroups,
@@ -32,6 +43,7 @@ import { callRoute } from '@/admin/api/call-route';
 import { DescriptionsCard } from '@/admin/kit/descriptions-card';
 import { DetailDrawer } from '@/admin/kit/detail-drawer';
 import { ModalForm, useFormModal } from '@/admin/kit/form/modal-form';
+import { useDebouncedValue } from '@/admin/kit/use-debounced-value';
 import type { RemoteSelectOption } from '@/admin/kit/form/remote-select';
 import { InstantText } from '@/admin/kit/instant-text';
 import { PageContainer } from '@/admin/kit/page-container';
@@ -54,17 +66,31 @@ import { GrantCouponModal, type GrantTarget } from './grant-coupon-modal';
 /** A picker searches these by name; the first page is enough to browse. */
 const PICKER_PAGE_SIZE = 50;
 
-async function loadGroupOptions(keyword: string): Promise<RemoteSelectOption[]> {
-  const page = await callRoute(userGroupList, {
-    query: { page: 1, pageSize: PICKER_PAGE_SIZE, ...(keyword === '' ? {} : { keyword }) },
-  });
+async function loadGroupOptions(
+  keyword: string,
+  signal?: AbortSignal,
+): Promise<RemoteSelectOption[]> {
+  const page = await callRoute(
+    userGroupList,
+    {
+      query: { page: 1, pageSize: PICKER_PAGE_SIZE, ...(keyword === '' ? {} : { keyword }) },
+    },
+    { signal },
+  );
   return page.items.map((group) => ({ value: group.id, label: group.name }));
 }
 
-async function loadLabelOptions(keyword: string): Promise<RemoteSelectOption[]> {
-  const page = await callRoute(userLabelList, {
-    query: { page: 1, pageSize: PICKER_PAGE_SIZE, ...(keyword === '' ? {} : { keyword }) },
-  });
+async function loadLabelOptions(
+  keyword: string,
+  signal?: AbortSignal,
+): Promise<RemoteSelectOption[]> {
+  const page = await callRoute(
+    userLabelList,
+    {
+      query: { page: 1, pageSize: PICKER_PAGE_SIZE, ...(keyword === '' ? {} : { keyword }) },
+    },
+    { signal },
+  );
   return page.items.map((label) => ({
     value: label.id,
     label: label.categoryName ? `${label.categoryName} / ${label.name}` : label.name,
@@ -218,6 +244,8 @@ export function CustomersPage() {
                     noun="分组"
                     options={groupOptions}
                     loadOptions={loadGroupOptions}
+                    key={userIds.join(',') + 'group'}
+                    ready={can('user:group:read') && groups.isSuccess && !groups.isFetching}
                     count={userIds.length}
                     pending={setGroups.isPending}
                     onSubmit={async (selected) => {
@@ -233,6 +261,8 @@ export function CustomersPage() {
                     noun="标签"
                     options={labelOptions}
                     loadOptions={loadLabelOptions}
+                    key={userIds.join(',') + 'label'}
+                    ready={can('user:label:read') && labels.isSuccess && !labels.isFetching}
                     count={userIds.length}
                     pending={setLabels.isPending}
                     onSubmit={async (selected) => {
@@ -454,7 +484,7 @@ export function CustomersPage() {
       <GrantCouponModal
         target={granting?.target ?? null}
         onGranted={granting?.done}
-        onClose={() => setGranting(null)}
+        onClose={() => setGranting((current) => (current === granting ? null : current))}
       />
     </PageContainer>
   );
@@ -671,6 +701,7 @@ function GrantToFilterButton({
 }
 
 function BatchPicker({
+  ready,
   label,
   noun,
   options,
@@ -683,84 +714,126 @@ function BatchPicker({
   noun: string;
   options: Array<{ value: string; label: ReactNode }>;
   /** Searches names past the first page; the list is already loaded for those. */
-  loadOptions: (keyword: string) => Promise<readonly RemoteSelectOption[]>;
+  ready: boolean;
+  loadOptions: (keyword: string, signal?: AbortSignal) => Promise<readonly RemoteSelectOption[]>;
   count: number;
   pending: boolean;
   onSubmit: (selected: string[]) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<RemoteSelectOption[]>([]);
+  const [clearing, setClearing] = useState(false);
+  const sending = useRef(false);
   const [keyword, setKeyword] = useState('');
-  const term = useDeferredValue(keyword);
+  const term = useDebouncedValue(keyword);
   const search = useQuery({
     queryKey: ['user.taxonomy.picker', noun, term],
-    queryFn: () => loadOptions(term),
-    enabled: open && term !== '',
+    queryFn: ({ signal }) => loadOptions(term, signal),
+    enabled: ready && open && term !== '' && term === keyword,
     staleTime: 30_000,
   });
-  const visible = new Map(options.map((option) => [option.value, option]));
-  for (const option of search.data ?? []) visible.set(option.value, option);
+  const busy = keyword !== term || search.isFetching;
+  const failed = term !== '' && search.isError;
+  const choices = term === '' ? options : (search.data ?? []);
+  const pool = new Map(choices.map((option) => [option.value, option]));
+  const chosen = selected.map((option) => pool.get(option.value) ?? option);
+  for (const option of chosen) pool.delete(option.value);
+  const canSend =
+    ready && !pending && !busy && !failed && count > 0 && (clearing || chosen.length > 0);
 
   const close = () => {
     // 取消 throws away what was ticked in the dialog, and the search with it.
     // The rows stay selected: cancelling this dialog is not cancelling the batch.
     setSelected([]);
+    setClearing(false);
     setKeyword('');
     setOpen(false);
   };
 
   return (
     <>
-      <Button size="small" disabled={count === 0} onClick={() => setOpen(true)}>
+      <Button
+        size="small"
+        disabled={!ready || count === 0 || pending}
+        onClick={() => setOpen(true)}
+      >
         {label}
       </Button>
       <Modal
         open={open}
         title={`${label}（已选 ${count} 个用户）`}
-        okText="覆盖设置"
+        okText={clearing ? '确认清空' : '覆盖设置'}
+        okButtonProps={{ disabled: !canSend, danger: clearing }}
+        cancelButtonProps={{ disabled: pending }}
         confirmLoading={pending}
         destroyOnHidden
-        onCancel={close}
+        onCancel={() => {
+          if (!pending && !sending.current) close();
+        }}
         onOk={() => {
-          onSubmit(selected).then(
-            () => close(),
-            () => {
-              /* the global presenter already showed the failure */
-            },
-          );
+          if (!canSend || sending.current) return;
+          sending.current = true;
+          return onSubmit(clearing ? [] : chosen.map((item) => item.value))
+            .then(close, () => {})
+            .finally(() => {
+              sending.current = false;
+            });
         }}
       >
         <Typography.Paragraph type="secondary">
-          覆盖设置：所选用户的{noun}将被替换为下面勾选的内容，全部不选即清空。
+          覆盖设置：以下已选项会替换所选用户的全部{noun}。
         </Typography.Paragraph>
+        <Space wrap style={{ marginBottom: 8 }}>
+          已选 {chosen.length} 项
+          {chosen.map((option) => (
+            <Tag.CheckableTag
+              key={option.value}
+              checked
+              onChange={() => {
+                if (!pending) setSelected(chosen.filter((item) => item.value !== option.value));
+              }}
+            >
+              {option.label}
+            </Tag.CheckableTag>
+          ))}
+          {!chosen.length ? (
+            <Checkbox
+              checked={clearing}
+              disabled={!ready || pending}
+              onChange={(e) => setClearing(e.target.checked)}
+            >
+              我确认清空所选 {count} 位用户的全部{noun}
+            </Checkbox>
+          ) : null}
+        </Space>
         <Input
           allowClear
           value={keyword}
+          disabled={pending || !ready || clearing}
           placeholder={`搜索${noun}`}
           style={{ maxWidth: 280, marginBottom: 8 }}
           onChange={(event) => setKeyword(event.target.value)}
         />
         <Space size={[8, 8]} wrap>
-          {[...visible.values()].map((option) => (
-            <Tag.CheckableTag
-              key={option.value}
-              checked={selected.includes(option.value)}
-              onChange={(checked) =>
-                setSelected((current) =>
-                  checked
-                    ? [...current, option.value]
-                    : current.filter((value) => value !== option.value),
-                )
-              }
-            >
-              {option.label}
-            </Tag.CheckableTag>
-          ))}
-          {visible.size === 0 ? (
-            <Typography.Text type="secondary">
-              {search.isFetching ? '搜索中…' : '暂无可选项'}
-            </Typography.Text>
-          ) : null}
+          {!ready
+            ? '选项尚未就绪，不能覆盖'
+            : busy
+              ? '搜索中…'
+              : failed
+                ? '搜索失败，请重试'
+                : pool.size === 0
+                  ? '暂无其他可选项'
+                  : [...pool.values()].map((option) => (
+                      <Tag.CheckableTag
+                        key={option.value}
+                        checked={false}
+                        onChange={() => {
+                          if (!pending && !clearing) setSelected([...chosen, option]);
+                        }}
+                      >
+                        {option.label}
+                      </Tag.CheckableTag>
+                    ))}
         </Space>
       </Modal>
     </>

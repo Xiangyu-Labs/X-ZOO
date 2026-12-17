@@ -260,6 +260,8 @@ export type CouponGrantAudience = z.infer<typeof couponGrantAudience>;
 
 /** Hand a template to every user the 客户列表's filters match. */
 export const couponGrantBatchBody = z.object({
+  /** If supplied, a changed count requires a fresh decision. Membership is resolved at submission. */
+  expectedMatched: z.number().int().min(1).max(MAX_GRANT_AUDIENCE).optional(),
   filter: couponGrantAudience,
 });
 export type CouponGrantBatchBody = z.infer<typeof couponGrantBatchBody>;

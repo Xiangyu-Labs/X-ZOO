@@ -5,7 +5,7 @@ import { useState } from 'react';
 
 import { renderAdmin } from '@/test/render';
 
-import { RemoteSelect, type RemoteSelectOption } from './remote-select';
+import { rememberSelection, RemoteSelect, type RemoteSelectOption } from './remote-select';
 
 /**
  * A picker over a server-paged list: typing is the search, and the selected
@@ -42,6 +42,21 @@ function Harness({
 }
 
 describe('<RemoteSelect>', () => {
+  it('keeps only selected labels and ignores older pages after a rename', () => {
+    const cached = rememberSelection(new Map(), ['1'], [], firstPage, 10);
+    expect(cached.size).toBe(1);
+    const latest = rememberSelection(
+      cached,
+      ['1'],
+      firstPage,
+      [{ value: '1', label: '新名称' }],
+      11,
+    );
+    const older = rememberSelection(latest, ['1'], firstPage, firstPage, 10);
+    expect(older.get('1')?.option.label).toBe('新名称');
+    expect(rememberSelection(older, [], firstPage, firstPage, 12).size).toBe(0);
+  });
+
   it('sends the typed keyword to the server and shows what it answers', async () => {
     const user = userEvent.setup();
     const loadOptions = vi.fn(async (keyword: string) =>
@@ -55,7 +70,8 @@ describe('<RemoteSelect>', () => {
 
     await user.type(select, '第三');
 
-    await waitFor(() => expect(loadOptions).toHaveBeenCalledWith('第三'));
+    await waitFor(() => expect(loadOptions).toHaveBeenCalledWith('第三', expect.anything()));
+    expect(loadOptions.mock.calls.map(([query]) => query)).toEqual(['', '第三']);
     expect(await screen.findByText('第三个')).toBeInTheDocument();
   });
 

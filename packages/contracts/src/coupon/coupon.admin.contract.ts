@@ -271,6 +271,7 @@ export const couponAdminGrantBatch = defineRoute({
   errors: [
     'COUPON_TEMPLATE_NOT_FOUND',
     'COUPON_SOLD_OUT',
+    'COUPON_GRANT_AUDIENCE_CHANGED',
     'COUPON_GRANT_AUDIENCE_EMPTY',
     'COUPON_GRANT_AUDIENCE_TOO_LARGE',
   ],

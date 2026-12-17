@@ -55,6 +55,7 @@ const columns = [
   idColumn<Widget>(),
   textColumn<Widget>({ title: '名称', dataIndex: 'name' }),
   moneyColumn<Widget>({ title: '价格', dataIndex: 'price' }),
+  { title: '自绘排序', key: 'rank', sorter: true, render: () => null },
   instantColumn<Widget>({ title: '创建时间', dataIndex: 'createdAt', sortable: true }),
 ];
 
@@ -211,6 +212,25 @@ describe('<CrudTable>', () => {
 
     await waitFor(() => expect(state.snapshot['sort']).toBe('createdAt:asc'));
     await waitFor(() => expect(urls.at(-1)).toContain('sortBy=createdAt&sortOrder=asc'));
+  });
+
+  it('controls a custom column by key and keeps its order while paging', async () => {
+    const user = userEvent.setup();
+    const { urls } = stubList();
+    let state!: { snapshot: Record<string, string> };
+    renderAdmin(<Harness onState={(next) => (state = next)} />);
+    await waitFor(() => expect(urls).toHaveLength(1));
+    await user.click(screen.getByRole('columnheader', { name: /自绘排序/ }));
+    await waitFor(() => expect(state.snapshot['sort']).toBe('rank:asc'));
+    expect(screen.getByRole('columnheader', { name: /自绘排序/ })).toHaveAttribute(
+      'aria-sort',
+      'ascending',
+    );
+    await waitFor(() => expect(document.querySelector('.ant-pagination-item-2')).not.toBeNull());
+    await user.click(document.querySelector('.ant-pagination-item-2') as HTMLElement);
+    await waitFor(() => expect(state.snapshot['page']).toBe('2'));
+    expect(state.snapshot['sort']).toBe('rank:asc');
+    await waitFor(() => expect(urls.at(-1)).toContain('sortBy=rank'));
   });
 
   it('paginates through the URL state', async () => {

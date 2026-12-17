@@ -526,6 +526,20 @@ describe('COUPON-011 — admin grant by filter', () => {
       .map((row) => row.userId)
       .sort((a, b) => a - b);
 
+  it('requires reconfirmation before a larger audience receives a grant', async () => {
+    const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 10, remainingCount: 10 });
+    const labelId = await makeLabel([await makeUser(), await makeUser()]);
+    await expect(
+      service.adminGrantBatch(
+        harness.ctx,
+        { id: String(id) },
+        { filter: { labelId: String(labelId) }, expectedMatched: 1 },
+      ),
+    ).rejects.toMatchObject({ code: 'COUPON_GRANT_AUDIENCE_CHANGED' });
+    expect(await holders(id)).toEqual([]);
+    expect((await templateRow(id)).remainingCount).toBe(10);
+  });
+
   it('hands a coupon to everyone with the label, and nobody else', async () => {
     const id = await makeTemplate({ claimMode: 'admin_grant', totalCount: 10, remainingCount: 10 });
     const [a, b, outsider] = [await makeUser(), await makeUser(), await makeUser()];

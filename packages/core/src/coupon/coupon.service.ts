@@ -241,6 +241,9 @@ export async function adminGrantBatch(
       });
     }
 
+    if (body.expectedMatched !== undefined && body.expectedMatched !== userIds.length)
+      throw new DomainError('COUPON_GRANT_AUDIENCE_CHANGED');
+
     const result = await grantInTx(tx, ctx, template, userIds);
     return { ...result, matched: userIds.length };
   });

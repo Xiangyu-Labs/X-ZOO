@@ -83,14 +83,14 @@ function stubApi(
   listed: AdminUserListItem = row,
 ): StubCall[] {
   return stubRoutes([
-    on(userGroupList, {
-      items: [
-        { id: '3', name: '高价值客户', sortOrder: 0, memberCount: 1, createdAt: row.createdAt },
-      ],
+    on(userGroupList, (call) => ({
+      items: call.url.includes('keyword=101')
+        ? [{ id: '101', name: '其他分组', sortOrder: 0, memberCount: 0, createdAt: row.createdAt }]
+        : [{ id: '3', name: '高价值客户', sortOrder: 0, memberCount: 1, createdAt: row.createdAt }],
       total: 1,
       page: 1,
       pageSize: 100,
-    }),
+    })),
     on(userLabelList, {
       items: [
         {
@@ -165,6 +165,34 @@ describe('用户列表', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '详情' }));
     await waitFor(() => expect(avatars()).toEqual([avatarUrl, avatarUrl]));
+  });
+
+  it('pins selected search results and never mistakes an empty selection for a clear', async () => {
+    const calls = stubApi();
+    renderAdmin(<CustomersPage />, { identity: allPermissions });
+    await screen.findByText('小明');
+    await userEvent.click(screen.getAllByRole('checkbox')[1]!);
+    await userEvent.click(await screen.findByRole('button', { name: '设置分组' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const submit = dialog.getByRole('button', { name: '覆盖设置' });
+    expect(submit).toBeDisabled();
+    expect(dialog.getByText(/我确认清空/)).toHaveTextContent('1 位用户');
+    const input = dialog.getByPlaceholderText('搜索分组');
+    await userEvent.type(input, '101');
+    await userEvent.click(await dialog.findByText('其他分组'));
+    await userEvent.clear(input);
+    expect(dialog.getByText('其他分组').closest('.ant-tag-checkable')).toHaveClass(
+      'ant-tag-checkable-checked',
+    );
+    await userEvent.click(await dialog.findByText('高价值客户'));
+    await userEvent.click(submit);
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === '/admin-api/users/group-assignments')?.body).toEqual({
+        mode: 'replace',
+        userIds: ['1001'],
+        groupIds: ['101', '3'],
+      }),
+    );
   });
 
   it('clears a batch dialog’s ticks on 取消, and keeps the rows selected', async () => {
@@ -480,11 +508,11 @@ describe('用户列表 — 发优惠券', () => {
     await waitFor(() => {
       const grant = calls.find((call) => call.path === '/admin-api/coupons/1/grant-batches');
       // The filters, without the page or the sort the list was on.
-      expect(grant?.body).toEqual({ filter: { labelId: '7' } });
+      expect(grant?.body).toEqual({ filter: { labelId: '7' }, expectedMatched: 1 });
     });
     // `granted: 0` is not 已发放.
     expect(
-      await screen.findByText('没有发出新券：所选用户都已达到每人限领数量'),
+      await screen.findByText('实际匹配 1 人，没有发出新券：所选用户都已达到每人限领数量'),
     ).toBeInTheDocument();
   });
 
