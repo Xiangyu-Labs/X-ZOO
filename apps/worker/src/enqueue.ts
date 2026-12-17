@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createBullQueue } from '@shop/core/kernel/queue-bullmq';
 import Redis from 'ioredis';
 import { indexJobs, JobPayloadError, parsePayload, type AnyJobDefinition } from './define-job';
@@ -80,8 +81,13 @@ export async function enqueueCommand(
   const queue = createBullQueue({ connection, queueName: env.QUEUE_NAME });
   try {
     const attempts = indexJobs(jobs).get(plan.jobName)?.attempts;
-    await queue.enqueue(plan.jobName, plan.payload, attempts === undefined ? {} : { attempts });
-    out.log(`已入队: ${plan.jobName} ${JSON.stringify(plan.payload)}`);
+    // Every operator invocation is an independent run, even with identical flags.
+    const payload =
+      plan.jobName === 'storage.backfillImageVariants'
+        ? { ...(plan.payload as Record<string, unknown>), runId: randomUUID() }
+        : plan.payload;
+    await queue.enqueue(plan.jobName, payload, attempts === undefined ? {} : { attempts });
+    out.log(`已入队: ${plan.jobName} ${JSON.stringify(payload)}`);
     return 0;
   } finally {
     await queue.close().catch(() => undefined);

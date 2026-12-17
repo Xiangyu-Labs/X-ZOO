@@ -10,6 +10,7 @@ import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
  */
 
 export interface FailedJobInput {
+  eventKey?: string;
   queue: string;
   jobName: string;
   jobId: string | null;
@@ -23,17 +24,21 @@ export interface FailedJobInput {
 }
 
 export async function recordFailedJob(db: DbOrTx, input: FailedJobInput): Promise<void> {
-  await db.insert(failedJobs).values({
-    queue: input.queue,
-    jobName: input.jobName,
-    jobId: input.jobId,
-    payload: (input.payload ?? {}) as never,
-    // Stored, so it must be short and must never carry a secret.
-    error: input.error.slice(0, 2000),
-    errorSummary: input.summary.slice(0, 500),
-    attempts: input.attempts,
-    createdAt: input.now,
-  });
+  await db
+    .insert(failedJobs)
+    .values({
+      eventKey: input.eventKey ?? null,
+      queue: input.queue,
+      jobName: input.jobName,
+      jobId: input.jobId,
+      payload: (input.payload ?? {}) as never,
+      // Stored, so it must be short and must never carry a secret.
+      error: input.error.slice(0, 2000),
+      errorSummary: input.summary.slice(0, 500),
+      attempts: input.attempts,
+      createdAt: input.now,
+    })
+    .onConflictDoNothing({ target: failedJobs.eventKey });
 }
 
 export async function listUnresolvedJobs(db: DbOrTx, queue?: string, limit = 100) {

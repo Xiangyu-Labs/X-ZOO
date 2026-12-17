@@ -1,7 +1,7 @@
-import { Queue, Worker, type Job } from 'bullmq';
+import { Queue, Worker, DelayedError, type Job } from 'bullmq';
 import { buildWorkerContainer, type WorkerContainer } from './container';
 import { enqueueCommand } from './enqueue';
-import { exhaustedSummary, NO_HANDLER_SUMMARY } from './failed-job';
+import { createFailureMailbox, jobIdentity } from './failure-mailbox';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -61,38 +61,72 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
   const maxConcurrency = env.WORKER_CONCURRENCY;
   const stopping = new AbortController();
   const gate = createKeyedGate();
+  const mailbox = createFailureMailbox({
+    queue: env.QUEUE_NAME,
+    redis: container.redis,
+    now: () => ctx.clock.nowMs(),
+    write: (input) => recordFailedJob(ctx.db, input),
+    warn: (message) => logger.warn(message),
+  });
+  const retryFailures = setInterval(() => void mailbox.flush(), 10_000);
+  retryFailures.unref();
+  void mailbox.flush();
+  let background = 0;
 
   const worker = new Worker(
     env.QUEUE_NAME,
-    async (job: Job) => {
+    async (job: Job, token) => {
       const definition = jobs.get(job.name);
       if (!definition) {
-        // A job from a newer deployment, or a retired one. Do not retry it
-        // forever; record it and move on.
-        logger.error({ jobName: job.name, jobId: job.id }, 'no handler for job');
-        await recordFailedJob(ctx.db, {
-          queue: env.QUEUE_NAME,
-          jobName: job.name,
-          jobId: job.id ?? null,
-          payload: job.data,
-          error: 'no handler registered',
-          summary: NO_HANDLER_SUMMARY,
-          attempts: job.attemptsMade,
-          now: ctx.clock.now(),
-        });
+        await mailbox.store(job, job.attemptsMade + 1, undefined, true);
+        void mailbox.flush();
         return;
       }
-      const payload = parsePayload(definition, job.data);
-      const jobCtx = ctx.as(ctx.actor);
-      const limit = Math.min(maxConcurrency, definition.concurrency ?? maxConcurrency);
-      await gate.run(job.name, limit, async () => {
-        const startedAt = ctx.clock.nowMs();
-        await definition.handler(jobCtx, payload, stopping.signal);
-        logger.debug(
-          { jobName: job.name, jobId: job.id, durationMs: ctx.clock.nowMs() - startedAt },
-          'job done',
+      const image =
+        job.name === 'storage.generateImageVariants' ||
+        job.name === 'storage.backfillImageVariants';
+      const lane = image ? 'storage:sharp' : job.name;
+      const limit = image ? 1 : Math.min(maxConcurrency, definition.concurrency ?? maxConcurrency);
+      const bulk =
+        !/^(?:order|payment|refund|coupon|presale)\./.test(job.name) &&
+        job.name !== 'system.dispatchEffects';
+      // Never queue waiters inside a global BullMQ slot. The deferred job
+      // keeps its attempts and the worker can immediately pick a different
+      // kind of work. Keep one slot for transactional jobs where possible.
+      if (
+        gate.activeCount(lane) >= limit ||
+        (bulk && background >= Math.max(1, maxConcurrency - 1))
+      ) {
+        await job.moveToDelayed(
+          ctx.clock.nowMs() + 1_000 + Math.min(4_000, job.attemptsStarted * 100),
+          token,
         );
-      });
+        throw new DelayedError();
+      }
+      if (bulk) background++;
+      try {
+        await gate.run(lane, limit, async () => {
+          const startedAt = ctx.clock.nowMs();
+          const payload = parsePayload(definition, job.data);
+          await definition.handler(
+            ctx.as(ctx.actor),
+            payload,
+            stopping.signal,
+            jobIdentity(env.QUEUE_NAME, job),
+          );
+          logger.debug(
+            { jobName: job.name, durationMs: ctx.clock.nowMs() - startedAt },
+            'job done',
+          );
+        });
+      } catch (error) {
+        if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
+          await mailbox.store(job, job.attemptsMade + 1, error);
+        }
+        throw error;
+      } finally {
+        if (bulk) background--;
+      }
     },
     {
       connection: container.queueRedis,
@@ -104,24 +138,13 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
   );
 
   worker.on('failed', (job, error) => {
-    logger.error(
-      { jobName: job?.name, jobId: job?.id, attempt: job?.attemptsMade, err: error },
-      'job failed',
-    );
-    const exhausted = job && job.attemptsMade >= (job.opts.attempts ?? 1);
-    if (job && exhausted) {
-      void recordFailedJob(ctx.db, {
-        queue: env.QUEUE_NAME,
-        jobName: job.name,
-        jobId: job.id ?? null,
-        payload: job.data,
-        error: error instanceof Error ? error.message : String(error),
-        summary: exhaustedSummary(error, job.attemptsMade),
-        attempts: job.attemptsMade,
-        now: ctx.clock.now(),
-      }).catch((writeError: unknown) => {
-        logger.error({ err: writeError }, 'could not record a failed job');
-      });
+    logger.error({ jobName: job?.name, attempt: job?.attemptsMade }, 'job failed');
+    if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
+      // Also catches failures raised by BullMQ outside our handler. Duplicate
+      // notices collapse by the identical terminal attempt id.
+      void mailbox
+        .store(job, job.attemptsMade, error)
+        .then(mailbox.flush, () => logger.error('could not save a failed job receipt'));
     }
   });
 
@@ -188,7 +211,8 @@ export async function start(): Promise<{ stop: () => Promise<void>; container: W
       clearInterval(monitor);
       container.queueRedis.off('ready', verify);
       logger.info('worker stopping, waiting for in-flight jobs');
-      return worker.close();
+      clearInterval(retryFailures);
+      return worker.close().finally(() => mailbox.drain());
     },
     clearHeartbeat: () => stopWorkerBeat(container.redis, health, host, id),
     closeQueue: () => queue.close(),

@@ -120,6 +120,8 @@ export const failedJobs = pgTable(
   'failed_jobs',
   {
     id: pk(),
+    // Null only for legacy/manual records. Queue failure redelivery is idempotent.
+    eventKey: varchar({ length: 64 }).unique(),
     queue: varchar({ length: 64 }).notNull(),
     jobName: varchar({ length: 64 }).notNull(),
     jobId: varchar({ length: 128 }),

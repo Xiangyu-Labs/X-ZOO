@@ -59,6 +59,8 @@ it('the operator CLI puts image jobs on the custom queue with their declared att
     expect(jobs).toHaveLength(2);
     for (const job of jobs) {
       expect(job.opts.attempts).toBe(3);
+      if (job.name === 'storage.backfillImageVariants')
+        expect(job.data).toMatchObject({ runId: expect.any(String) });
       expect(job.opts.attempts).toBe(indexJobs(allJobs).get(job.name)?.attempts);
     }
   } finally {

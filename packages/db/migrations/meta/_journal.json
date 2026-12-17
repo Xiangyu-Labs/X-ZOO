@@ -379,6 +379,13 @@
       "when": 1797499023875,
       "tag": "0053_effect_lease_generations",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797499606305,
+      "tag": "0054_worker_replay_receipts",
+      "breakpoints": true
     }
   ]
 }

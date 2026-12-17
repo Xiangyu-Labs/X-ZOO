@@ -63,6 +63,8 @@ export {
 export { cleanOrphanAttachments, type SweepReport } from './storage.jobs';
 export {
   backfillImageVariants,
+  runImageBackfill,
+  BACKFILL_IMAGE_VARIANTS_JOB,
   generateImageVariants,
   isAnimatedPng,
   renderImageVariants,

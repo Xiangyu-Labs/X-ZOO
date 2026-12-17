@@ -30,7 +30,12 @@ export interface JobDefinition<S extends z.ZodType = z.ZodType> {
   /** `<domain>.<verb>`, globally unique. Becomes the BullMQ job name. */
   name: string;
   schema: S;
-  handler: (ctx: Ctx, payload: z.output<S>, signal?: AbortSignal) => Promise<void>;
+  handler: (
+    ctx: Ctx,
+    payload: z.output<S>,
+    signal?: AbortSignal,
+    identity?: string,
+  ) => Promise<void>;
   /** How many of this job may run at once in one worker process. */
   concurrency?: number;
   /** Attempts before the job lands in `failed_jobs`. */

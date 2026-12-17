@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@shop/config": "workspace:*",
+    "@shop/testing": "workspace:*",
     "@types/node": "^24.0.0",
     "eslint": "^10.11.0",
     "tsup": "^8.5.1",

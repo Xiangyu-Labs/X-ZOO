@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import { id } from '@shop/contracts/conventions';
-import { backfillImageVariants, IMAGE_VARIANT_ATTEMPTS } from '@shop/core/storage';
+import {
+  runImageBackfill,
+  BACKFILL_IMAGE_VARIANTS_JOB,
+  IMAGE_VARIANT_ATTEMPTS,
+} from '@shop/core/storage';
 import { defineJob } from '../define-job';
 
-export const BACKFILL_IMAGE_VARIANTS_JOB = 'storage.backfillImageVariants';
+export { BACKFILL_IMAGE_VARIANTS_JOB };
 
 /**
  * Thumbnails for the pictures uploaded before thumbnails existed.
@@ -23,6 +27,10 @@ export default defineJob({
   name: BACKFILL_IMAGE_VARIANTS_JOB,
   schema: z
     .object({
+      runId: z
+        .string()
+        .regex(/^[a-f0-9-]{32,64}$/)
+        .optional(),
       afterId: id.optional(),
       limit: z.number().int().min(1).max(500).default(50),
       force: z.boolean().default(false),
@@ -30,24 +38,9 @@ export default defineJob({
     .prefault({}),
   concurrency: 1,
   attempts: IMAGE_VARIANT_ATTEMPTS,
-  handler: async (ctx, payload) => {
-    const batch = await backfillImageVariants(ctx, payload);
-    ctx.logger.info({ ...batch, afterId: payload.afterId ?? null }, 'image variant backfill batch');
-    if (batch.nextAfterId === null) {
-      ctx.logger.info('image variant backfill finished');
-      return;
-    }
-    // The last step, so a job that gets here has nothing left to retry: the
-    // chain cannot fork. No dedupe key either — a second run started within
-    // the hour BullMQ keeps finished ids would otherwise stop at the first one.
-    await ctx.queue.enqueue(
-      BACKFILL_IMAGE_VARIANTS_JOB,
-      {
-        afterId: batch.nextAfterId,
-        limit: payload.limit,
-        force: payload.force,
-      },
-      { attempts: IMAGE_VARIANT_ATTEMPTS },
-    );
+  handler: async (ctx, payload, _signal, identity) => {
+    const runId = payload.runId ?? identity;
+    if (!runId) throw new Error('缺少图片回填任务标识');
+    await runImageBackfill(ctx, { ...payload, runId });
   },
 });

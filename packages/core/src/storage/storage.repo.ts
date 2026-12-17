@@ -1,6 +1,7 @@
 import type { DbOrTx } from '@shop/db';
 import {
   attachmentCategories,
+  imageBackfills,
   attachments,
   privateAttachmentKeys,
   attachmentScanReceipts,
@@ -847,4 +848,31 @@ export async function attachmentTotals(db: DbOrTx): Promise<{ files: number; byt
     .from(attachments)
     .where(and(ATTACHMENT_ALIVE, LIBRARY));
   return { files: Number(row?.files ?? 0), bytes: Number(row?.bytes ?? 0) };
+}
+
+export async function imageCursor(db: DbOrTx, runId: string, cursor: number, now: Date) {
+  await db.insert(imageBackfills).values({ runId, cursor, updatedAt: now }).onConflictDoNothing();
+  const [row] = await db.select().from(imageBackfills).where(eq(imageBackfills.runId, runId));
+  if (!row) throw new Error('未找到图片回填进度');
+  return row;
+}
+
+export async function advanceImageCursor(
+  db: DbOrTx,
+  runId: string,
+  cursor: number,
+  next: number | null,
+  now: Date,
+) {
+  await db
+    .update(imageBackfills)
+    .set({ cursor: next ?? cursor, updatedAt: now, finishedAt: next === null ? now : null })
+    .where(
+      and(
+        eq(imageBackfills.runId, runId),
+        eq(imageBackfills.cursor, cursor),
+        isNull(imageBackfills.finishedAt),
+      ),
+    );
+  return imageCursor(db, runId, cursor, now);
 }

@@ -12,7 +12,7 @@ import { DomainError } from '../kernel/errors';
 import { cleanOrphanAttachments } from './storage.jobs';
 import * as repo from './storage.repo';
 import { evidenceReferences, grantEvidence } from './refund-media';
-import { backfillImageVariants, generateImageVariants } from './image-variants';
+import { runImageBackfill, backfillImageVariants, generateImageVariants } from './image-variants';
 import type { Transport } from './safe-fetch';
 import { siteConfig } from '../system';
 import { storageConfig } from './storage.config';
@@ -1108,6 +1108,23 @@ describe('image variants', () => {
     expect(await isStoredImageUrl(ctx, `/uploads/${variantKey(moved.key, 480)}`)).toBe(true);
   });
 
+  it('replays only the durable next page, not a completed run or a different start', async () => {
+    const ctx = as(adminActor(adminId));
+    await attachmentUpload(ctx, { directory: 'product' }, await jpeg(960, 600));
+    harness.queue.reset();
+    const first = { runId: 'start-one', force: true, limit: 1 };
+    await runImageBackfill(ctx, first);
+    harness.clock.advance(2 * 3600 * 1000);
+    await runImageBackfill(ctx, first);
+    expect(harness.queue.jobs).toHaveLength(1);
+    const next = harness.queue.jobs[0]!.payload as typeof first & { afterId: string };
+    await runImageBackfill(ctx, next);
+    harness.queue.reset();
+    await runImageBackfill(ctx, first);
+    expect(harness.queue.jobs).toHaveLength(0);
+    await runImageBackfill(ctx, { ...first, runId: 'start-two' });
+    expect(harness.queue.jobs).toHaveLength(1);
+  });
   it('the backfill walks the library in id order, batch by batch, skipping the deleted', async () => {
     const ctx = as(adminActor(adminId));
     const ids: string[] = [];

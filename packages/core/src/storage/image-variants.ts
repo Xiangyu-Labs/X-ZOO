@@ -9,7 +9,7 @@ import type { Ctx } from '../kernel/context';
 import { fromId, toId } from '../kernel/ids';
 import type { Storage } from '../kernel/storage';
 import * as repo from './storage.repo';
-import { resolveStorage, sameStorage } from './storage.service';
+import { IMAGE_VARIANT_ATTEMPTS, resolveStorage, sameStorage } from './storage.service';
 
 /**
  * Image variants: a 480 px and a 960 px wide copy of every uploaded JPEG, PNG
@@ -308,4 +308,35 @@ export async function backfillImageVariants(
     failed,
     nextAfterId: ids.length === input.limit && last !== undefined ? toId(last) : null,
   };
+}
+
+// Commit progress before asking Redis for the next page. If its acknowledgement
+// is lost, a redelivery can only resume the durable head, never fork a stale
+// page. Completed runs keep a tombstone even after BullMQ forgets the job.
+export const BACKFILL_IMAGE_VARIANTS_JOB = 'storage.backfillImageVariants';
+export async function runImageBackfill(
+  ctx: Ctx,
+  input: { runId: string; afterId?: string | undefined; limit: number; force: boolean },
+) {
+  const { runId, limit, force } = input;
+  const cursor = input.afterId === undefined ? 0 : fromId(input.afterId);
+  let head = await repo.imageCursor(ctx.db, runId, cursor, ctx.clock.now());
+  if (head.finishedAt !== null) return;
+  if (head.cursor === cursor) {
+    const batch = await backfillImageVariants(ctx, input);
+    ctx.logger.info({ ...batch, runId }, 'image variant backfill batch');
+    head = await repo.advanceImageCursor(
+      ctx.db,
+      runId,
+      cursor,
+      batch.nextAfterId === null ? null : fromId(batch.nextAfterId),
+      ctx.clock.now(),
+    );
+  }
+  if (head.finishedAt !== null) return;
+  await ctx.queue.enqueue(
+    BACKFILL_IMAGE_VARIANTS_JOB,
+    { runId, afterId: toId(head.cursor), limit, force },
+    { attempts: IMAGE_VARIANT_ATTEMPTS, dedupeKey: `image-backfill:${runId}:${head.cursor}` },
+  );
 }

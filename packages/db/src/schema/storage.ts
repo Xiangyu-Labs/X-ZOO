@@ -154,3 +154,12 @@ export const attachmentScanReceipts = pgTable(
   },
   (t) => [index('attachment_scan_receipts_expiry_idx').on(t.expiresAt)],
 );
+
+// One durable high-water mark per operator invocation. The cursor is the
+// last examined attachment, including deleted ones, not a foreign key.
+export const imageBackfills = pgTable('image_backfills', {
+  runId: varchar({ length: 64 }).primaryKey(),
+  cursor: bigint({ mode: 'number' }).notNull(),
+  updatedAt: updatedAt(),
+  finishedAt: instant(),
+});

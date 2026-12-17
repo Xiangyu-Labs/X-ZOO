@@ -503,6 +503,9 @@ importers:
       '@shop/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@shop/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.6
