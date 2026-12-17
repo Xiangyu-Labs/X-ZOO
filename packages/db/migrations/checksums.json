@@ -273,5 +273,10 @@
     "tag": "0054_worker_replay_receipts",
     "when": 1797499606305,
     "hash": "a95e061025112070704737caeff9188cb77072798034a8a40833068c264a9157"
+  },
+  {
+    "tag": "0055_legacy_reservations_and_reference_indexes",
+    "when": 1797500536004,
+    "hash": "688f75d1b835cd6cdee66a00422c6bcbf880845f40af1054634c31d5b5531227"
   }
 ]

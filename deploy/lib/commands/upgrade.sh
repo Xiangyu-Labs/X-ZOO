@@ -167,6 +167,11 @@ for candidate in "$web_candidate" "$worker_candidate" "$edge_candidate"; do
     die "candidate is not available locally: $candidate"
 done
 say 'all candidates are present locally'
+require_refund_visibility "$web_candidate" "$worker_candidate"
+if [ "$first_deploy" -eq 0 ]; then
+  require_refund_visibility "${previous_id[web]}" "${previous_id[worker]}"
+fi
+
 
 # --- 3. is there anything to migrate? ----------------------------------------
 # Asked of the *candidate*: it is the candidate's migrations that would run.
@@ -184,12 +189,17 @@ else
   asked="$(mktemp)"
   if ! answer="$(NEXT_WORKER_IMAGE="$worker_candidate" \
     compose --profile migrate run --rm --no-deps -T migrate node /app/db/src/pending.mjs 2>"$asked")"; then
+    if grep -Fxq legacy-review-required "$asked"; then
+      rm -f "$asked"
+      die 'unresolved legacy refunds or hidden rows; review the private restore before upgrade'
+    fi
     if grep -Fxq migration-history-conflict "$asked"; then
       rm -f "$asked"
       die 'migration history diverged; no writers stopped or migrations attempted'
     fi
     answer=''
   fi
+  printf '%s\n' "$answer" | sed -n '/^legacy_coupon_[a-z_]*=[0-9][0-9]*$/p'
   pending="$(printf '%s\n' "$answer" | sed -n 's/^pending=//p' | tail -n1)"
   if ! [[ "$pending" =~ ^[0-9]+$ ]]; then
     pending='unknown'

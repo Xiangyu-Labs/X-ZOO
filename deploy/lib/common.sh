@@ -102,6 +102,29 @@ setting() {
   sed -n "s/^$1=//p" "$settings" | tail -n1
 }
 
+# A previous image that hides refunds via deleted_at cannot safely read a
+# database after 0030, and an old writer can hide rows from current workers.
+# At the first rollout an operator may attest one *exact* pre-label pair
+# after checking their release (0030+). Tags or a blanket flag are not proof.
+require_refund_visibility() {
+  local web="$1" worker="$2" ref label w q
+  local count=0
+  for ref in "$web" "$worker"; do
+    label="$(docker image inspect --format '{{index .Config.Labels "pro.xiangyu.xzoo.refund-visibility"}}' "$ref")" ||
+      die 'cannot verify rollback image compatibility'
+    if [ "$label" = hidden_by_user_at ]; then
+      count=$((count + 1))
+    fi
+  done
+  [ "$count" -lt 2 ] || return 0
+  w="$(docker image inspect --format '{{.Id}}' "$web")" || die 'missing web image'
+  q="$(docker image inspect --format '{{.Id}}' "$worker")" || die 'missing worker image'
+  if ! [[ "$w" =~ ^sha256:[0-9a-f]{64}$ && "$q" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    [ "$(setting REVIEWED_0030_IMAGE_PAIR)" != "$w+$q" ]; then
+    die 'rollback floor: both images must use hidden_by_user_at (0030+); see deployment.env.example'
+  fi
+}
+
 # One service's lines in the host's journal, as `journalctl` match arguments.
 # compose.yml's log driver copies the compose project and service labels into
 # every entry, so this finds a one-off `compose run` (migrate, whose container

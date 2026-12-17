@@ -54,6 +54,7 @@ RUN mkdir -p apps/web/public apps/web/.next/standalone/apps/web/public
 
 # --- runtime ----------------------------------------------------------------
 FROM ${NODE_IMAGE} AS runtime
+LABEL pro.xiangyu.xzoo.refund-visibility="hidden_by_user_at"
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \

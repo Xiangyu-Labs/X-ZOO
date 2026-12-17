@@ -142,6 +142,48 @@ export async function start(
   return startPayment(ctx, { ...body, orderId });
 }
 
+async function assertSaleTerms(tx: Tx, orderId: number) {
+  for (const { snapshot } of await repo.purchasableSnapshots(tx, orderId)) {
+    const ids = snapshot.purchasedCouponIds;
+    const terms = snapshot.purchasedTerms;
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      new Set(ids).size !== ids.length ||
+      !Array.isArray(terms) ||
+      terms.length !== ids.length ||
+      !ids.every(
+        (id) =>
+          Number.isSafeInteger(id) &&
+          id > 0 &&
+          terms.some(
+            (t) =>
+              t?.templateId === id &&
+              typeof t.name === 'string' &&
+              t.name.length > 0 &&
+              typeof t.discountAmount === 'string' &&
+              Number(t.discountAmount) > 0 &&
+              typeof t.minSpend === 'string' &&
+              Number(t.minSpend) >= 0 &&
+              t.applicability &&
+              ['products', 'categories', 'all_products'].includes(t.applicability.scope) &&
+              Array.isArray(t.applicability.categoryIds) &&
+              Array.isArray(t.applicability.productIds) &&
+              ((t.validityMode === 'days_after_claim' &&
+                Number.isSafeInteger(t.validDays) &&
+                Number(t.validDays) > 0) ||
+                (t.validityMode === 'fixed_window' &&
+                  t.validFrom &&
+                  t.validTo &&
+                  Date.parse(t.validFrom) < Date.parse(t.validTo))),
+          ),
+      )
+    ) {
+      throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
+    }
+  }
+}
+
 export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<PaymentIntent> {
   const userId = requireUserId(ctx);
   const runtime = await paymentRuntime(ctx);
@@ -170,6 +212,7 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
       if (order.payExpiresAt !== null && order.payExpiresAt.getTime() <= now.getTime()) {
         throw new DomainError('PAYMENT_ORDER_EXPIRED');
       }
+      await assertSaleTerms(tx, order.id);
       const window = await paymentWindow(tx, order, ctx.clock.now());
       if (!window.allowed) throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
       order.payExpiresAt = window.expiresAt;
@@ -331,6 +374,7 @@ async function finishSubmission(
       throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
     if (order.payExpiresAt !== null && order.payExpiresAt <= ctx.clock.now())
       throw new DomainError('PAYMENT_ORDER_EXPIRED');
+    await assertSaleTerms(tx, order.id);
     if (!(await paymentWindow(tx, order, ctx.clock.now())).allowed)
       throw new DomainError('PAYMENT_ORDER_NOT_PAYABLE');
     const result = await repo.markAttemptSubmitted(tx, attempt.id, {
@@ -733,6 +777,7 @@ export async function settleZeroAmountOrder(tx: Tx, ctx: Ctx, orderId: number): 
   const order = await repo.lockOrderForPayment(tx, orderId);
   if (!order || order.status !== 'pending_payment') return;
   if (!Money.parse(order.payableAmount).isZero()) return;
+  await assertSaleTerms(tx, order.id);
 
   const now = ctx.clock.now();
   const paid = await repo.markOrderPaid(tx, order.id, {

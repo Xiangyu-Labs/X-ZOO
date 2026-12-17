@@ -633,9 +633,16 @@ describe('city tree', () => {
     // Ordered by level then id, so 北京 (110000) comes before 浙江 (330000).
     expect(tree.items.map((item) => item.name)).toEqual(['北京', '浙江']);
     expect(tree.items[1]?.children[0]?.children[0]?.name).toBe('西湖区');
-    expect(tree.version).toBe('cities-6-330106');
+    expect(tree.version).toMatch(/^cities-[a-f0-9]{32}$/);
   });
 
+  it('refreshes a same-sized city rename with a stable maximum id', async () => {
+    const before = await cityTree(harness.ctx);
+    await harness.ctx.db.update(cities).set({ name: '新区' }).where(eq(cities.id, 330106));
+    const after = await cityTree(harness.ctx);
+    expect(after.version).not.toBe(before.version);
+    expect(after.items[1]?.children[0]?.children[0]?.name).toBe('新区');
+  });
   it('rebuilds when the seeded data changes', async () => {
     const before = await cityTree(harness.ctx);
     await harness.ctx.db

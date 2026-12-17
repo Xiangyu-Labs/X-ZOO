@@ -1,4 +1,4 @@
-import { committedMigrations } from './migrator';
+import { committedMigrations, reviewLegacy } from './migrator';
 import path from 'node:path';
 
 import { verifyHistory } from './history';
@@ -32,9 +32,18 @@ async function main(): Promise<void> {
   const entries = committedMigrations(path.resolve(import.meta.dirname, '../migrations'));
   const { db, close } = createDb(url, { max: 1 });
   try {
-    const pending = await db.transaction((tx) => verifyHistory(tx, 'upgrade', entries), {
-      accessMode: 'read only',
-    });
+    const pending = await db.transaction(
+      async (tx) => {
+        const suffix = await verifyHistory(tx, 'upgrade', entries);
+        const report = await reviewLegacy(tx, entries.length - suffix.length);
+        for (const { bucket, n } of report ?? [])
+          process.stdout.write('legacy_coupon_' + bucket + '=' + n + '\n');
+        return suffix;
+      },
+      {
+        accessMode: 'read only',
+      },
+    );
     process.stdout.write(`pending=${pending.length}\n`);
     for (const entry of pending) process.stdout.write(`migration=${entry.tag}\n`);
   } finally {

@@ -1,5 +1,5 @@
 import type { DbOrTx } from './client';
-import release from '../migrations/meta/checksums.json';
+import release from '../migrations/checksums.json';
 export const migrationManifest = release;
 
 export type Migration = { tag: string; when: number; hash: string };

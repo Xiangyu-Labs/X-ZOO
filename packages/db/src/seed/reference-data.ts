@@ -39,71 +39,7 @@ export const agreementShells: NewAgreement[] = [
   { code: 'about_us', title: '关于我们', sortOrder: 40 },
 ];
 
-/**
- * Notification template keys, named as English events.
- *
- * `revenue_received` (收益到账) is absent: it belonged to the brokerage system.
- */
-export const notificationTemplateShells: NewNotificationTemplate[] = [
-  { code: 'sms_verify_code', name: '短信验证码', audience: 'user', variables: ['code'] },
-  {
-    code: 'order_paid',
-    name: '支付成功提醒',
-    audience: 'user',
-    variables: ['orderNo', 'amount', 'productName'],
-  },
-  {
-    code: 'order_shipped',
-    name: '发货提醒',
-    audience: 'user',
-    variables: ['orderNo', 'expressName', 'trackingNo'],
-  },
-  {
-    code: 'order_delivered_by_merchant',
-    name: '送货提醒',
-    audience: 'user',
-    variables: ['orderNo', 'courierName', 'courierPhone'],
-  },
-  { code: 'order_received', name: '确认收货提醒', audience: 'user', variables: ['orderNo'] },
-  {
-    code: 'order_refund_succeeded',
-    name: '退款成功提醒',
-    audience: 'user',
-    variables: ['orderNo', 'amount'],
-  },
-  {
-    code: 'order_refund_failed',
-    name: '退款失败提醒',
-    audience: 'user',
-    variables: ['orderNo', 'reason'],
-  },
-  {
-    code: 'order_price_revised',
-    name: '改价提醒',
-    audience: 'user',
-    variables: ['orderNo', 'amount'],
-  },
-  { code: 'groupbuy_created', name: '开团成功提醒', audience: 'user', variables: ['orderNo'] },
-  { code: 'groupbuy_joined', name: '参团成功提醒', audience: 'user', variables: ['orderNo'] },
-  {
-    code: 'groupbuy_succeeded',
-    name: '拼团成功提醒',
-    audience: 'user',
-    variables: ['orderNo', 'productName'],
-  },
-  { code: 'groupbuy_failed', name: '拼团失败提醒', audience: 'user', variables: ['orderNo'] },
-  { code: 'groupbuy_cancelled', name: '取消拼团提醒', audience: 'user', variables: ['orderNo'] },
-  {
-    code: 'admin_order_paid',
-    name: '用户下单提醒',
-    audience: 'admin',
-    variables: ['orderNo', 'amount'],
-  },
-  { code: 'admin_order_received', name: '用户收货提醒', audience: 'admin', variables: ['orderNo'] },
-  {
-    code: 'admin_refund_applied',
-    name: '用户申请退款提醒',
-    audience: 'admin',
-    variables: ['orderNo', 'amount'],
-  },
-];
+/** Generated from the live event registry, never a second variable list. */
+export function loadNotificationTemplates() {
+  return readJson<NewNotificationTemplate[]>('notification-templates.json');
+}

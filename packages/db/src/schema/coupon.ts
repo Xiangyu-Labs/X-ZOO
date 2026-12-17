@@ -282,6 +282,9 @@ export const userCoupons = pgTable(
       'user_coupons_purchase_unit',
       sql`(${t.sourceOrderItemId} is null and ${t.sourceUnit} is null and ${t.sourceKind}::text <> 'purchase') or (${t.sourceOrderItemId} is not null and ${t.sourceOrderId} is not null and ${t.sourceUnit} is not null and ${t.sourceUnit} > 0 and ${t.sourceKind}::text = 'purchase')`,
     ),
+    index('user_coupons_source_order_idx')
+      .on(t.sourceOrderId, t.userId)
+      .where(sql`source_order_id is not null`),
     uniqueIndex('user_coupons_order_gift_uq')
       .on(t.sourceOrderId, t.templateId)
       .where(sql`source_kind = 'gift_order'`),

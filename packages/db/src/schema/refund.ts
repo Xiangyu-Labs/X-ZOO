@@ -133,7 +133,7 @@ export const refunds = pgTable(
     adminRemark: varchar({ length: 255 }),
 
     /** Return shipment, for `return_and_refund`. */
-    returnExpressCompanyId: fk().references(() => expressCompanies.id, { onDelete: 'set null' }),
+    returnExpressCompanyId: fk().references(() => expressCompanies.id, { onDelete: 'restrict' }),
     returnTrackingNo: varchar({ length: 64 }),
     returnPhone: varchar({ length: 20 }),
     /**
@@ -171,9 +171,12 @@ export const refunds = pgTable(
     index('refunds_order_idx').on(t.orderId, t.createdAt),
     index('refunds_user_idx').on(t.userId, t.createdAt),
     index('refunds_status_idx').on(t.status, t.createdAt),
+    index('refunds_carrier_idx')
+      .on(t.returnExpressCompanyId)
+      .where(sql`return_express_company_id is not null`),
     index('refunds_open_idx')
       .on(t.orderId)
-      .where(sql`status in ('applied','approved','processing','unknown')`),
+      .where(sql`status in ('applied','approved','processing','unknown','failed')`),
     // listExecutableRefunds: refunds the sweep pushes forward, oldest update first.
     index('refunds_executable_idx')
       .on(t.updatedAt)

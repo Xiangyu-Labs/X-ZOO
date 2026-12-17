@@ -309,6 +309,46 @@ describe('an all-digit setting survives the round trip through `config_values`',
 // PAY-004 / CLIENT-001 — the ordinary successful payment
 // ---------------------------------------------------------------------------
 
+it('requires purchase evidence before creating or replaying a gateway attempt', async () => {
+  const order = await makePendingOrder();
+  const change = (extra: Partial<OrderItemSnapshot>) =>
+    harness.ctx.db
+      .update(orderItems)
+      .set({ snapshot: { ...snapshot(), productKind: 'virtual_coupon', ...extra } })
+      .where(eq(orderItems.orderId, order.orderId));
+  const pay = () =>
+    service.startPayment(racer(order.userId), {
+      orderId: order.orderId,
+      channel: 'wechat_mini',
+      openid: 'oFakeOpenid',
+    });
+  await change({});
+  await expect(pay()).rejects.toMatchObject({ code: 'PAYMENT_ORDER_NOT_PAYABLE' });
+  expect(await attemptRows(order.orderId)).toHaveLength(0);
+  await change({
+    purchasedCouponIds: [42],
+    purchasedTerms: [
+      {
+        templateId: 42,
+        name: '券',
+        discountAmount: '1.00',
+        minSpend: '0.00',
+        validityMode: 'days_after_claim',
+        validFrom: null,
+        validTo: null,
+        validDays: 7,
+        applicability: { scope: 'all_products', categoryIds: [], productIds: [] },
+      },
+    ],
+  });
+  await pay();
+  const before = await attemptRows(order.orderId);
+  expect(before).toHaveLength(1);
+  await change({ purchasedCouponIds: [42] });
+  await expect(pay()).rejects.toMatchObject({ code: 'PAYMENT_ORDER_NOT_PAYABLE' });
+  expect(await attemptRows(order.orderId)).toEqual(before);
+});
+
 it('does not issue a payment attempt for a team order without a live seat', async () => {
   const order = await makePendingOrder();
   await harness.ctx.db.update(orders).set({ kind: 'groupbuy' }).where(eq(orders.id, order.orderId));

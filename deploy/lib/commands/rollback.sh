@@ -138,6 +138,8 @@ for service in $APP_SERVICES; do
   fi
 done
 
+require_refund_visibility "${want_ref[web]}" "${want_ref[worker]}"
+
 settings_backup="$backup_dir/deployment.env.rollback-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 cp -p "$settings" "$settings_backup"
 chmod 600 "$settings_backup"

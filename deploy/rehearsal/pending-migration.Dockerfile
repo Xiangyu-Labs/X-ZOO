@@ -34,7 +34,7 @@ RUN node -e ' \
       journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1000, tag: process.env.MIGRATION_TAG }); \
       fs.writeFileSync(file, JSON.stringify(journal, null, 2)); \
       fs.writeFileSync(`${dir}/${process.env.MIGRATION_TAG}.sql`, process.env.MIGRATION_SQL); \
-      const checksums = dir + "/meta/checksums.json"; \
+      const checksums = dir + "/checksums.json"; \
       const rows = JSON.parse(fs.readFileSync(checksums, "utf8")); \
       rows.push({tag:process.env.MIGRATION_TAG,when:last.when+1000,hash:require("node:crypto").createHash("sha256").update(process.env.MIGRATION_SQL).digest("hex")}); \
       fs.writeFileSync(checksums, JSON.stringify(rows)); \

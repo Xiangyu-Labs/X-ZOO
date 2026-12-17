@@ -76,7 +76,7 @@ export function releaseFiles(dbDir: string) {
   return {
     checksums,
     inventory: lines.join('\n'),
-    file: path.join(meta, 'checksums.json'),
+    file: path.join(migrations, 'checksums.json'),
     doc: path.join(dbDir, 'docs/SCHEMA.md'),
   };
 }

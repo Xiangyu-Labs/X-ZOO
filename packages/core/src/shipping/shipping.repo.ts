@@ -46,19 +46,16 @@ export async function listCities(db: DbOrTx): Promise<CityNode[]> {
     .orderBy(asc(cities.level), asc(cities.id));
 }
 
-/**
- * A cheap fingerprint of the tree: how many visible rows there are and the
- * largest id. Two aggregates over an index, run once per request, which is what
- * lets the built tree be cached in process without a cache-bust route ever
- * being needed.
- */
-export async function cityFingerprint(db: DbOrTx): Promise<{ count: number; maxId: number }> {
-  const rows = await db
-    .select({ value: count(), maxId: sql<number | null>`max(${cities.id})` })
+/** Include every field that affects the rendered hierarchy, not just size.
+ * Stable SQL ordering makes a no-op reseed keep the same validator. */
+export async function cityFingerprint(db: DbOrTx) {
+  const [row] = await db
+    .select({
+      digest: sql<string>`md5(coalesce(string_agg(json_build_array(${cities.id},${cities.parentId},${cities.level},${cities.name})::text,',' order by ${cities.id}),''))`,
+    })
     .from(cities)
     .where(eq(cities.isVisible, true));
-  const row = rows[0];
-  return { count: row?.value ?? 0, maxId: Number(row?.maxId ?? 0) };
+  return row!.digest;
 }
 
 /**

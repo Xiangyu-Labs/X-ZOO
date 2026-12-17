@@ -71,6 +71,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store,sharing=locked \
 
 # --- runtime ----------------------------------------------------------------
 FROM ${NODE_IMAGE} AS runtime
+LABEL pro.xiangyu.xzoo.refund-visibility="hidden_by_user_at"
 
 ENV NODE_ENV=production \
     TZ=Asia/Shanghai

@@ -1,6 +1,6 @@
 import { throughFilterEnd } from '../kernel/date-filter.repo';
 import type { DbOrTx, Tx } from '@shop/db';
-import { orders } from '@shop/db/schema/order';
+import { orderItems, orders } from '@shop/db/schema/order';
 import {
   capitalFlows,
   paymentAttempts,
@@ -929,6 +929,20 @@ export async function findOrderForPayment(
 ): Promise<OrderPaymentRow | null> {
   const rows = await db.select(orderColumns).from(orders).where(eq(orders.id, orderId)).limit(1);
   return (rows[0] as OrderPaymentRow | undefined) ?? null;
+}
+
+/** Called under the order lock. Never infer a historical entitlement from
+ * a product, a current template or a gift coupon. */
+export async function purchasableSnapshots(db: DbOrTx, orderId: number) {
+  return db
+    .select({ snapshot: orderItems.snapshot })
+    .from(orderItems)
+    .where(
+      and(
+        eq(orderItems.orderId, orderId),
+        sql`${orderItems.snapshot}->>'productKind'='virtual_coupon'`,
+      ),
+    );
 }
 
 export async function lockOrderForPayment(

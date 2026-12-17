@@ -386,6 +386,13 @@
       "when": 1797499606305,
       "tag": "0054_worker_replay_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797500536004,
+      "tag": "0055_legacy_reservations_and_reference_indexes",
+      "breakpoints": true
     }
   ]
 }

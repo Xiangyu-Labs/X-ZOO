@@ -36,10 +36,8 @@ type Row = {
   mergerName: string;
   lng: null;
   lat: null;
-  isVisible: true;
+  isVisible: boolean;
 };
-
-type Existing = { id: number; parentId: number | null; code: string | null; name: string };
 
 const output = resolve(dirname(fileURLToPath(import.meta.url)), '../seed-data/cities.json');
 
@@ -87,9 +85,11 @@ function main(): void {
     throw new Error(`only ${entries.length} divisions parsed from ${source}; is it the list page?`);
   }
 
-  const existing = JSON.parse(readFileSync(output, 'utf8')) as Existing[];
+  const existing = JSON.parse(readFileSync(output, 'utf8')) as Row[];
   const idByCode = new Map(existing.filter((r) => r.code).map((r) => [r.code, r.id]));
-  const idByParentName = new Map(existing.map((r) => [`${r.parentId}:${r.name}`, r.id]));
+  const idByParentName = new Map(
+    existing.filter((r) => r.isVisible !== false).map((r) => [`${r.parentId}:${r.name}`, r.id]),
+  );
   let nextId = Math.max(...existing.map((r) => r.id)) + 1;
   const used = new Set<number>();
 
@@ -102,7 +102,8 @@ function main(): void {
       (full !== null ? idByCode.get(full) : undefined) ??
       idByParentName.get(`${parent?.id ?? null}:${name}`) ??
       idByParentName.get(`${parent?.id ?? null}:${FORMER_NAMES[name] ?? name}`);
-    const id = known !== undefined && !used.has(known) ? known : nextId++;
+    const old = known === undefined ? undefined : existing.find((row) => row.id === known);
+    const id = known !== undefined && !used.has(known) && old?.code === full ? known : nextId++;
     used.add(id);
     const row: Row = {
       id,
@@ -167,9 +168,15 @@ function main(): void {
   rows.sort(
     (a, b) => a.level - b.level || (a.code ?? '').localeCompare(b.code ?? '') || a.id - b.id,
   );
+  const current = rows.length;
+  // The file is the persistent id ledger as well as the current list.
+  // A retired id never becomes an unrelated province/city on a later run.
+  rows.push(
+    ...existing.filter((row) => !used.has(row.id)).map((row) => ({ ...row, isVisible: false })),
+  );
   writeFileSync(output, `${JSON.stringify(rows)}\n`);
-  const kept = rows.filter((r) => existing.some((e) => e.id === r.id)).length;
-  process.stdout.write(`${rows.length} divisions written (${kept} keep their id)\n`);
+  const kept = rows.slice(0, current).filter((r) => existing.some((e) => e.id === r.id)).length;
+  process.stdout.write(`${current} active divisions written (${kept} keep their id)\n`);
 }
 
 main();

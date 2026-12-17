@@ -13,7 +13,7 @@ import * as repo from './shipping.repo';
  * needed where writes exist.
  *
  * Caching: the flat rows are fetched once per process and re-used while a cheap
- * fingerprint (row count + max id) still matches, so an unlucky container that
+ * fingerprint (digest of every displayed row) still matches, so an unlucky container that
  * starts mid-reseed corrects itself on the next request instead of serving a
  * stale tree forever.
  */
@@ -35,16 +35,16 @@ export type ReadCtx = Ctx & { setHeader?: (name: string, value: string) => void 
 
 export async function cityTree(ctx: ReadCtx): Promise<CityTree> {
   const fingerprint = await repo.cityFingerprint(ctx.db);
-  const version = `cities-${fingerprint.count}-${fingerprint.maxId}`;
+  const version = `cities-${fingerprint}`;
   if (cached === null || cached.version !== version) {
     cached = { version, items: buildTree(await repo.listCities(ctx.db)) };
   }
   // The body is immutable for as long as `version` holds, so it is worth a
-  // strong-ish cache: a weak ETag for revalidation and a day of browser cache.
+  // strong-ish cache: a weak ETag for revalidation and immediate browser revalidation.
   // There is no 304 short-circuit — `Ctx` exposes no request headers — but the
   // ETag still lets a CDN or a service worker do the comparison.
   ctx.setHeader?.('ETag', `W/"${version}"`);
-  ctx.setHeader?.('Cache-Control', 'public, max-age=86400');
+  ctx.setHeader?.('Cache-Control', 'public, max-age=0, must-revalidate');
   return { items: cached.items, version: cached.version };
 }
 
