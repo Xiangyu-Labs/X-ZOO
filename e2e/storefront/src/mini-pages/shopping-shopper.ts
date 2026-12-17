@@ -33,9 +33,12 @@ export async function returningShopper(
       registerSource: 'wechat_mini',
     })
     .returning({ id: users.id });
-  await shop.db
-    .insert(wechatIdentities)
-    .values({ userId: user!.id, platform: 'mini', openid: wechatUser.openid });
+  await shop.db.insert(wechatIdentities).values({
+    userId: user!.id,
+    platform: 'mini',
+    appId: shop.wechatMiniAppId,
+    openid: wechatUser.openid,
+  });
   const address = await addressCreate(shop.ctx.as(userActor(user!.id)), {
     receiverName: '老顾客',
     receiverPhone: wechatUser.phone,

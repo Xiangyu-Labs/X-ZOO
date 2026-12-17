@@ -39,6 +39,7 @@ export const wechatConfig = defineConfigGroup({
   category: 'wechat',
   permission: 'payment:config:write',
   schema: z.object({
+    openPlatformId: configText(64),
     oaAppId: configText(64),
     oaAppSecret: configText(128),
     /**
@@ -90,6 +91,13 @@ export const wechatConfig = defineConfigGroup({
       : { tone: 'on', text: done.join('、') };
   },
   ui: {
+    openPlatformId: {
+      label: '开放平台主体标识',
+      type: 'text',
+      section: '公众号',
+      order: 9,
+      help: '确认同一开放平台后设置稳定标识。留空时身份仅在当前两个 AppID 组合内关联。',
+    },
     oaAppId: { label: '公众号 AppID', type: 'text', section: '公众号', order: 10 },
     oaAppSecret: {
       label: '公众号 AppSecret',

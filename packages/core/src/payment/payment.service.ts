@@ -150,7 +150,7 @@ export async function startPayment(ctx: Ctx, input: StartPaymentInput): Promise<
   const appId = runtime.appId(input.channel);
   if (!appId) throw new DomainError('PAYMENT_CHANNEL_UNAVAILABLE');
 
-  const openid = await resolveOpenid(ctx, userId, input);
+  const openid = await resolveOpenid(ctx, userId, input, appId);
   const now = ctx.clock.now();
 
   // --- transaction 1: claim or replay the attempt --------------------------
@@ -405,11 +405,12 @@ async function resolveOpenid(
   ctx: Ctx,
   userId: number,
   input: StartPaymentInput,
+  appId: string,
 ): Promise<string | null> {
   if (input.channel === 'wechat_h5') return null;
   // A bound identity always wins: a shopper must not be able to direct a
   // payment into somebody else's openid by putting one in the request body.
-  const bound = await findOpenid(ctx.db, userId, CHANNEL_APP[input.channel]);
+  const bound = await findOpenid(ctx.db, userId, CHANNEL_APP[input.channel], appId);
   const openid = bound ?? input.openid ?? null;
   if (openid === null) throw new DomainError('PAYMENT_OPENID_REQUIRED');
   return openid;

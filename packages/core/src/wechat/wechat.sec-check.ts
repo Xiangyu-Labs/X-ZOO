@@ -203,7 +203,7 @@ async function checkIdentity(
     return { skipped: 'mini-not-configured' };
   }
   if (userId === null) return { unchecked: 'no-user' };
-  const openid = await findOpenid(ctx.db, userId, 'mini');
+  const openid = await findOpenid(ctx.db, userId, 'mini', wechat.miniAppId);
   return openid ? { openid } : { unchecked: 'no-mini-openid' };
 }
 

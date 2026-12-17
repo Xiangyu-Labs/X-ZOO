@@ -287,9 +287,12 @@ test("AUTH-010: a write that meets an ended password session is not replayed as 
       registerSource: 'wechat_mini',
     })
     .returning({ id: users.id });
-  await shop.db
-    .insert(wechatIdentities)
-    .values({ userId: holder!.id, platform: 'mini', openid: wechatUser.openid });
+  await shop.db.insert(wechatIdentities).values({
+    userId: holder!.id,
+    platform: 'mini',
+    appId: shop.wechatMiniAppId,
+    openid: wechatUser.openid,
+  });
 
   // 密码登录: the link is refused (the openid is taken, AUTH-009) and the app signs in without
   // it, so the password account's session and this phone's openid belong to two accounts.

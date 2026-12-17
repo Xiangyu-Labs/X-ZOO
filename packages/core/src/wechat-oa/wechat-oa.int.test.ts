@@ -365,6 +365,7 @@ describe('the reply engine', () => {
     await harness.ctx.db.insert(wechatIdentities).values({
       userId: user!.id,
       platform: 'oa',
+      appId: oa.appId,
       openid: OPENID,
       subscribed: false,
     });
@@ -395,9 +396,13 @@ describe('the reply engine', () => {
       .insert(users)
       .values({ account: 'oa-leaver' })
       .returning({ id: users.id });
-    await harness.ctx.db
-      .insert(wechatIdentities)
-      .values({ userId: user!.id, platform: 'oa', openid: OPENID, subscribed: true });
+    await harness.ctx.db.insert(wechatIdentities).values({
+      userId: user!.id,
+      platform: 'oa',
+      appId: oa.appId,
+      openid: OPENID,
+      subscribed: true,
+    });
 
     const result = await handleEvent(harness.ctx, {
       query: plainQuery(),

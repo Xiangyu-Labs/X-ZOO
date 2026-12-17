@@ -107,9 +107,12 @@ async function makeUser(options: { mini?: boolean } = {}): Promise<number> {
     .values({ account: `u-${sequence}`, nickname: `顾客${sequence}` })
     .returning({ id: users.id });
   if (options.mini ?? true) {
-    await harness.ctx.db
-      .insert(wechatIdentities)
-      .values({ userId: row!.id, platform: 'mini', openid: `o-mini-${sequence}` });
+    await harness.ctx.db.insert(wechatIdentities).values({
+      userId: row!.id,
+      platform: 'mini',
+      appId: oa.miniAppId,
+      openid: `o-mini-${sequence}`,
+    });
   }
   return row!.id;
 }
@@ -191,6 +194,7 @@ async function makeReviewableLine(userId: number): Promise<{ productId: number; 
 
 async function submit(userId: number, content: string, images: string[] = []) {
   const { productId, line } = await makeReviewableLine(userId);
+  for (const url of new Set(images)) await storeAttachment(userId, url);
   const review = await catalog.reviewSubmit(as(userId), {
     orderItemId: line,
     productScore: 5,
@@ -229,9 +233,11 @@ function push(message: Record<string, unknown>) {
   });
 }
 
-async function storeAttachment(url: string): Promise<void> {
+async function storeAttachment(userId: number, url: string): Promise<void> {
   sequence += 1;
   await harness.ctx.db.insert(attachments).values({
+    uploadedByUserId: userId,
+    purpose: url.startsWith('/uploads/review/') ? 'review' : 'avatar',
     storageKey: url.replace(/^\/uploads\//, ''),
     driver: 'local',
     url,
@@ -469,12 +475,6 @@ describe('pictures are checked after the fact, by push', () => {
   const IMAGE = '/uploads/review/2026/06/01/a.png';
   const OTHER = '/uploads/review/2026/06/01/b.png';
 
-  // A review picture must be one our storage holds (CAT-018).
-  beforeEach(async () => {
-    await storeAttachment(IMAGE);
-    await storeAttachment(OTHER);
-  });
-
   async function submittedChecks(reviewId: string) {
     await drainEffects(harness.ctx);
     return listMediaChecks(harness.ctx.db, 'review_image', Number(reviewId));
@@ -647,7 +647,7 @@ describe('pictures are checked after the fact, by push', () => {
   it('resets a risky avatar and tells the customer — CONTENT-005', async () => {
     const userId = await makeUser();
     const AVATAR = '/uploads/avatar/2026/06/01/c.png';
-    await storeAttachment(AVATAR);
+    await storeAttachment(userId, AVATAR);
     await user.updateProfile(as(userId), { avatarUrl: AVATAR });
 
     await drainEffects(harness.ctx);
@@ -671,8 +671,8 @@ describe('pictures are checked after the fact, by push', () => {
     const userId = await makeUser();
     const FIRST = '/uploads/avatar/2026/06/01/d.png';
     const SECOND = '/uploads/avatar/2026/06/01/e.png';
-    await storeAttachment(FIRST);
-    await storeAttachment(SECOND);
+    await storeAttachment(userId, FIRST);
+    await storeAttachment(userId, SECOND);
     await user.updateProfile(as(userId), { avatarUrl: FIRST });
     await drainEffects(harness.ctx);
     const [check] = await listMediaChecks(harness.ctx.db, 'avatar', userId);
@@ -689,7 +689,7 @@ describe('pictures are checked after the fact, by push', () => {
   it('does not check an avatar that did not change — CONTENT-005', async () => {
     const userId = await makeUser();
     const AVATAR = '/uploads/avatar/2026/06/01/f.png';
-    await storeAttachment(AVATAR);
+    await storeAttachment(userId, AVATAR);
     await user.updateProfile(as(userId), { avatarUrl: AVATAR });
     await user.updateProfile(as(userId), { avatarUrl: AVATAR, nickname: '换个名字' });
     expect(await listMediaChecks(harness.ctx.db, 'avatar', userId)).toHaveLength(1);

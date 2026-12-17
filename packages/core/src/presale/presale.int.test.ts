@@ -1689,7 +1689,7 @@ describe('shopper notifications', () => {
     await pay(orderId);
     await harness.ctx.db
       .insert(wechatIdentities)
-      .values({ userId, platform: 'oa', openid: 'oa-presale-1' });
+      .values({ userId, platform: 'oa', appId: oa.appId, openid: 'oa-presale-1' });
 
     await runEffects(['presale.paid', SEND]);
     // A replayed payment callback records nothing new, and a re-run effect

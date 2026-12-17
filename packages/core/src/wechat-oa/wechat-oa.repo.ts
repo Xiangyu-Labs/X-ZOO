@@ -907,6 +907,7 @@ export async function countUniqueScanners(db: DbOrTx, qrcodeId: number): Promise
 export async function findIdentityByOpenid(
   db: DbOrTx,
   openid: string,
+  appId: string,
 ): Promise<{ id: number; userId: number; subscribed: boolean } | undefined> {
   const rows = await db
     .select({
@@ -915,7 +916,13 @@ export async function findIdentityByOpenid(
       subscribed: wechatIdentities.subscribed,
     })
     .from(wechatIdentities)
-    .where(and(eq(wechatIdentities.platform, 'oa'), eq(wechatIdentities.openid, openid)))
+    .where(
+      and(
+        eq(wechatIdentities.platform, 'oa'),
+        eq(wechatIdentities.openid, openid),
+        eq(wechatIdentities.appId, appId),
+      ),
+    )
     .limit(1);
   return rows[0];
 }
@@ -930,10 +937,14 @@ export async function findIdentityByOpenid(
  */
 export async function setSubscribed(
   db: DbOrTx,
-  args: { openid: string; subscribed: boolean; now: Date },
+  args: { appId: string; openid: string; subscribed: boolean; now: Date },
 ): Promise<ConditionalUpdateResult> {
   return conditionalUpdate(db, wechatIdentities, {
-    where: and(eq(wechatIdentities.platform, 'oa'), eq(wechatIdentities.openid, args.openid)),
+    where: and(
+      eq(wechatIdentities.platform, 'oa'),
+      eq(wechatIdentities.openid, args.openid),
+      eq(wechatIdentities.appId, args.appId),
+    ),
     set: {
       subscribed: args.subscribed,
       ...(args.subscribed ? { subscribedAt: args.now } : { unsubscribedAt: args.now }),

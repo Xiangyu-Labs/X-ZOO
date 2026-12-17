@@ -233,7 +233,7 @@ export async function adminGrantBatch(
     const template = await repo.findTemplate(tx, Number(input.id));
     if (!template) throw new DomainError('COUPON_TEMPLATE_NOT_FOUND');
 
-    const userIds = await user.userIdsForFilter(tx, body.filter, MAX_GRANT_AUDIENCE);
+    const userIds = await user.userIdsForFilter(ctx, tx, body.filter, MAX_GRANT_AUDIENCE);
     if (userIds.length === 0) throw new DomainError('COUPON_GRANT_AUDIENCE_EMPTY');
     if (userIds.length > MAX_GRANT_AUDIENCE) {
       throw new DomainError('COUPON_GRANT_AUDIENCE_TOO_LARGE', {

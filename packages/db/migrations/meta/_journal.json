@@ -351,6 +351,13 @@
       "when": 1797496459639,
       "tag": "0049_admin_authority_versions",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797497709230,
+      "tag": "0050_wechat_app_identity_scope",
+      "breakpoints": true
     }
   ]
 }

@@ -12,7 +12,7 @@ import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId, toIdOrNull } from '../kernel/ids';
 import { storedImageReference } from '../storage';
-import { checkText, requestMediaCheck } from '../wechat';
+import { checkText, requestMediaCheck, wechatConfig } from '../wechat';
 import { storefrontAuthConfig } from './storefront-auth.config';
 import { pageBounds, shouldForceDefault } from './user.rules';
 import * as repo from './user.repo';
@@ -35,7 +35,11 @@ export async function getProfile(ctx: Ctx): Promise<UserProfile> {
   const userId = requireUserId(ctx);
   const row = await repo.findById(ctx.db, userId);
   if (!row || row.deletedAt !== null) throw new DomainError('USER_NOT_FOUND');
-  const platforms = await repo.listPlatformsForUser(ctx.db, userId);
+  const platforms = await repo.listPlatformsForUser(
+    ctx.db,
+    userId,
+    await ctx.config.get(wechatConfig),
+  );
   return toProfile(row, platforms);
 }
 

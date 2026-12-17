@@ -22,11 +22,19 @@ export async function findOpenid(
   db: DbOrTx,
   userId: number,
   platform: WechatApp,
+  appId: string,
 ): Promise<string | null> {
+  if (!appId.trim()) return null;
   const rows = await db
     .select({ openid: wechatIdentities.openid })
     .from(wechatIdentities)
-    .where(and(eq(wechatIdentities.userId, userId), eq(wechatIdentities.platform, platform)))
+    .where(
+      and(
+        eq(wechatIdentities.userId, userId),
+        eq(wechatIdentities.platform, platform),
+        eq(wechatIdentities.appId, appId.trim()),
+      ),
+    )
     .limit(1);
   return rows[0]?.openid ?? null;
 }

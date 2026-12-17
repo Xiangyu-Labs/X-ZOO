@@ -21,7 +21,7 @@ import type {
 } from '@shop/contracts/auth/storefront-schemas';
 import type { Tx } from '@shop/db';
 import { captchaRequired, getCaptchaVerifier } from '../auth/captcha';
-import { hashPassword, verifyAgainstNothing, verifyPassword } from '../auth/password';
+import { hashPassword, sha256Hex, verifyAgainstNothing, verifyPassword } from '../auth/password';
 import { UserSessionService } from '../auth/user-session.service';
 import * as coupon from '../coupon';
 import { DAY } from '../kernel/clock';
@@ -123,7 +123,11 @@ async function issueSession(
       tx,
     );
     await repo.touchLastLogin(tx, { id: current.id, ip: meta.ip ?? null, now: ctx.clock.now() });
-    const platforms = await repo.listPlatformsForUser(tx, current.id);
+    const platforms = await repo.listPlatformsForUser(
+      tx,
+      current.id,
+      await ctx.config.get(wechatConfig),
+    );
     return {
       token: issued.token,
       expiresAt: issued.expiresAt.toISOString(),
@@ -739,11 +743,44 @@ function wechatPort(): WechatIdentityPort {
 }
 
 interface PendingWechat {
+  appId: string;
+  unionScope: string;
+  expiresAt: number;
   platform: 'oa' | 'mini';
   openid: string;
   unionid: string | null;
   nickname: string | null;
   avatarUrl: string | null;
+}
+
+function unionScope(core: { openPlatformId: string; oaAppId: string; miniAppId: string }) {
+  const declared = core.openPlatformId.trim();
+  return sha256Hex(
+    JSON.stringify(
+      declared ? ['account', declared] : ['apps', core.oaAppId.trim(), core.miniAppId.trim()],
+    ),
+  );
+}
+
+function remaining(ctx: Ctx, pending: PendingWechat) {
+  return Math.min(BIND_TOKEN_TTL_MS, pending.expiresAt - ctx.clock.nowMs());
+}
+
+async function assertCurrent(ctx: Ctx, pending: PendingWechat) {
+  const app =
+    pending.platform === 'mini'
+      ? await miniApp(ctx)
+      : pending.platform === 'oa'
+        ? await oaApp(ctx)
+        : null;
+  if (
+    !app?.enabled ||
+    app.appId !== pending.appId ||
+    app.unionScope !== pending.unionScope ||
+    !Number.isSafeInteger(pending.expiresAt) ||
+    remaining(ctx, pending) <= 0
+  )
+    throw new DomainError('AUTH_WECHAT_BIND_EXPIRED');
 }
 
 const bindKey = (token: string): string => `wx:bind:${token}`;
@@ -759,7 +796,14 @@ const bindKey = (token: string): string => `wx:bind:${token}`;
  */
 async function parkPending(ctx: Ctx, pending: PendingWechat): Promise<string> {
   const token = randomToken(32);
-  await ctx.redis.set(bindKey(token), JSON.stringify(pending), 'PX', BIND_TOKEN_TTL_MS);
+  await assertCurrent(ctx, pending);
+  await ctx.redis.set(
+    bindKey(token),
+    JSON.stringify(pending),
+    'PX',
+    Math.max(1, remaining(ctx, pending)),
+    'NX',
+  );
   return token;
 }
 
@@ -768,21 +812,24 @@ async function takePending(ctx: Ctx, token: string): Promise<PendingWechat> {
   // the same bind token cannot both create an account.
   const raw = await ctx.redis.getdel(bindKey(token));
   if (!raw) throw new DomainError('AUTH_WECHAT_BIND_EXPIRED');
-  return JSON.parse(raw) as PendingWechat;
+  const pending = JSON.parse(raw) as PendingWechat;
+  await assertCurrent(ctx, pending);
+  return pending;
 }
 
 /** Put a taken bind token back after a step that failed through no fault of the token. */
 async function restorePending(ctx: Ctx, token: string, pending: PendingWechat): Promise<void> {
-  await ctx.redis.set(bindKey(token), JSON.stringify(pending), 'PX', BIND_TOKEN_TTL_MS);
+  const ttl = remaining(ctx, pending);
+  if (ttl > 0) await ctx.redis.set(bindKey(token), JSON.stringify(pending), 'PX', ttl, 'NX');
 }
 
-function phoneRequired(bindToken: string): WechatLoginResult {
+function phoneRequired(bindToken: string, ttl: number): WechatLoginResult {
   return {
     status: 'phone-required',
     session: null,
     registered: false,
     bindToken,
-    bindTokenExpiresInSec: Math.round(BIND_TOKEN_TTL_MS / 1000),
+    bindTokenExpiresInSec: Math.max(0, Math.ceil(ttl / 1000)),
   };
 }
 
@@ -811,80 +858,34 @@ async function signInWithIdentity(
 ): Promise<WechatLoginResult> {
   const config = await settings(ctx);
 
-  const identity = await repo.findIdentityByOpenid(ctx.db, {
-    platform: pending.platform,
-    openid: pending.openid,
-  });
-  if (identity) {
-    const user = await reload(ctx, identity.userId);
-    assertUsable(user);
-    return signedIn(await issueSession(ctx, user, meta), false);
-  }
-
-  if (pending.unionid) {
-    const sibling = await repo.findIdentityByUnionid(ctx.db, pending.unionid);
-    if (sibling) {
-      const user = await reload(ctx, sibling.userId);
+  await assertCurrent(ctx, pending);
+  const outcome = await ctx.withTx(async (tx) => {
+    const owner = await repo.lockWechatOwner(tx, pending);
+    if (owner.conflict) throw new DomainError('AUTH_WECHAT_ALREADY_BOUND');
+    if (owner.ownerId !== null) {
+      const user = await repo.findById(tx, owner.ownerId);
+      if (!user) throw new DomainError('USER_NOT_FOUND');
       assertUsable(user);
-      await ctx.withTx((tx) => linkIdentity(tx, ctx, user, pending));
-      return signedIn(await issueSession(ctx, user, meta), false);
+      await linkIdentity(tx, ctx, user, pending, owner, true);
+      return { user, created: false };
     }
-  }
-
-  if (config.requirePhoneForWechat) {
-    return phoneRequired(await parkPending(ctx, pending));
-  }
-
-  // Phone-free mode: an openid alone becomes an account. Convenient, and it
-  // makes a support ticket unanswerable, which is why the default is off.
-  let created: Awaited<ReturnType<typeof createUser>>;
-  try {
-    created = await ctx.withTx(async (tx) => {
-      const outcome = await createUser(tx, ctx, {
-        account: syntheticAccount(),
-        freshAccount: () => syntheticAccount(),
-        phone: null,
-        passwordHash: null,
-        nickname: pending.nickname ?? defaultNickname(null),
-        avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
-        registerIp: meta.ip ?? null,
-      });
-      await linkIdentity(tx, ctx, outcome.user, pending);
-      return outcome;
+    if (config.requirePhoneForWechat) return null;
+    const inserted = await createUser(tx, ctx, {
+      account: syntheticAccount(),
+      freshAccount: () => syntheticAccount(),
+      phone: null,
+      passwordHash: null,
+      nickname: pending.nickname ?? defaultNickname(null),
+      avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
+      registerIp: meta.ip ?? null,
     });
-  } catch (error) {
-    return signInAfterIdentityRace(ctx, pending, meta, error);
-  }
-  assertUsable(created.user);
-  return signedIn(await issueSession(ctx, created.user, meta), created.created);
-}
 
-/**
- * The loser of a WeChat sign-in that two taps started at the same instant.
- *
- * Both callers looked, saw no identity row, and went on to create one; the
- * openid index let exactly one commit and rolled the other's account back along
- * with it. That is not something to show a shopper — the account they were
- * about to create exists now, and it is theirs — so the loser re-reads the
- * winner's identity and signs in to it. No row means the refusal was the other
- * index (this account already has an identity on this WeChat app), which is a
- * real refusal and is re-thrown.
- */
-async function signInAfterIdentityRace(
-  ctx: Ctx,
-  pending: PendingWechat,
-  meta: RequestMeta,
-  error: unknown,
-): Promise<WechatLoginResult> {
-  if (!(error instanceof DomainError) || error.code !== 'AUTH_WECHAT_ALREADY_BOUND') throw error;
-  const winner = await repo.findIdentityByOpenid(ctx.db, {
-    platform: pending.platform,
-    openid: pending.openid,
+    await linkIdentity(tx, ctx, inserted.user, pending, owner);
+    return inserted;
   });
-  if (!winner) throw error;
-  const user = await reload(ctx, winner.userId);
-  assertUsable(user);
-  return signedIn(await issueSession(ctx, user, meta), false);
+  if (!outcome) return phoneRequired(await parkPending(ctx, pending), remaining(ctx, pending));
+  await assertCurrent(ctx, pending);
+  return signedIn(await issueSession(ctx, outcome.user, meta), outcome.created);
 }
 
 async function linkIdentity(
@@ -892,11 +893,27 @@ async function linkIdentity(
   ctx: Ctx,
   user: repo.UserRow,
   pending: PendingWechat,
+  state?: Awaited<ReturnType<typeof repo.lockWechatOwner>>,
+  allowExisting = false,
 ): Promise<void> {
+  const owner = state ?? (await repo.lockWechatOwner(tx, pending));
+  if (
+    owner.conflict ||
+    (owner.ownerId !== null && owner.ownerId !== user.id) ||
+    (owner.direct && !allowExisting)
+  )
+    throw new DomainError('AUTH_WECHAT_ALREADY_BOUND');
   const current = await confirmIdentity(tx, user);
+  await assertCurrent(ctx, pending);
+  if (!(await repo.attestWechatOwner(tx, pending, current.id, owner.direct, ctx.clock.now())))
+    throw new DomainError('AUTH_WECHAT_ALREADY_BOUND');
+  if (owner.direct) return;
+
   const row = await repo.insertIdentity(tx, {
     userId: current.id,
     platform: pending.platform,
+    appId: pending.appId,
+    unionScope: pending.unionScope,
     openid: pending.openid,
     unionid: pending.unionid,
     nickname: pending.nickname,
@@ -935,33 +952,31 @@ async function completeWithPhone(
   meta: RequestMeta,
 ): Promise<WechatLoginResult> {
   const config = await settings(ctx);
-  const existing = await repo.findByPhone(ctx.db, phone);
-
-  if (existing) {
-    assertUsable(existing);
-    await ctx.withTx((tx) => linkIdentity(tx, ctx, existing, pending));
-    return signedIn(await issueSession(ctx, existing, meta), false);
-  }
-
-  let created: Awaited<ReturnType<typeof createUser>>;
-  try {
-    created = await ctx.withTx(async (tx) => {
-      const outcome = await createUser(tx, ctx, {
-        account: phone,
-        phone,
-        passwordHash: null,
-        nickname: pending.nickname ?? defaultNickname(phone),
-        avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
-        registerIp: meta.ip ?? null,
-      });
-      await linkIdentity(tx, ctx, outcome.user, pending);
-      return outcome;
+  await assertCurrent(ctx, pending);
+  const outcome = await ctx.withTx(async (tx) => {
+    const owner = await repo.lockWechatOwner(tx, pending);
+    if (owner.conflict || owner.direct) throw new DomainError('AUTH_WECHAT_ALREADY_BOUND');
+    const existing = await repo.findByPhone(tx, phone);
+    if (existing) {
+      assertUsable(existing);
+      await linkIdentity(tx, ctx, existing, pending, owner);
+      return { user: existing, created: false };
+    }
+    if (owner.ownerId !== null) throw new DomainError('AUTH_WECHAT_ALREADY_BOUND');
+    const inserted = await createUser(tx, ctx, {
+      account: phone,
+      phone,
+      passwordHash: null,
+      nickname: pending.nickname ?? defaultNickname(phone),
+      avatarUrl: pending.avatarUrl ?? (config.defaultAvatar || null),
+      registerIp: meta.ip ?? null,
     });
-  } catch (error) {
-    return signInAfterIdentityRace(ctx, pending, meta, error);
-  }
-  assertUsable(created.user);
-  return signedIn(await issueSession(ctx, created.user, meta), created.created);
+
+    await linkIdentity(tx, ctx, inserted.user, pending, owner);
+    return inserted;
+  });
+  await assertCurrent(ctx, pending);
+  return signedIn(await issueSession(ctx, outcome.user, meta), outcome.created);
 }
 
 /**
@@ -972,13 +987,13 @@ async function completeWithPhone(
  * the `wechat` group (an app id claimed by both groups would show in one screen
  * and as a blank in the other).
  */
-async function miniApp(ctx: Ctx): Promise<{ enabled: boolean; appId: string }> {
+async function miniApp(ctx: Ctx) {
   const [mini, core] = await Promise.all([
     ctx.config.get(wechatMiniConfig),
     ctx.config.get(wechatConfig),
   ]);
   const appId = core.miniAppId.trim();
-  return { enabled: mini.enabled && appId !== '', appId };
+  return { enabled: mini.enabled && appId !== '', appId, unionScope: unionScope(core) };
 }
 
 /**
@@ -1043,6 +1058,9 @@ export async function miniLogin(
     ctx,
     {
       platform: 'mini',
+      appId: mini.appId,
+      unionScope: mini.unionScope,
+      expiresAt: ctx.clock.nowMs() + BIND_TOKEN_TTL_MS,
       openid: session.openid,
       unionid: session.unionid ?? null,
       nickname: null,
@@ -1071,6 +1089,7 @@ export async function miniPhoneLogin(
   meta: RequestMeta = {},
 ): Promise<WechatLoginResult> {
   const pending = await takePending(ctx, body.bindToken);
+  if (pending.platform !== 'mini') throw new DomainError('AUTH_WECHAT_BIND_EXPIRED');
   let number: Awaited<ReturnType<WechatIdentityPort['miniPhoneNumber']>>;
   try {
     number = await wechatPort().miniPhoneNumber(ctx, body.phoneCode);
@@ -1089,13 +1108,13 @@ export async function miniPhoneLogin(
  * group and nowhere else (an app id claimed by both groups would show in one
  * screen and as a blank in the other).
  */
-async function oaApp(ctx: Ctx): Promise<{ enabled: boolean; appId: string }> {
+async function oaApp(ctx: Ctx) {
   const [oa, core] = await Promise.all([
     ctx.config.get(wechatOaConfig),
     ctx.config.get(wechatConfig),
   ]);
   const appId = core.oaAppId.trim();
-  return { enabled: oa.enabled && appId !== '', appId };
+  return { enabled: oa.enabled && appId !== '', appId, unionScope: unionScope(core) };
 }
 
 /**
@@ -1159,6 +1178,9 @@ export async function oaLogin(
     ctx,
     {
       platform: 'oa',
+      appId: oa.appId,
+      unionScope: oa.unionScope,
+      expiresAt: ctx.clock.nowMs() + BIND_TOKEN_TTL_MS,
       openid: user.openid,
       unionid: user.unionid ?? null,
       nickname: user.nickname ?? null,

@@ -50,7 +50,7 @@ import { resetRiskyAvatar } from './user-avatar-check';
  * | --- | --- |
  * | the signed-in shopper's profile | `getProfile(ctx)` |
  * | the address an order ships to | `defaultAddress(ctx)` / `addressDetail(ctx, { id })` |
- * | the users the 客户列表's filters match | `userIdsForFilter(db, filter, cap)` |
+ * | the users the 客户列表's filters match | `userIdsForFilter(ctx, db, filter, cap)` |
  * | a different WeChat identity source (tests) | `registerWechatIdentityPort(impl)` |
  * | a different SMS provider | `registerSmsSender(impl)` from `@shop/core/sms` |
  * | to forget a copy of a shopper's nickname or avatar on 注销 | `onAccountCancelled(domain, listener)` |

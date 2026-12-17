@@ -2307,8 +2307,13 @@ describe('shopper notifications', () => {
     const team = await fullTeam(2);
     for (const [index, shopper] of team.shoppers.entries()) {
       await harness.ctx.db.insert(wechatIdentities).values([
-        { userId: shopper.userId, platform: 'oa', openid: `oa-openid-${index}` },
-        { userId: shopper.userId, platform: 'mini', openid: `mini-openid-${index}` },
+        { userId: shopper.userId, platform: 'oa', appId: oa.appId, openid: `oa-openid-${index}` },
+        {
+          userId: shopper.userId,
+          platform: 'mini',
+          appId: oa.miniAppId,
+          openid: `mini-openid-${index}`,
+        },
       ]);
     }
 

@@ -231,7 +231,7 @@ async function handleSignedEvent(ctx: Ctx, req: OaWebhookRequest): Promise<OaWeb
 
   // ---- 4: work, inside the budget -----------------------------------------
   const work = (async () => {
-    const reply = await respond(ctx, message);
+    const reply = await respond(ctx, message, credentials.appId);
     if (reply === null) return 'success';
     return sealReply(credentials, { reply, toUser, fromUser, timestamp, nonce, encrypted, ctx });
   })();
@@ -391,16 +391,24 @@ interface Reply {
   payload: WechatReplyPayload;
 }
 
-async function respond(ctx: Ctx, message: Record<string, string>): Promise<Reply | null> {
+async function respond(
+  ctx: Ctx,
+  message: Record<string, string>,
+  appId: string,
+): Promise<Reply | null> {
   const type = message['MsgType'] ?? '';
-  if (type === 'event') return onEvent(ctx, message);
+  if (type === 'event') return onEvent(ctx, message, appId);
   if (type === 'text') return matchKeyword(ctx, (message['Content'] ?? '').trim());
   // Images, voice, location and the rest fall through to the default reply,
   // which is the one thing a customer sending a photo to a shop expects.
   return fallbackReply(ctx);
 }
 
-async function onEvent(ctx: Ctx, message: Record<string, string>): Promise<Reply | null> {
+async function onEvent(
+  ctx: Ctx,
+  message: Record<string, string>,
+  appId: string,
+): Promise<Reply | null> {
   const event = (message['Event'] ?? '').toLowerCase();
   const openid = message['FromUserName'] ?? '';
   const eventKey = message['EventKey'] ?? '';
@@ -408,18 +416,19 @@ async function onEvent(ctx: Ctx, message: Record<string, string>): Promise<Reply
 
   switch (event) {
     case 'subscribe': {
-      await repo.setSubscribed(ctx.db, { openid, subscribed: true, now });
+      if (appId) await repo.setSubscribed(ctx.db, { appId, openid, subscribed: true, now });
       // A follow that came from a channel poster carries `qrscene_<scene>`.
       const scene = eventKey.startsWith('qrscene_') ? eventKey.slice('qrscene_'.length) : '';
-      const scanned = scene === '' ? null : await recordScan(ctx, { scene, openid, isNew: true });
+      const scanned =
+        scene === '' ? null : await recordScan(ctx, { appId, scene, openid, isNew: true });
       return scanned ?? (await subscribeReply(ctx));
     }
     case 'unsubscribe':
-      await repo.setSubscribed(ctx.db, { openid, subscribed: false, now });
+      if (appId) await repo.setSubscribed(ctx.db, { appId, openid, subscribed: false, now });
       // WeChat ignores any reply to an unsubscribe: the conversation is over.
       return null;
     case 'scan': {
-      const scanned = await recordScan(ctx, { scene: eventKey, openid, isNew: false });
+      const scanned = await recordScan(ctx, { appId, scene: eventKey, openid, isNew: false });
       return scanned ?? (await fallbackReply(ctx));
     }
     case 'click':
@@ -440,14 +449,16 @@ async function onEvent(ctx: Ctx, message: Record<string, string>): Promise<Reply
  */
 async function recordScan(
   ctx: Ctx,
-  args: { scene: string; openid: string; isNew: boolean },
+  args: { appId: string; scene: string; openid: string; isNew: boolean },
 ): Promise<Reply | null> {
   const qrcode = await repo.findQrcodeByScene(ctx.db, args.scene);
   if (!qrcode) return null;
 
   const fresh = await notRecentlyScanned(ctx, qrcode.id, args.openid);
   if (fresh) {
-    const identity = await repo.findIdentityByOpenid(ctx.db, args.openid);
+    const identity = args.appId
+      ? await repo.findIdentityByOpenid(ctx.db, args.openid, args.appId)
+      : undefined;
     const now = ctx.clock.now();
     await ctx.withTx(async (tx) => {
       await repo.insertScan(tx, {

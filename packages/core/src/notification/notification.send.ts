@@ -4,7 +4,7 @@ import { toMiniPath } from '@shop/contracts/system/storefront-routes';
 import type { Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { publicOrigin } from '../system';
-import { findOpenid, getWechatClient, wechatErrcodeHint } from '../wechat';
+import { findOpenid, getWechatClient, wechatErrcodeHint, wechatConfig } from '../wechat';
 import { notificationConfig } from './notification.config';
 import { CHANNEL_LABELS, missingFields } from './notification.channels';
 import { resolveSmsPort } from './notification.ports';
@@ -70,7 +70,9 @@ export async function sendWechatOa(ctx: Ctx, input: SendContext): Promise<Channe
   const { userId } = input;
   if (userId === null) return { kind: 'skipped', reason: 'no user' };
 
-  const openid = await prepare(() => findOpenid(ctx.db, userId, 'oa'));
+  const openid = await prepare(async () =>
+    findOpenid(ctx.db, userId, 'oa', (await ctx.config.get(wechatConfig)).oaAppId),
+  );
   if (openid === null) return { kind: 'skipped', reason: 'user has no oa openid' };
 
   const url = absoluteLink(
@@ -108,7 +110,9 @@ export async function sendWechatMini(ctx: Ctx, input: SendContext): Promise<Chan
   const { userId } = input;
   if (userId === null) return { kind: 'skipped', reason: 'no user' };
 
-  const openid = await prepare(() => findOpenid(ctx.db, userId, 'mini'));
+  const openid = await prepare(async () =>
+    findOpenid(ctx.db, userId, 'mini', (await ctx.config.get(wechatConfig)).miniAppId),
+  );
   if (openid === null) return { kind: 'skipped', reason: 'user has no mini openid' };
 
   const { miniProgramState } = await prepare(() => ctx.config.get(notificationConfig));

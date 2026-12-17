@@ -22,7 +22,7 @@ import { users } from './user';
  * assets an operator manages (menu, auto-replies, channel QR codes, media).
  *
  * An identity is an identity: the profile lives on `users` and this table only
- * holds what WeChat owns, one row per (platform, openid).
+ * holds what WeChat owns, one row per (platform, AppID, openid).
  */
 
 // ---------------------------------------------------------------------------
@@ -39,7 +39,10 @@ export const wechatIdentities = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     platform: wechatIdentitiesPlatform().notNull(),
-    /** Unique per app, which is why the unique key is `(platform, openid)` and not `openid` alone. */
+    /** Empty is deliberately unverified legacy data, never a default app. */
+    appId: varchar({ length: 64 }).notNull().default(''),
+    /** Fingerprint of the declared Open Platform or the configured pair of apps. */
+    unionScope: varchar({ length: 64 }),
     openid: varchar({ length: 64 }).notNull(),
     /** Present only once the app is bound to an Open Platform account. Ties `oa` and `mini` together. */
     unionid: varchar({ length: 64 }),
@@ -54,9 +57,28 @@ export const wechatIdentities = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex('wechat_identities_openid_uq').on(t.platform, t.openid),
-    uniqueIndex('wechat_identities_user_platform_uq').on(t.userId, t.platform),
+    uniqueIndex('wechat_identities_app_openid_uq').on(t.platform, t.appId, t.openid),
+    uniqueIndex('wechat_identities_user_app_uq').on(t.userId, t.platform, t.appId),
     index('wechat_identities_unionid_idx').on(t.unionid),
+  ],
+);
+
+// Several app identities can legitimately share one unionid. The ownership
+// lock belongs here, not on the detail rows.
+export const wechatUnionOwners = pgTable(
+  'wechat_union_owners',
+  {
+    id: pk(),
+    scope: varchar({ length: 64 }).notNull(),
+    unionid: varchar({ length: 64 }).notNull(),
+    userId: fk()
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('wechat_union_owner_uq').on(t.scope, t.unionid),
+    index('wechat_union_user_idx').on(t.userId),
   ],
 );
 

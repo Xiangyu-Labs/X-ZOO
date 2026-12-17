@@ -754,6 +754,56 @@ describe('WeChat mini-program sign-in', () => {
     await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-mini' });
   });
 
+  it('scopes returning openids to the verified app, never the platform alone', async () => {
+    await harness.ctx.config.set(storefrontAuthConfig, { requirePhoneForWechat: false });
+    wechat.setMiniSession('a', { openid: 'a' });
+    wechat.setMiniSession('b', { openid: 'a' });
+    const first = await auth.miniLogin(asAnonymous(), { code: 'a' });
+    await harness.ctx.config.set(wechatConfig, { miniAppId: 'other' });
+    const second = await auth.miniLogin(asAnonymous(), { code: 'b' });
+    expect(second.registered).toBe(true);
+    expect(first.session!.user.id).not.toBe(second.session!.user.id);
+    expect(second.session!.user.boundWechat).toEqual(['mini']);
+  });
+  it('requires attribution of historical app identities before using them', async () => {
+    const { userId } = await registerCustomer();
+    await harness.ctx.db
+      .insert(wechatIdentities)
+      .values({ userId, platform: 'mini', openid: 'legacy' });
+    wechat.setMiniSession('legacy', { openid: 'legacy' });
+    await expect(auth.miniLogin(asAnonymous(), { code: 'legacy' })).rejects.toMatchObject({
+      code: 'AUTH_WECHAT_ALREADY_BOUND',
+    });
+    expect(await harness.ctx.db.select().from(users)).toHaveLength(1);
+  });
+  it.each(['changed', 'disabled'])(
+    'invalidates parked sign-ins when the source app is %s',
+    async (change) => {
+      wechat.setMiniSession('a', { openid: 'a' });
+      wechat.setPhone('p', { phone: PHONE });
+      const start = await auth.miniLogin(asAnonymous(), { code: 'a' });
+      if (change === 'changed') await harness.ctx.config.set(wechatConfig, { miniAppId: 'other' });
+      else await harness.ctx.config.set(wechatMiniConfig, { enabled: false });
+      await expect(
+        auth.miniPhoneLogin(asAnonymous(), { bindToken: start.bindToken!, phoneCode: 'p' }),
+      ).rejects.toMatchObject({ code: 'AUTH_WECHAT_BIND_EXPIRED' });
+      expect(await harness.ctx.db.select().from(users)).toHaveLength(0);
+    },
+  );
+  it('never extends the original bind deadline when restoring a failed exchange', async () => {
+    wechat.setMiniSession('a', { openid: 'a' });
+    const start = await auth.miniLogin(asAnonymous(), { code: 'a' });
+    const bindToken = start.bindToken!;
+    harness.clock.set(new Date(harness.clock.nowMs() + 9 * 60_000));
+    await expect(
+      auth.miniPhoneLogin(asAnonymous(), { bindToken, phoneCode: 'expired' }),
+    ).rejects.toMatchObject({ code: 'AUTH_WECHAT_CODE_INVALID' });
+    harness.clock.set(new Date(harness.clock.nowMs() + 61_000));
+    wechat.setPhone('p', { phone: PHONE });
+    await expect(
+      auth.miniPhoneLogin(asAnonymous(), { bindToken, phoneCode: 'p' }),
+    ).rejects.toMatchObject({ code: 'AUTH_WECHAT_BIND_EXPIRED' });
+  });
   it('asks for a phone number first when the shop requires one', async () => {
     wechat.setMiniSession('code-1', { openid: 'o_mini_1' });
     const result = await auth.miniLogin(asAnonymous(), { code: 'code-1' });
@@ -764,6 +814,7 @@ describe('WeChat mini-program sign-in', () => {
     expect(
       await repo.findIdentityByOpenid(harness.ctx.db, {
         platform: 'mini',
+        appId: 'wx-mini',
         openid: 'o_mini_1',
       }),
     ).toBeNull();
@@ -1077,7 +1128,11 @@ describe('password login that finishes a parked mini sign-in', () => {
       auth.passwordLogin(mini(), { account: PHONE, password: 'wrong-one-1', bindToken }),
     ).rejects.toMatchObject({ code: 'AUTH_INVALID_CREDENTIALS' });
     expect(
-      await repo.findIdentityByOpenid(harness.ctx.db, { platform: 'mini', openid: 'o_mini_1' }),
+      await repo.findIdentityByOpenid(harness.ctx.db, {
+        platform: 'mini',
+        appId: 'wx-mini',
+        openid: 'o_mini_1',
+      }),
     ).toBeNull();
 
     const session = await auth.passwordLogin(mini(), {
@@ -1130,7 +1185,11 @@ describe('password login that finishes a parked mini sign-in', () => {
     ).rejects.toMatchObject({ code: 'AUTH_WECHAT_ALREADY_BOUND' });
     expect(await sessionCount()).toBe(before);
     expect(
-      await repo.findIdentityByOpenid(harness.ctx.db, { platform: 'mini', openid: 'o_mini_2' }),
+      await repo.findIdentityByOpenid(harness.ctx.db, {
+        platform: 'mini',
+        appId: 'wx-mini',
+        openid: 'o_mini_2',
+      }),
     ).toBeNull();
   });
 
@@ -1208,6 +1267,38 @@ describe('WeChat Official Account sign-in', () => {
     ).resolves.toMatchObject({ status: 'signed-in' });
   });
 
+  it('attests a unionid first returned on a later login and reuses it on the other app', async () => {
+    await harness.ctx.config.set(wechatMiniConfig, { enabled: true });
+    await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-mini' });
+    await harness.ctx.config.set(storefrontAuthConfig, { requirePhoneForWechat: false });
+    wechat.setOaUser('a', { openid: 'a' });
+    wechat.setOaUser('again', { openid: 'a', unionid: 'joined' });
+    wechat.setMiniSession('m', { openid: 'm', unionid: 'joined' });
+    const first = await auth.oaLogin(asAnonymous(), { code: 'a' });
+    const repeat = await auth.oaLogin(asAnonymous(), { code: 'again' });
+    const other = await auth.miniLogin(asAnonymous(), { code: 'm' });
+    expect([repeat.session!.user.id, other.session!.user.id]).toEqual([
+      first.session!.user.id,
+      first.session!.user.id,
+    ]);
+    expect(await harness.ctx.db.select().from(users)).toHaveLength(1);
+  });
+  it('does not move a stored identity between different existing accounts', async () => {
+    await harness.ctx.config.set(wechatMiniConfig, { enabled: true });
+    await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-mini' });
+    await harness.ctx.config.set(storefrontAuthConfig, { requirePhoneForWechat: false });
+    wechat.setOaUser('a', { openid: 'a' });
+    wechat.setMiniSession('m', { openid: 'm', unionid: 'existing' });
+    wechat.setOaUser('again', { openid: 'a', unionid: 'existing' });
+    await auth.oaLogin(asAnonymous(), { code: 'a' });
+    await auth.miniLogin(asAnonymous(), { code: 'm' });
+    await expect(auth.oaLogin(asAnonymous(), { code: 'again' })).rejects.toMatchObject({
+      code: 'AUTH_WECHAT_ALREADY_BOUND',
+    });
+    const identities = await harness.ctx.db.select().from(wechatIdentities);
+    expect(identities.find((row) => row.openid === 'a')?.unionid).toBeNull();
+    expect(new Set(identities.map((row) => row.userId)).size).toBe(2);
+  });
   it('recognises the same person on the other WeChat app through the unionid', async () => {
     // Not a second, empty account with none of their orders in it.
     await harness.ctx.config.set(wechatMiniConfig, { enabled: true });

@@ -97,9 +97,13 @@ async function followedVictim(): Promise<void> {
     .insert(users)
     .values({ account: 'oa-victim' })
     .returning({ id: users.id });
-  await harness.ctx.db
-    .insert(wechatIdentities)
-    .values({ userId: user!.id, platform: 'oa', openid: VICTIM, subscribed: true });
+  await harness.ctx.db.insert(wechatIdentities).values({
+    userId: user!.id,
+    platform: 'oa',
+    appId: oa.appId,
+    openid: VICTIM,
+    subscribed: true,
+  });
 }
 
 async function victimSubscribed(): Promise<boolean | undefined> {

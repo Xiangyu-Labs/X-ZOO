@@ -1538,7 +1538,7 @@ Account and phone uniqueness is case-insensitive and enforced by the database, n
 
 ### USER-015
 
-One phone number is one account and one openid is one account, however many registrations arrive at the same instant.
+One active phone number maps to one account. A verified (platform, AppID, openid) and a scoped unionid each have one owner, even for simultaneous sign-ins across both apps. Historical identities without verified provenance do not participate in sign-in or delivery.
 
 - `packages/core/src/user/user.concurrency.int.test.ts::registration > six concurrent creations of one phone number leave one account`
 - `packages/core/src/user/user.concurrency.int.test.ts::registration > six taps on 微信登录 create one account and sign every caller into it`

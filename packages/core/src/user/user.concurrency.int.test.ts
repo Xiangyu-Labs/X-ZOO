@@ -8,7 +8,7 @@ import { UserSessionService } from '../auth/user-session.service';
 import type { Actor, Ctx } from '../kernel/context';
 import type { DomainError } from '../kernel/errors';
 import { fakeSmsSender, registerSmsSender, resetSmsSender, type FakeSmsSender } from '../sms';
-import { smsConfig, wechatMiniConfig } from '../system';
+import { smsConfig, wechatMiniConfig, wechatOaConfig } from '../system';
 import { wechatConfig } from '../wechat';
 import './index';
 import * as auth from './storefront-auth.service';
@@ -214,12 +214,24 @@ describe('registration', () => {
     expect(await harness.ctx.db.select().from(users)).toHaveLength(1);
   });
 
+  it('simultaneously opening both apps creates one member and one registration', async () => {
+    await harness.ctx.config.set(wechatMiniConfig, { enabled: true });
+    await harness.ctx.config.set(wechatOaConfig, { enabled: true });
+    await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-mini', oaAppId: 'wx-oa' });
+    await harness.ctx.config.set(storefrontAuthConfig, { requirePhoneForWechat: false });
+    wechat.setMiniSession('m', { openid: 'm', unionid: 'shared' });
+    wechat.setOaUser('a', { openid: 'a', unionid: 'shared' });
+    const pair = await Promise.all([
+      auth.miniLogin(fork(0), { code: 'm' }),
+      auth.oaLogin(fork(1), { code: 'a' }),
+    ]);
+    expect(pair.filter((row) => row.registered)).toHaveLength(1);
+    expect(pair[0].session!.user.id).toBe(pair[1].session!.user.id);
+    expect(await harness.ctx.db.select().from(users)).toHaveLength(1);
+    expect(await harness.ctx.db.select().from(wechatIdentities)).toHaveLength(2);
+  });
   it('six taps on 微信登录 create one account and sign every caller into it', async () => {
-    // INVARIANT USER-015, through the public surface. Nobody sees an identity
-    // row, so all six create an account and try to claim the openid; the index
-    // lets one commit and rolls the other five accounts back with their failed
-    // insert. The losers then read the winner's identity and sign in to it —
-    // being second must not cost a shopper their sign-in.
+    // INVARIANT USER-015: serialise the identity, then reuse its one owner.
     await harness.ctx.config.set(wechatMiniConfig, { enabled: true });
     await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-app' });
     await harness.ctx.config.set(storefrontAuthConfig, { requirePhoneForWechat: false });

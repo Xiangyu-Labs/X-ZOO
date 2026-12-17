@@ -1,3 +1,4 @@
+import { wechatConfig } from '../wechat';
 import type {
   AdminUserBatchGroupBody,
   AdminUserBatchLabelBody,
@@ -74,8 +75,12 @@ export type AdminUserFilter = Omit<
   'page' | 'pageSize' | 'sortBy' | 'sortOrder'
 >;
 
-function toAdminListFilters(query: AdminUserFilter): repo.AdminListFilters {
+async function toAdminListFilters(
+  ctx: Ctx,
+  query: AdminUserFilter,
+): Promise<repo.AdminListFilters> {
   return {
+    apps: await ctx.config.get(wechatConfig),
     keyword: query.keyword,
     groupId: query.groupId === undefined ? undefined : fromId(query.groupId),
     labelId: query.labelId === undefined ? undefined : fromId(query.labelId),
@@ -93,18 +98,19 @@ function toAdminListFilters(query: AdminUserFilter): repo.AdminListFilters {
  * caller can tell "exactly `cap`" from "more than `cap`" without a count.
  */
 export async function userIdsForFilter(
+  ctx: Ctx,
   db: DbOrTx,
   filter: AdminUserFilter,
   cap: number,
 ): Promise<number[]> {
-  return repo.userIdsMatching(db, toAdminListFilters(filter), cap + 1);
+  return repo.userIdsMatching(db, await toAdminListFilters(ctx, filter), cap + 1);
 }
 
 export async function adminList(
   ctx: Ctx,
   query: AdminUserListQuery,
 ): Promise<Paged<AdminUserListItem>> {
-  const filters = toAdminListFilters(query);
+  const filters = await toAdminListFilters(ctx, query);
   const [rows, total] = await Promise.all([
     repo.listUsers(ctx.db, {
       ...filters,
@@ -379,7 +385,7 @@ async function loadDetail(ctx: Ctx, id: number): Promise<AdminUserDetail> {
   const [groups, labels, platforms, addressCount] = await Promise.all([
     repo.loadGroupsFor(ctx.db, [id]),
     repo.loadLabelsFor(ctx.db, [id]),
-    repo.listPlatformsForUser(ctx.db, id),
+    repo.listPlatformsForUser(ctx.db, id, await ctx.config.get(wechatConfig)),
     repo.countAddresses(ctx.db, id),
   ]);
   return {

@@ -1,3 +1,4 @@
+import { wechatConfig } from '../wechat';
 import type {
   AdminUserCreateBody,
   AdminUserForm,
@@ -53,6 +54,7 @@ beforeEach(async () => {
   await harness.db.truncateAll();
   harness.clock.set(NOW);
   reviewerId = await makeAdmin();
+  await harness.ctx.config.set(wechatConfig, { miniAppId: 'wx-mini' });
 });
 
 // ---------------------------------------------------------------------------
@@ -331,6 +333,8 @@ describe('profile', () => {
 
     await harness.ctx.withTx((tx) =>
       repo.insertIdentity(tx, {
+        appId: 'wx-mini',
+        unionScope: 'test',
         userId: user.id,
         platform: 'mini',
         openid: 'o_mini_1',
@@ -821,10 +825,16 @@ describe('admin list', () => {
   });
 
   it('filters by keyword, status, source and WeChat binding', async () => {
+    const archived = await makeUser({ nickname: '原应用' });
+    await harness.ctx.db
+      .insert(wechatIdentities)
+      .values({ userId: archived.id, platform: 'mini', appId: 'inactive', openid: 'old' });
     const plain = await makeUser({ nickname: '小明' });
     const bound = await makeUser({ nickname: '小红', registerSource: 'wechat_mini' });
     await harness.ctx.withTx((tx) =>
       repo.insertIdentity(tx, {
+        appId: 'wx-mini',
+        unionScope: 'test',
         userId: bound.id,
         platform: 'mini',
         openid: 'o_filter',
@@ -846,7 +856,9 @@ describe('admin list', () => {
       pageSize: 20,
       hasWechat: false,
     });
-    expect(withoutWechat.items.map((u) => u.id)).toEqual([String(plain.id)]);
+    expect(withoutWechat.items.map((u) => u.id).sort()).toEqual(
+      [String(archived.id), String(plain.id)].sort(),
+    );
 
     const bySource = await admin.adminList(asAdmin(), {
       page: 1,

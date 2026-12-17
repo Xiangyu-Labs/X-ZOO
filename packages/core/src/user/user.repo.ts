@@ -11,7 +11,7 @@ import {
   userLabelsMap,
   users,
 } from '@shop/db/schema/user';
-import { wechatIdentities } from '@shop/db/schema/wechat';
+import { wechatIdentities, wechatUnionOwners } from '@shop/db/schema/wechat';
 import {
   and,
   asc,
@@ -410,7 +410,7 @@ export interface WechatIdentityRow {
 
 export async function findIdentityByOpenid(
   db: DbOrTx,
-  args: { platform: 'oa' | 'mini'; openid: string },
+  args: { platform: 'oa' | 'mini'; openid: string; appId: string },
 ): Promise<WechatIdentityRow | null> {
   const rows = await db
     .select({
@@ -422,49 +422,109 @@ export async function findIdentityByOpenid(
     })
     .from(wechatIdentities)
     .where(
-      and(eq(wechatIdentities.platform, args.platform), eq(wechatIdentities.openid, args.openid)),
+      and(
+        eq(wechatIdentities.platform, args.platform),
+        eq(wechatIdentities.appId, args.appId),
+        eq(wechatIdentities.openid, args.openid),
+      ),
     )
     .limit(1);
   return rows[0] ?? null;
 }
 
-/**
- * The same person on the other WeChat app.
- *
- * Only meaningful once both apps sit under one Open Platform account, which is
- * why `unionid` is nullable and why this returns `null` rather than guessing.
- */
-export async function findIdentityByUnionid(
-  db: DbOrTx,
-  unionid: string,
-): Promise<WechatIdentityRow | null> {
-  const rows = await db
-    .select({
-      id: wechatIdentities.id,
-      userId: wechatIdentities.userId,
-      platform: wechatIdentities.platform,
-      openid: wechatIdentities.openid,
-      unionid: wechatIdentities.unionid,
-    })
-    .from(wechatIdentities)
-    .where(eq(wechatIdentities.unionid, unionid))
-    .limit(1);
-  return rows[0] ?? null;
+interface VerifiedIdentity {
+  platform: 'oa' | 'mini';
+  appId: string;
+  openid: string;
+  unionid: string | null;
+  unionScope: string;
 }
 
-/**
- * Attach an openid to a customer.
- *
- * `ON CONFLICT DO NOTHING` on both unique indexes: `wechat_identities_openid_uq`
- * (this openid is already somebody's) and `wechat_identities_user_platform_uq`
- * (this customer already has an identity on this app). `null` means one of the
- * two refused, and the caller turns that into `AUTH_WECHAT_ALREADY_BOUND`.
- */
+/** Identity → owner is resolved inside the creation transaction, not before.
+ * Lock the cross-app key first, then the application identity, then the user.
+ * A legacy row of unknown provenance is never assumed to be the active app. */
+export async function lockWechatOwner(tx: Tx, identity: VerifiedIdentity) {
+  const { platform, appId, openid, unionScope, unionid } = identity;
+  const lock = async (key: string) =>
+    tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 302))`);
+  if (unionid) await lock(JSON.stringify(['union', unionScope, unionid]));
+  await lock(JSON.stringify(['openid', platform, appId, openid]));
+  const direct = await findIdentityByOpenid(tx, identity);
+  const owners = new Set<number>();
+  if (direct) owners.add(direct.userId);
+  if (direct?.unionid && unionid && direct.unionid !== unionid) return { conflict: true } as const;
+  const legacy = await findIdentityByOpenid(tx, { platform, openid, appId: '' });
+  if (legacy) return { conflict: true } as const;
+  if (unionid) {
+    const rows = await tx
+      .select({
+        userId: wechatIdentities.userId,
+        scope: wechatIdentities.unionScope,
+        appId: wechatIdentities.appId,
+      })
+      .from(wechatIdentities)
+      .where(
+        and(
+          eq(wechatIdentities.unionid, unionid),
+          or(isNull(wechatIdentities.unionScope), eq(wechatIdentities.unionScope, unionScope)),
+        ),
+      );
+    for (const row of rows) {
+      if (!row.scope || !row.appId) return { conflict: true } as const;
+      owners.add(row.userId);
+    }
+    const [owner] = await tx
+      .select({ userId: wechatUnionOwners.userId })
+      .from(wechatUnionOwners)
+      .where(and(eq(wechatUnionOwners.scope, unionScope), eq(wechatUnionOwners.unionid, unionid)));
+    if (owner) owners.add(owner.userId);
+  }
+  if (owners.size > 1) return { conflict: true } as const;
+  return { conflict: false, direct, ownerId: [...owners][0] ?? null } as const;
+}
+
+/** Bind only to an exact owner. A uniqueness loss must abort account creation.
+ * The old detail row can acquire a verified unionid, never change its owner. */
+export async function attestWechatOwner(
+  tx: Tx,
+  identity: VerifiedIdentity,
+  userId: number,
+  current: WechatIdentityRow | null,
+  now: Date,
+) {
+  if (identity.unionid) {
+    const { unionScope: scope, unionid } = identity;
+    await tx
+      .insert(wechatUnionOwners)
+      .values({ scope, unionid, userId, createdAt: now })
+      .onConflictDoNothing();
+    const [owner] = await tx
+      .select({ userId: wechatUnionOwners.userId })
+      .from(wechatUnionOwners)
+      .where(and(eq(wechatUnionOwners.scope, scope), eq(wechatUnionOwners.unionid, unionid)));
+    if (owner?.userId !== userId) return false;
+    if (current && !current.unionid) {
+      const { won } = await conditionalUpdate(tx, wechatIdentities, {
+        where: and(
+          eq(wechatIdentities.id, current.id),
+          eq(wechatIdentities.userId, userId),
+          isNull(wechatIdentities.unionid),
+        ),
+        set: { unionid, unionScope: scope, updatedAt: now },
+      });
+      if (!won) return false;
+    }
+  }
+  return true;
+}
+
 export async function insertIdentity(
   tx: Tx,
   args: {
     userId: number;
     platform: 'oa' | 'mini';
+    appId: string;
+    unionScope: string;
     openid: string;
     unionid: string | null;
     nickname: string | null;
@@ -477,6 +537,8 @@ export async function insertIdentity(
     .values({
       userId: args.userId,
       platform: args.platform,
+      appId: args.appId,
+      unionScope: args.unionScope,
       openid: args.openid,
       unionid: args.unionid,
       nickname: args.nickname,
@@ -495,14 +557,26 @@ export async function insertIdentity(
   return rows[0] ?? null;
 }
 
+type IdentityApps = { oaAppId: string; miniAppId: string };
+function currentIdentity(apps: IdentityApps) {
+  return and(
+    sql`${wechatIdentities.appId}<>''`,
+    or(
+      and(eq(wechatIdentities.platform, 'mini'), eq(wechatIdentities.appId, apps.miniAppId.trim())),
+      and(eq(wechatIdentities.platform, 'oa'), eq(wechatIdentities.appId, apps.oaAppId.trim())),
+    ),
+  );
+}
+
 export async function listPlatformsForUser(
   db: DbOrTx,
   userId: number,
+  apps: { oaAppId: string; miniAppId: string },
 ): Promise<Array<'oa' | 'mini'>> {
   const rows = await db
     .select({ platform: wechatIdentities.platform })
     .from(wechatIdentities)
-    .where(eq(wechatIdentities.userId, userId))
+    .where(and(eq(wechatIdentities.userId, userId), currentIdentity(apps)))
     .orderBy(asc(wechatIdentities.platform));
   return rows.map((r) => r.platform);
 }
@@ -920,6 +994,7 @@ export async function releaseIdentitiesAndAddresses(
   tx: Tx,
   userId: number,
 ): Promise<{ identities: number; addresses: number }> {
+  await tx.delete(wechatUnionOwners).where(eq(wechatUnionOwners.userId, userId));
   const identities = await tx
     .delete(wechatIdentities)
     .where(eq(wechatIdentities.userId, userId))
@@ -1363,6 +1438,7 @@ export async function loadLabelsFor(
 // ---------------------------------------------------------------------------
 
 export interface AdminListFilters {
+  apps: IdentityApps;
   /** A substring of the account, the phone, the nickname or the real name. */
   keyword?: string | undefined;
   groupId?: number | undefined;
@@ -1401,7 +1477,7 @@ function adminListWhere(filters: AdminListFilters): SQL | undefined {
     );
   }
   if (filters.hasWechat !== undefined) {
-    const exists = sql`exists (select 1 from ${wechatIdentities} where ${wechatIdentities.userId} = ${users.id})`;
+    const exists = sql`exists (select 1 from ${wechatIdentities} where ${wechatIdentities.userId} = ${users.id} and ${currentIdentity(filters.apps)})`;
     conditions.push(filters.hasWechat ? exists : sql`not ${exists}`);
   }
   return and(...conditions);
