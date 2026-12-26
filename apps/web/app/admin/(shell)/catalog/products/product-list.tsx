@@ -1,5 +1,6 @@
 'use client';
 
+import { ProductImport } from './product-import';
 import { Button, Space, Tabs, Tooltip, Typography, message } from 'antd';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -141,6 +142,7 @@ export function ProductListPage() {
         toolbar={
           <>
             <Can permission="catalog:product:write">
+              <ProductImport />
               <Link href={detailHref('/admin/catalog/products/new')}>
                 <Button type="primary">新建商品</Button>
               </Link>
