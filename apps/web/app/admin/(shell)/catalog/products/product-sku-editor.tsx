@@ -441,12 +441,15 @@ export function SkuMatrixEditor({
   // The rows follow the spec items a moment after the last keystroke; a product opened for
   // editing keeps the rows it was saved with.
   const specsKey = specsKeyOf(specs);
-  const followSpecs = useEffectEvent(() => {
-    if (!rowsMatchSpecs(latestRows.current, specs)) regenerate(specs, { quiet: true });
+  // A timer from the previous render can fire before passive effects replace
+  // the refs. Compare rows and axes from the same commit, and ignore stale timers.
+  const followSpecs = useEffectEvent((scheduledKey: string) => {
+    if (specMode && !disabled && scheduledKey === specsKey && !rowsMatchSpecs(rows, specs))
+      regenerate(specs, { quiet: true });
   });
   useEffect(() => {
     if (!specMode || disabled) return;
-    const timer = setTimeout(followSpecs, 400);
+    const timer = setTimeout(() => followSpecs(specsKey), 400);
     return () => clearTimeout(timer);
   }, [specMode, disabled, specsKey]);
 

@@ -286,7 +286,16 @@ describe('商品编辑器', () => {
   });
 
   it('#125/#126 — removes the default tag, renames the remaining value in its cell and saves the same SKU', async () => {
-    const calls = stubApi();
+    const axis = detail.specs[0]!;
+    const calls = stubApi(detail, {
+      ...detail,
+      price: '42.00',
+      stock: 4,
+      specs: [{ ...axis, values: [{ ...axis.values[1]!, value: '加大码', sortOrder: 0 }] }],
+      skus: [
+        { ...detail.skus[1]!, specText: '加大码', specValues: { 尺码: '加大码' }, isDefault: true },
+      ],
+    });
     renderAdmin(withStubAssets(<ProductEditorPage productId="1" />), { identity: editor });
     await screen.findByLabelText('库存 2');
     const tags = screen.getByLabelText('规格值 1').closest('.ant-select')!;
