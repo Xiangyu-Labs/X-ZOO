@@ -2867,3 +2867,21 @@ to life: saving after its window creates a new one.
 - `packages/core/src/catalog/catalog.promotion.int.test.ts::PROMO-004 — 限时秒杀 prices ordinary checkout only inside its window > stops charging the 秒杀价 once the SKU price is lowered beneath it`
 - `packages/core/src/catalog/catalog.promotion.int.test.ts::PROMO-004 — 限时秒杀 prices ordinary checkout only inside its window > is exclusive with presale and group-buy`
 - `packages/core/src/catalog/catalog.promotion.int.test.ts::PROMO-004 — 限时秒杀 prices ordinary checkout only inside its window > never revives an ended flash sale: saving after the window creates a new one`
+
+### GIFT-001
+
+A qualifying purchase earns free physical lines. Checkout reserves their stock, cancellation releases it, and rebuy excludes them. Ending a campaign is final.
+
+- `packages/core/src/order/order.int.test.ts::赠品与会员积分 > GIFT-001 — cart, checkout, stock, rebuy and concurrent stop`
+
+### POINTS-001
+
+One check-in per Shanghai calendar date earns five points. Exchange and return update points and coupon inventory together. A retry cannot spend twice.
+
+- `packages/core/src/order/order.int.test.ts::赠品与会员积分 > POINTS-001 — one daily credit, atomic exchange, replay and return`
+
+### POINTS-002
+
+Completed orders earn one point per full yuan of net payment. Refunds reverse the difference, including after the points have been spent.
+
+- `packages/core/src/order/order.int.test.ts::赠品与会员积分 > POINTS-002 — completion and partial then full refund never double-credit`

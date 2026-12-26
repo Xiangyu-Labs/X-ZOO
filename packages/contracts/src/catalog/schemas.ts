@@ -1070,6 +1070,7 @@ export const storefrontSpec = z.object({
 });
 
 export const storefrontProduct = productCard.extend({
+  giftHints: z.array(z.object({ skuId: id.nullable(), text: z.string() })).optional(),
   /** The campaign the product is sold under now, or `null` (also while campaigns conflict). */
   promotion: storefrontPromotion.nullable(),
   /** Two live campaigns claim the product: nothing can be bought until staff choose one. */

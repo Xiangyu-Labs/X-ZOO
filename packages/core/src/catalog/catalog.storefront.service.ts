@@ -1,3 +1,4 @@
+import { giftHints } from './gift.service';
 import { Money } from '../kernel/money';
 import { storefrontProductPromotion } from './catalog.promotion';
 import type { PageQuery } from '@shop/contracts/conventions';
@@ -229,6 +230,7 @@ export async function productDetail(ctx: Ctx, input: { id: string }): Promise<St
   }
   return {
     ...card,
+    giftHints: await giftHints(ctx.db, productId, ctx.clock.now()),
     ...campaign,
     canAddToCart:
       card.canAddToCart && !campaign.promotionConflict && campaign.promotion?.kind !== 'presale',

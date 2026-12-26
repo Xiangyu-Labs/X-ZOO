@@ -58,6 +58,7 @@ export const SUB_PACKAGES: readonly SubPackage[] = [
       'flash-sale/index',
       'coupons/index',
       'my-coupons/index',
+      'points/index',
       'my-groupbuys/index',
     ],
   },

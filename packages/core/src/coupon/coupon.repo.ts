@@ -916,7 +916,10 @@ export async function revokeGrantedCoupon(tx: Tx, args: { id: number; now: Date 
  * template has no counter, and a full supply (a template since re-stocked by an
  * edit) is left full.
  */
-async function returnOneToSupply(tx: Tx, args: { templateId: number; now: Date }): Promise<void> {
+export async function returnOneToSupply(
+  tx: Tx,
+  args: { templateId: number; now: Date },
+): Promise<void> {
   await conditionalUpdate(tx, couponTemplates, {
     where: and(
       eq(couponTemplates.id, args.templateId),

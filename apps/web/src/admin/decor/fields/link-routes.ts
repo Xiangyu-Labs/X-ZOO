@@ -118,6 +118,7 @@ export const LINK_ROUTES = {
   presaleList: { label: ROUTE_LINK_LABELS.presaleList, params: {} },
   flashSaleList: { label: ROUTE_LINK_LABELS.flashSaleList, params: {} },
   couponCenter: { label: ROUTE_LINK_LABELS.couponCenter, params: {} },
+  points: { label: ROUTE_LINK_LABELS.points, params: {} },
   myCoupons: {
     label: ROUTE_LINK_LABELS.myCoupons,
     params: {

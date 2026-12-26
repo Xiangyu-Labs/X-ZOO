@@ -1,0 +1,45 @@
+.points {
+  padding: 28px;
+  font-size: 26px;
+  color: var(--color-text);
+}
+.points__hero,
+.points__card {
+  padding: 24px 28px;
+  border-radius: 24px;
+  margin-bottom: 20px;
+  background: var(--color-surface);
+}
+.points__hero {
+  color: #fff;
+  background: linear-gradient(125deg, #82264b, #b73b56);
+  line-height: 1.6;
+  font-size: 24px;
+}
+.points__balance {
+  font-size: 64px;
+  font-weight: 700;
+}
+.points__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 20px;
+  padding-bottom: 20px;
+}
+.points__title {
+  font-size: 32px;
+  font-weight: 600;
+  margin: 16px 0;
+}
+.points__value {
+  color: var(--color-primary-text);
+  font-size: 34px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.points__note {
+  color: var(--color-text-secondary);
+  font-size: 23px;
+  font-weight: 400;
+}

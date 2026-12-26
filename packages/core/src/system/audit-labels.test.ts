@@ -82,6 +82,8 @@ describe('操作日志 in words', () => {
     expect(targetText('decor:document:5:revision:3')).toBe('页面装修：页面 #5 第 3 版');
     expect(targetText('cms:article-category:7')).toBe('文章分类 #7');
     expect(targetText('cms:article:8')).toBe('文章 #8');
+    expect(targetText('gift:15')).toBe('赠品活动 #15');
+    expect(targetText('point-offer:16')).toBe('积分兑换券 #16');
     expect(targetText('order-export:120')).toBe('订单导出（120 条）');
     expect(targetText('reviews:6')).toBe('6 条评价');
     expect(targetText('user-labels:add:9')).toBe('用户标签（9 个用户）');

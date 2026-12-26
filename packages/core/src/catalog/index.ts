@@ -1,3 +1,4 @@
+import { prepareGifts } from './gift.service';
 /**
  * The catalog domain's public surface.
  *
@@ -68,7 +69,7 @@ import './catalog.config';
 /** Registers the ports, handlers and 工作台 card; called once on import, again after a reset. */
 export function registerCatalogDomain(): void {
   registerStockPort(catalogStockPort);
-  registerCatalogPort(catalogSalePort);
+  registerCatalogPort({ ...catalogSalePort, prepareGifts });
   // 限时秒杀 is the catalog's own sale mode (#97); 预售 and 拼团 register from their domains.
   registerFlashSaleProductPromotion();
   // 内容安全: a review picture WeChat calls risky comes off the review (C09).
@@ -225,3 +226,4 @@ export {
 export { productPromotionForm } from './catalog.promotion.rules';
 
 export { lockProductPromotionForWrite, touchProductPromotion } from './catalog.promotion';
+export { giftCreate, giftStop, giftList, giftsFor } from './gift.service';

@@ -975,7 +975,7 @@ type IssueOutcome =
  * The reverse order leaks supply on every concurrent double-claim by one user.
  * COUPON-008 is the test that pins this down.
  */
-async function issueOne(
+export async function issueOne(
   tx: Tx,
   ctx: Ctx,
   input: {

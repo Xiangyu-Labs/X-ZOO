@@ -251,6 +251,7 @@ export const storefrontRoutes = defineRoutes({
     miniCode: true,
     linkable: true,
   },
+  points: { path: 'packages/promo/points/index', params: none, share: 'none', linkable: true },
   myCoupons: {
     path: 'packages/promo/my-coupons/index',
     params: z.strictObject({ state: z.enum(['unused', 'used', 'expired']).optional() }),

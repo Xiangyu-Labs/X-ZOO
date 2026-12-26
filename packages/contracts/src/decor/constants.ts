@@ -98,6 +98,7 @@ export const ROUTE_LINK_LABELS = {
   presaleList: '预售列表',
   flashSaleList: '限时秒杀',
   couponCenter: '领券中心',
+  points: '积分商城',
   myCoupons: '我的优惠券',
   profile: '个人资料',
   settings: '设置',

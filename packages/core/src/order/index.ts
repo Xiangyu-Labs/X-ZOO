@@ -1,3 +1,4 @@
+import { installPointHooks } from './order.points';
 // Before `order.fulfil.effects`: both install a paid hook on import, and the
 // sale has to be committed first (see `order.stock.hooks.ts`).
 import { installStockCommitHook } from './order.stock.hooks';
@@ -52,6 +53,7 @@ export function registerOrderDomain(): void {
   registerOrderStateMachine(orderStateMachine);
   registerOrderFacts(orderFacts);
   installStockCommitHook();
+  installPointHooks();
   installFulfilmentHooks();
   installCheckoutEffects();
   // 工作台's 待付款 / 待发货 / 待售后 cards.

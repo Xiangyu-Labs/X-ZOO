@@ -24,8 +24,7 @@ import { users } from './user';
  * `user_coupons` is what a user holds, and a claim is simply a `user_coupons`
  * row — there is no separate claim log.
  *
- * There are no member-only or points-priced coupons: paid membership and
- * points are retired features.
+ * Points exchanges reuse admin-grant templates. The point entry links the issued coupon.
  */
 
 // ---------------------------------------------------------------------------

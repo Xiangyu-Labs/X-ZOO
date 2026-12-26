@@ -56,6 +56,15 @@ export default function Me() {
         ) : (
           <DecorPage page={page.data} route={ROUTE} reload={() => page.refetch()} />
         )}
+        <Pressable
+          label="签到领积分 · 积分商城"
+          role="link"
+          className="me__unread"
+          onClick={() => navigate({ route: 'points', params: {} })}
+        >
+          <Text className="me__unread-text">签到领积分 · 积分商城</Text>
+          <Icon name="chevron-right" className="me__unread-arrow" />
+        </Pressable>
         {unreadCount > 0 ? (
           <Pressable
             label={`${unreadCount} 条未读消息`}

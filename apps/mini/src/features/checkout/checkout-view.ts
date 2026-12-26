@@ -31,10 +31,12 @@ export function resolveCoupon(
 export function couponLinesOf(
   preview: CheckoutPreview,
 ): { productId: string; amount: string }[] | null {
-  const lines = preview.lines.map((line) => ({
-    productId: line.productId,
-    amount: line.totalAmount,
-  }));
+  const lines = preview.lines
+    .filter((l) => !l.itemKey.startsWith('gift-'))
+    .map((line) => ({
+      productId: line.productId,
+      amount: line.totalAmount,
+    }));
   return lines.length > 0 ? lines : null;
 }
 
@@ -154,10 +156,10 @@ export function checkoutPrices(preview: CheckoutPreview): CheckoutPrices {
   );
   const unitPrices: Record<string, string> = {};
   // An activity order is one line (立即购买), so the whole activity discount is that line's.
-  const single = preview.lines.length === 1;
+  const single = preview.lines.filter((l) => !l.itemKey.startsWith('gift-')).length === 1;
   for (const line of preview.lines) {
     unitPrices[line.itemKey] =
-      single && activity > 0
+      single && !line.itemKey.startsWith('gift-') && activity > 0
         ? linePaidUnitPrice({ ...line, adjustments: [] }, activity)
         : line.unitPrice;
   }

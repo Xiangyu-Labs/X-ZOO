@@ -112,6 +112,9 @@ export const cartItemExample = {
  * shopper ticked last week must not inflate it.
  */
 export const cartList = z.object({
+  gifts: z
+    .array(z.object({ skuId: id, name: z.string(), quantity: z.number().int().positive() }))
+    .optional(),
   items: z.array(cartItem),
   total: z.number().int().min(0),
   page: z.number().int().min(1),

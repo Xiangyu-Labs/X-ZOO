@@ -88,7 +88,9 @@ function toOrderItem(row: repo.OrderItemRow): OrderItem {
     skuImageUrl: snapshot.skuImageUrl ?? null,
     unitName: snapshot.unitName ?? null,
     quantity: row.quantity,
-    unitPrice: row.unitPrice,
+    unitPrice: row.itemKey.startsWith('gift-')
+      ? (row.originalUnitPrice ?? row.unitPrice)
+      : row.unitPrice,
     originalUnitPrice: row.originalUnitPrice,
     discountAmount: row.discountAmount,
     totalAmount: row.totalAmount,
