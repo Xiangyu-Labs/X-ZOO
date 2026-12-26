@@ -12,6 +12,8 @@ import { defineErrors } from '../_conventions/errors';
  * is ordinary traffic, not an incident.
  */
 export const couponErrors = defineErrors({
+  COUPON_POINTS_CHANGED: { status: 409, message: '积分不足或兑换商品已变更，请刷新后重试' },
+  COUPON_POINTS_RETURN: { status: 409, message: '仅可退回本人未使用且未过期的兑换券' },
   /** The template id does not exist, is soft-deleted, or is not `active`. */
   COUPON_TEMPLATE_NOT_FOUND: { status: 404, message: '优惠券不存在或已下架' },
   /** Right template, wrong claim mode: a new-user or order-gift coupon is issued, never claimed. */

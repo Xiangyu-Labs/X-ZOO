@@ -537,6 +537,7 @@ export async function listRemovedSkusInUse(
               .where(
                 and(
                   eq(groupbuyGroups.activityId, groupbuyActivitySkus.activityId),
+                  sql`${orderItems.itemKey} not like 'gift-%'`,
                   eq(orderItems.skuId, groupbuyActivitySkus.skuId),
                   eq(groupbuyMembers.status, 'joined'),
                   notInArray(orders.status, ['cancelled', 'refunded']),
@@ -1463,7 +1464,7 @@ export async function orderLines(
   return db
     .select({ skuId: orderItems.skuId, quantity: orderItems.quantity })
     .from(orderItems)
-    .where(eq(orderItems.orderId, orderId))
+    .where(and(eq(orderItems.orderId, orderId), sql`${orderItems.itemKey} not like 'gift-%'`))
     .orderBy(asc(orderItems.id));
 }
 

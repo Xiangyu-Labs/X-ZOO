@@ -218,12 +218,19 @@ export async function orderUnits(
   const [ordered] = await db
     .select({ total: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int` })
     .from(orderItems)
-    .where(eq(orderItems.orderId, orderId));
+    .where(and(eq(orderItems.orderId, orderId), sql`${orderItems.itemKey} not like 'gift-%'`));
   const [settled] = await db
     .select({ total: sql<number>`coalesce(sum(${refundItems.quantity}), 0)::int` })
     .from(refundItems)
     .innerJoin(refunds, eq(refunds.id, refundItems.refundId))
-    .where(and(eq(refunds.orderId, orderId), eq(refunds.status, 'succeeded')));
+    .innerJoin(orderItems, eq(orderItems.id, refundItems.orderItemId))
+    .where(
+      and(
+        eq(refunds.orderId, orderId),
+        eq(refunds.status, 'succeeded'),
+        sql`${orderItems.itemKey} not like 'gift-%'`,
+      ),
+    );
   return { ordered: ordered?.total ?? 0, settled: settled?.total ?? 0 };
 }
 

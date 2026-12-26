@@ -1600,3 +1600,28 @@ describe('REFUND-022 — the buyer may apply until the 售后期 runs out', () =
     }
   });
 });
+
+it('全额退款一并退回未发货赠品，不重复退库存', async () => {
+  const order = await paidOrder();
+  const db = harness.ctx.db;
+  const [main] = await db.select().from(orderItems).where(eq(orderItems.orderId, order.orderId));
+  await db.insert(orderItems).values({
+    orderId: order.orderId,
+    skuId: main!.skuId,
+    productId: main!.productId,
+    itemKey: 'gift-' + main!.skuId,
+    quantity: 1,
+    unitPrice: '0.00',
+    originalUnitPrice: '50.00',
+    totalAmount: '0.00',
+    snapshot: snapshot(1),
+  });
+  await db.update(orders).set({ totalQuantity: 3 }).where(eq(orders.id, order.orderId));
+  const id = await approvedRefund(order, 2);
+  gateway.behaviour.refundStatus = 'SUCCESS';
+  expect((await service.executeRefund(racer(), id)).status).toBe('succeeded');
+  await service.executeRefund(racer(), id);
+  expect(releases).toHaveLength(1);
+  expect(releases[0]!.lines.reduce((n, l) => n + l.quantity, 0)).toBe(3);
+  expect((await orderRow(order.orderId)).status).toBe('refunded');
+});

@@ -308,6 +308,14 @@ export default function Cart() {
           {managing ? '完成' : '管理'}
         </Pressable>
       </View>
+      {!managing &&
+        cart?.gifts?.map((g) => (
+          <View key={g.skuId} className="cart__coupon cart__coupon--ready">
+            <Text className="cart__coupon-text">
+              赠品 {g.name} × {g.quantity} 免费
+            </Text>
+          </View>
+        ))}
       {hint && !managing ? (
         <View
           className={cx('cart__coupon', hint.ready && 'cart__coupon--ready')}

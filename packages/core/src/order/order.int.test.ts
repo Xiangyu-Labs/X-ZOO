@@ -1,3 +1,8 @@
+import { giftCreate, giftList, giftStop } from '../catalog';
+import { list as cartList } from '../cart';
+import { pointRedeem, pointReturn, pointSetOffer, pointSign, pointSummary } from '../coupon';
+import { onOrderCompleted, onOrderRefunded } from './ports';
+import { Money } from '../kernel/money';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDb } from '@shop/db';
@@ -1850,5 +1855,173 @@ describe('config read through the transaction, not a second connection', () => {
     const [row] = await harness.ctx.db.select().from(orders).where(eq(orders.id, orderId));
     expect(row!.status).toBe('shipped');
     expect(row!.autoReceiveAt).not.toBeNull();
+  });
+});
+
+describe('赠品与会员积分', () => {
+  it('GIFT-001 — cart, checkout, stock, rebuy and concurrent stop', async () => {
+    const userId = await makeUser(),
+      buyer = as(userId);
+    const main = await makeProduct(),
+      gift = await makeProduct({ price: '8.00', freight: '6.00' });
+    const productId = String(main.productId),
+      skuId = String(gift.skuId);
+    const cartId = await addToCart(userId, main, 2);
+    await makeAddress(userId);
+    const { id } = await giftCreate(harness.ctx, {
+      title: '夏季赠品',
+      mode: 'sku',
+      startsAt: '2026-05-01T00:00:00+08:00',
+      endsAt: '2026-07-01T00:00:00+08:00',
+      productIds: [productId],
+      rules: [{ productId, skuId: String(main.skuId), gifts: [{ skuId, quantity: 2 }] }],
+    });
+    expect(
+      (
+        await giftList(harness.ctx, {
+          group: 'buy',
+          page: 1,
+          pageSize: 20,
+          product: productId,
+          state: 'active',
+        })
+      ).total,
+    ).toBe(1);
+    expect((await cartList(buyer, { page: 1, pageSize: 20, filter: 'all' })).gifts).toMatchObject([
+      { skuId, quantity: 4 },
+    ]);
+    const request = {
+      kind: 'normal' as const,
+      source: 'cart' as const,
+      cartItemIds: [String(cartId)],
+    };
+    const preview = await order.preview(buyer, request);
+    expect(preview.payableAmount).toBe('120.00');
+    expect(preview.lines[1]).toMatchObject({
+      skuId,
+      quantity: 4,
+      subtotal: '0.00',
+      totalAmount: '0.00',
+      originalUnitPrice: '8.00',
+    });
+    const detail = await order.create(buyer, {
+      ...request,
+      idempotencyKey: idempotencyKey(),
+      expectedGifts: [{ skuId, quantity: 4 }],
+    });
+    const admin = await order.orderConsole.adminDetail(harness.ctx, { id: detail.id });
+    expect(admin.items[1]).toMatchObject({ unitPrice: '8.00', totalAmount: '0.00', quantity: 4 });
+    expect(detail.items[1]?.productName).toContain('赠品');
+    expect(await stockAndSalesOf(harness.ctx.db, gift.skuId)).toEqual({ stock: 6, sales: 0 });
+    expect(await order.rebuyLines(buyer, { userId, orderId: Number(detail.id) })).toEqual([
+      { skuId: main.skuId, quantity: 2 },
+    ]);
+    await order.cancel(buyer, { id: detail.id }, {});
+    expect(await stockAndSalesOf(harness.ctx.db, gift.skuId)).toEqual({ stock: 10, sales: 0 });
+    const stopped = await runConcurrently(2, () => giftStop(harness.ctx, { id }));
+    expect(stopped.fulfilled).toHaveLength(1);
+    await expect(
+      order.create(buyer, {
+        source: 'buy-now',
+        item: { skuId: String(main.skuId), quantity: 2 },
+        cartItemIds: [],
+        kind: 'normal',
+        idempotencyKey: idempotencyKey(),
+        expectedGifts: [{ skuId, quantity: 4 }],
+      }),
+    ).rejects.toMatchObject({ code: 'ORDER_PRICE_CHANGED' });
+  });
+  it('POINTS-001 — one daily credit, atomic exchange, replay and return', async () => {
+    const userId = await makeUser(),
+      buyer = as(userId);
+    const race = await runConcurrently(3, async () => (await pointSign(buyer)).added);
+    expect(race.winners).toBe(1);
+    expect((await pointSummary(buyer)).balance).toBe(5);
+    const [template] = await harness.ctx.db
+      .insert(couponTemplates)
+      .values({
+        name: '积分专享',
+        status: 'active',
+        claimMode: 'admin_grant',
+        discountAmount: '1.00',
+        minSpend: '0.00',
+        validityMode: 'days_after_claim',
+        validDays: 60,
+        isUnlimitedSupply: false,
+        totalCount: 3,
+        remainingCount: 3,
+      })
+      .returning();
+    const templateId = String(template!.id);
+    await pointSetOffer(harness.ctx, { templateId, cost: 5 });
+    const buy = (key: string) => pointRedeem(buyer, { templateId, cost: 5, key });
+    const trades = await runConcurrently(2, (i) => buy('exchange' + i));
+    expect(trades.fulfilled).toHaveLength(1);
+    expect(trades.rejected[0]).toMatchObject({ code: 'COUPON_POINTS_CHANGED' });
+    expect(
+      await buy('exchange' + trades.results.find((r) => r.status === 'fulfilled')!.index),
+    ).toEqual(trades.fulfilled[0]);
+    const wallet = await pointSummary(buyer);
+    expect(wallet.balance).toBe(0);
+    const entry = wallet.entries.find((e) => e.returnable)!;
+    const returned = await runConcurrently(2, () => pointReturn(buyer, { id: entry.id }));
+    expect(returned.fulfilled).toHaveLength(1);
+    expect((await pointSummary(buyer)).balance).toBe(5);
+    expect((await harness.ctx.db.select().from(couponTemplates))[0]?.remainingCount).toBe(3);
+    harness.clock.set('2026-06-01T15:59:59Z');
+    expect(await pointSign(buyer)).toEqual({ added: false });
+    harness.clock.advance(1000);
+    expect(await pointSign(buyer)).toEqual({ added: true });
+    await buy('long-lived');
+    for (let i = 0; i < 50; i++) {
+      harness.clock.advance(86_400_000);
+      await pointSign(buyer);
+    }
+    const later = await pointSummary(buyer);
+    expect(later.entries).toHaveLength(51);
+    const oldest = later.entries[50]!;
+    expect(oldest.returnable).toBe(true);
+    await pointReturn(buyer, { id: oldest.id });
+    expect((await pointSummary(buyer)).balance).toBe(later.balance + 5);
+    await pointSetOffer(harness.ctx, { templateId, cost: null });
+    expect((await pointSummary(buyer)).offers).toEqual([]);
+  });
+  it('POINTS-002 — completion and partial then full refund never double-credit', async () => {
+    const { userId, orderId } = await makeOrder();
+    const buyer = as(userId);
+    order.registerOrderDomain();
+    const now = harness.clock.now();
+    const event = { userId, orderId, orderNo: '10001', at: now };
+    await buyer.db
+      .update(orders)
+      .set({
+        status: 'completed',
+        paidAmount: '120.00',
+        paidAt: now,
+        completedAt: now,
+        fulfillmentStatus: 'fulfilled',
+      })
+      .where(eq(orders.id, orderId));
+    for (let i = 0; i < 2; i++)
+      await buyer.withTx((tx) =>
+        onOrderCompleted.dispatch(tx, buyer, { ...event, completedBy: 'user' }),
+      );
+    expect((await pointSummary(buyer)).balance).toBe(120);
+    for (const [id, total] of [
+      [1, '0.01'],
+      [1, '0.01'],
+      [2, '120.00'],
+    ] as const) {
+      await buyer.db.update(orders).set({ refundedAmount: total }).where(eq(orders.id, orderId));
+      await buyer.withTx((tx) =>
+        onOrderRefunded.dispatch(tx, buyer, {
+          ...event,
+          refundId: id,
+          refundedAmount: Money.parse(total),
+          partial: id === 1,
+        }),
+      );
+      expect((await pointSummary(buyer)).balance).toBe(id === 1 ? 119 : 0);
+    }
   });
 });

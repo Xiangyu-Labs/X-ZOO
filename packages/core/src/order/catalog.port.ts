@@ -80,6 +80,16 @@ export interface SkuForSale {
 }
 
 export interface CatalogPort {
+  /** Lock all potential gifts together with the paid products before pricing. */
+  prepareGifts?(
+    db: DbOrTx,
+    productIds: number[],
+    now: Date,
+  ): Promise<
+    (
+      lines: { productId: number; skuId: number; quantity: number; fen: number }[],
+    ) => Promise<{ sku: SkuForSale; quantity: number }[]>
+  >;
   /** 再次购买 needs all refusals, not just the first, under the same locks. */
   blockedNormalProducts?(ctx: Ctx, productIds: readonly number[], tx: Tx): Promise<Set<number>>;
   /** Campaign eligibility is checked again under the product lock on order creation. */

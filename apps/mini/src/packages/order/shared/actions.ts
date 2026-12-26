@@ -26,6 +26,8 @@ export const ORDER_READS: readonly RouteId[] = [
  */
 export const CANCEL_READS: readonly RouteId[] = [
   ...ORDER_READS,
+  'catalog.productDetail',
+  'cart.list',
   ...COUPON_READS,
   'groupbuy.detail',
   'groupbuy.groupDetail',

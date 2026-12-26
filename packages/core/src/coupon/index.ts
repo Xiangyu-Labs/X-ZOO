@@ -72,3 +72,12 @@ export { couponPermissions } from './permissions';
 
 /** Jobs reach the sweeps through here; nothing else in `coupon.repo.ts` is public. */
 export { expireOverdueCoupons, disableClosedCampaigns } from './coupon.jobs';
+export {
+  pointSummary,
+  pointSign,
+  pointRedeem,
+  pointReturn,
+  pointOffers,
+  pointSetOffer,
+  settlePoints,
+} from './point.service';

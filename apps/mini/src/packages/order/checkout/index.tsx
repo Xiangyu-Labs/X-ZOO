@@ -204,6 +204,7 @@ function Checkout({
     // A 拼团 or 预售 order changes its activity page too: the shopper's own open team (查看我的团
     // instead of 发起拼团), the team's seats, the units left.
     invalidate: [
+      'catalog.productDetail',
       'cart.list',
       'cart.count',
       'order.list',
@@ -367,6 +368,13 @@ function Checkout({
             userCouponId: withCoupon ? couponId : null,
           }),
           idempotencyKey,
+          ...(preview.lines.some((l) => l.itemKey.startsWith('gift-'))
+            ? {
+                expectedGifts: preview.lines
+                  .filter((l) => l.itemKey.startsWith('gift-'))
+                  .map(({ skuId, quantity }) => ({ skuId, quantity })),
+              }
+            : {}),
           expectedPayableAmount: preview.payableAmount,
           ...(remark.trim() ? { buyerRemark: remark.trim() } : {}),
           ...(customForm ? { customForm } : {}),
@@ -387,7 +395,11 @@ function Checkout({
         async (error: unknown) => {
           if (!stillCurrent()) return;
           if (isApiError(error) && error.code === 'ORDER_PRICE_CHANGED') {
-            toast.text('商品价格有变动，请确认后重新提交');
+            toast.text(
+              preview.lines.some((l) => l.itemKey.startsWith('gift-'))
+                ? '商品价格或赠品有变动，请确认后重新提交'
+                : '商品价格有变动，请确认后重新提交',
+            );
             void base.refetch();
             if (couponId !== null) void priced.refetch();
             return;

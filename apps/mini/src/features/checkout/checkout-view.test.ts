@@ -106,6 +106,23 @@ describe('checkout view', () => {
         { source: 'promo:full-reduction', label: '满减', amount: '-0.00' },
       ],
     });
+    const withGift = {
+      ...preview,
+      lines: [
+        ...preview.lines,
+        {
+          ...preview.lines[0]!,
+          itemKey: 'gift-104',
+          skuId: '104',
+          unitPrice: '0.00',
+          subtotal: '0.00',
+          discountAmount: '0.00',
+          totalAmount: '0.00',
+        },
+      ],
+    };
+    expect(couponLinesOf(withGift)).toEqual(couponLinesOf(preview));
+    expect(checkoutPrices(withGift).unitPrices).toEqual({ 'sku-103': '78.00', 'gift-104': '0.00' });
     const prices = checkoutPrices(preview);
     expect(prices.unitPrices['sku-103']).toBe('78.00');
     expect(prices.itemsAmount).toBe('78.00');

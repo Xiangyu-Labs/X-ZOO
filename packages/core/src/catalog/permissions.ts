@@ -27,6 +27,8 @@ export const catalogPermissions = definePermissions(
     'category:read': '查看商品分类',
     'category:write': '新建/编辑/删除商品分类',
 
+    'gift:read': '查看赠品活动',
+    'gift:write': '发布和结束赠品活动',
     'product:read': '查看商品',
     'product:write': '新建/编辑商品，上下架',
     'product:delete': '删除商品与回收站',

@@ -22,6 +22,7 @@ export const ADDRESS_READS: readonly RouteId[] = [
 
 /** A coupon claimed: the lists, the wallet, and what the cart and 确认订单 say is usable. */
 export const COUPON_READS: readonly RouteId[] = [
+  'coupon.pointSummary',
   'coupon.claimableList',
   'coupon.myList',
   'coupon.applicableList',

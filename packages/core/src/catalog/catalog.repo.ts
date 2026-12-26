@@ -437,6 +437,7 @@ function productWhere(filter: ProductListFilter): SQL | undefined {
     tabCondition,
     filter.keyword
       ? or(
+          sql`${products.id}::text = ${filter.keyword}`,
           sql`${products.name} ilike ${likePattern(filter.keyword)}`,
           sql`${products.keyword} ilike ${likePattern(filter.keyword)}`,
           sql`${products.spu} ilike ${likePattern(filter.keyword)}`,

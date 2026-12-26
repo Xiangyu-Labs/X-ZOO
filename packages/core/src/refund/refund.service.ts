@@ -143,32 +143,34 @@ export async function refundableFor(
   ]);
   const open = new Set(openIds);
 
-  const lines: RefundableItem[] = items.map((item) => {
-    const line = refundableLine({
-      orderItemId: item.id,
-      quantity: item.quantity,
-      refundedQuantity: item.refundedQuantity,
-      shippedQuantity: item.shippedQuantity,
-      totalAmount: item.totalAmount,
-      refundedAmount: item.refundedAmount,
-      isOpen: open.has(item.id),
+  const lines: RefundableItem[] = items
+    .filter((item) => !item.itemKey.startsWith('gift-'))
+    .map((item) => {
+      const line = refundableLine({
+        orderItemId: item.id,
+        quantity: item.quantity,
+        refundedQuantity: item.refundedQuantity,
+        shippedQuantity: item.shippedQuantity,
+        totalAmount: item.totalAmount,
+        refundedAmount: item.refundedAmount,
+        isOpen: open.has(item.id),
+      });
+      return {
+        orderItemId: toId(item.id),
+        itemKey: item.itemKey,
+        productName: item.snapshot.productName,
+        productImageUrl: item.snapshot.productImageUrl,
+        specText: item.snapshot.specText,
+        quantity: item.quantity,
+        refundedQuantity: item.refundedQuantity,
+        shippedQuantity: item.shippedQuantity,
+        refundableQuantity: line.refundableQuantity,
+        unitPrice: item.unitPrice,
+        totalAmount: item.totalAmount,
+        refundableAmount: line.refundableAmount.toString(),
+        blockedReason: line.blockedReason,
+      };
     });
-    return {
-      orderItemId: toId(item.id),
-      itemKey: item.itemKey,
-      productName: item.snapshot.productName,
-      productImageUrl: item.snapshot.productImageUrl,
-      specText: item.snapshot.specText,
-      quantity: item.quantity,
-      refundedQuantity: item.refundedQuantity,
-      shippedQuantity: item.shippedQuantity,
-      refundableQuantity: line.refundableQuantity,
-      unitPrice: item.unitPrice,
-      totalAmount: item.totalAmount,
-      refundableAmount: line.refundableAmount.toString(),
-      blockedReason: line.blockedReason,
-    };
-  });
 
   const ceiling = remainingCeiling({
     paidAmount,
@@ -334,7 +336,9 @@ export async function priceRequest(
 ): Promise<PricedRequest> {
   const orderId = order.id;
   const items = new Map(
-    (await repo.listOrderItems(tx, orderId)).map((item) => [item.id, item] as const),
+    (await repo.listOrderItems(tx, orderId))
+      .filter((item) => !item.itemKey.startsWith('gift-'))
+      .map((item) => [item.id, item] as const),
   );
   // A coupon paid for all of it: every line is worth nothing, and the request
   // gives back units, the coupon and the seat rather than money (REFUND-016).
@@ -920,7 +924,6 @@ export async function settleRefundSucceeded(
   for (const item of lines) {
     await repo.addItemRefundedAmount(tx, item.orderItemId, item.amount);
   }
-  await restock(tx, ctx, { orderId: row.orderId, refundId, lines });
 
   // A zero refund moved no money, so the ledger has nothing to record (and
   // `capital_flows_amount_positive` would refuse the row).
@@ -946,6 +949,7 @@ export async function settleRefundSucceeded(
   await repo.setOrderRefundStatus(tx, row.orderId, rollup);
 
   const full = rollup === 'refunded';
+  await restock(tx, ctx, { orderId: row.orderId, refundId, lines, full });
   if (full) {
     await repo.markOrderRefunded(tx, row.orderId);
     // A fully refunded order gives its coupon back; a partial one does not,
@@ -1017,7 +1021,7 @@ export async function settleRefundSucceeded(
 async function restock(
   tx: Tx,
   ctx: Ctx,
-  input: { orderId: number; refundId: number; lines: readonly repo.RefundItemRow[] },
+  input: { orderId: number; refundId: number; lines: readonly repo.RefundItemRow[]; full: boolean },
 ): Promise<void> {
   const items = new Map(
     (await repo.listOrderItems(tx, input.orderId)).map((item) => [item.id, item] as const),
@@ -1027,6 +1031,19 @@ async function restock(
     if (!item || item.shippedQuantity > 0) return [];
     return [{ skuId: item.skuId, quantity: line.quantity }];
   });
+  // A full monetary refund also cancels outstanding unshipped gifts.
+  if (input.full)
+    for (const item of items.values()) {
+      if (
+        item.itemKey.startsWith('gift-') &&
+        item.shippedQuantity + item.refundedQuantity < item.quantity
+      ) {
+        stockLines.push({
+          skuId: item.skuId,
+          quantity: item.quantity - item.shippedQuantity - item.refundedQuantity,
+        });
+      }
+    }
   if (stockLines.length === 0) return;
 
   await resolveStockPort().release(tx, input.orderId, stockLines, {

@@ -12,7 +12,7 @@ import type {
   CartUpdateBody,
 } from '@shop/contracts/cart/schemas';
 import type { DbOrTx, Tx } from '@shop/db';
-import { recordCartAdd } from '../catalog';
+import { giftsFor, recordCartAdd } from '../catalog';
 import { requireUserId, type Ctx } from '../kernel/context';
 import { DomainError } from '../kernel/errors';
 import { fromId, toId } from '../kernel/ids';
@@ -140,7 +140,11 @@ function countOf(entries: readonly EnrichedRow[]): CartCount {
   };
 }
 
-function listOf(entries: readonly EnrichedRow[], query: CartListQuery): CartList {
+async function listOf(
+  ctx: Ctx,
+  entries: readonly EnrichedRow[],
+  query: CartListQuery,
+): Promise<CartList> {
   const filtered = entries.filter((entry) =>
     query.filter === 'available'
       ? entry.available
@@ -152,6 +156,22 @@ function listOf(entries: readonly EnrichedRow[], query: CartListQuery): CartList
   const selected = entries.filter((entry) => entry.available && entry.row.isSelected);
 
   return {
+    gifts: (
+      await giftsFor(
+        ctx.db,
+        selected.map((e) => ({
+          productId: e.row.productId,
+          skuId: e.row.skuId,
+          quantity: e.row.quantity,
+          fen: e.subtotal.fen,
+        })),
+        ctx.clock.now(),
+      )
+    ).map(({ sku, quantity }) => ({
+      skuId: toId(sku.skuId),
+      name: [sku.productName, sku.specText].filter(Boolean).join(' · '),
+      quantity,
+    })),
     items: filtered.slice(start, start + query.pageSize).map(toCartItem),
     total: filtered.length,
     page: query.page,
@@ -178,7 +198,7 @@ function refuse(refusal: QuantityRefusal): never {
 
 export async function list(ctx: Ctx, query: CartListQuery): Promise<CartList> {
   const userId = requireUserId(ctx);
-  return listOf(await loadCart(ctx, ctx.db, userId), query);
+  return listOf(ctx, await loadCart(ctx, ctx.db, userId), query);
 }
 
 export async function count(ctx: Ctx): Promise<CartCount> {
@@ -421,7 +441,7 @@ export async function setSelection(ctx: Ctx, body: CartSelectionBody): Promise<C
 
   // The whole cart, not a first page: the storefront puts this answer in place of the cart it
   // shows, and a 20-row page would drop every row past the 20th from it.
-  return listOf(entries, { page: 1, pageSize: MAX_CART_ROWS, filter: 'all' });
+  return listOf(ctx, entries, { page: 1, pageSize: MAX_CART_ROWS, filter: 'all' });
 }
 
 function isPromotionBlockedError(error: unknown): boolean {

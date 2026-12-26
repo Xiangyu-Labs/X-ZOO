@@ -160,7 +160,10 @@ export async function autoDeliver(ctx: Ctx, orderId: number): Promise<AutoDelive
         productIds: [
           ...new Set(
             lines
-              .filter((line) => line.productKind !== 'virtual_coupon')
+              .filter(
+                (line) =>
+                  line.productKind !== 'virtual_coupon' && !line.itemKey.startsWith('gift-'),
+              )
               .map((line) => line.productId),
           ),
         ],

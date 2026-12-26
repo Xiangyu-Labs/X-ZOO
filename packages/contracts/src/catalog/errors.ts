@@ -12,6 +12,7 @@ import { defineErrors } from '../_conventions/errors';
  * The generic 404/422/429 cases come from `commonErrors` and are not repeated.
  */
 export const catalogErrors = defineErrors({
+  CATALOG_GIFT_INVALID: { status: 409, message: '活动时间、商品或赠品已失效，请检查设置' },
   CATALOG_PROMOTION_CONFLICT: {
     status: 409,
     message: '商品存在多个活动，请在商品编辑页选定一个活动',

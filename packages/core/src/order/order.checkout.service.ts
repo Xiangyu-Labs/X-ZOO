@@ -416,12 +416,9 @@ async function buildDraft(
     requested.map((line) => line.skuId),
     ctx.clock.now(),
   );
-  await catalog.assertPurchase?.(
-    ctx,
-    db,
-    [...skus.values()].map((sku) => sku.productId),
-    input.kind,
-  );
+  const productIds = [...skus.values()].map((sku) => sku.productId);
+  const resolveGifts = await catalog.prepareGifts?.(db, productIds, ctx.clock.now());
+  await catalog.assertPurchase?.(ctx, db, productIds, input.kind);
   // An editor may have changed the SKU while this transaction waited for its
   // product lock. Re-read prices and availability under that lock before pricing.
   if (catalog.assertPurchase && 'rollback' in db) {
@@ -498,9 +495,34 @@ async function buildDraft(
   const activityTemplate =
     (await getOrderKindHandler(input.kind)?.freightTemplateId?.(db, kindSelections(input))) ?? null;
   const freightAmount = await quoteFreight(ctx, db, lines, address, activityTemplate);
-  // Through `db`: on `create` it is the checkout transaction, and a cold cache
-  // must not take a second pooled connection while it is open. On the preview
-  // it is the pool, where `getIn` is exactly `get`.
+  // Use the activity price before coupons. Gifts are fulfilment lines:
+  // they earn no gifts or coupons and add no freight.
+  const activityShares = discount.applied.filter((a) => a.source !== 'coupon:discount');
+  const gifts =
+    (await resolveGifts?.(
+      lines.map((l, i) => ({
+        productId: l.sku.productId,
+        skuId: l.sku.skuId,
+        quantity: l.quantity,
+        fen: activityShares.reduce((fen, a) => fen + (a.perLine[i]?.fen ?? 0), l.subtotal.fen),
+      })),
+    )) ?? [];
+  for (const { sku, quantity } of gifts) {
+    lines.push({
+      cartItemId: null,
+      sku: {
+        ...sku,
+        productName: sku.productName + '【赠品】',
+        originalUnitPrice: sku.flashSaleActivityId ? sku.originalUnitPrice : sku.unitPrice,
+        flashSaleActivityId: null,
+        customForm: null,
+      },
+      quantity,
+      itemKey: 'gift-' + sku.skuId,
+      unitPrice: Money.ZERO,
+      subtotal: Money.ZERO,
+    });
+  }
   const { payWindowMinutes, unpaidReminderMinutes } = await ctx.config.getIn(db, orderConfig);
 
   return {
@@ -686,6 +708,15 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
   const submit = () =>
     ctx.withTx(async (tx) => {
       const draft = await buildDraft(ctx, tx, userId, body);
+      if (body.expectedGifts) {
+        const actual = draft.lines.filter((l) => l.itemKey.startsWith('gift-'));
+        const expected = new Map(body.expectedGifts.map((g) => [Number(g.skuId), g.quantity]));
+        if (
+          actual.length !== expected.size ||
+          actual.some((l) => expected.get(l.sku.skuId) !== l.quantity)
+        )
+          throw new DomainError('ORDER_PRICE_CHANGED', { message: '赠品已变动，请重新确认订单' });
+      }
       if (draft.addressRequired && draft.address === null) {
         throw new DomainError('ORDER_ADDRESS_REQUIRED');
       }
@@ -702,7 +733,7 @@ export async function create(ctx: Ctx, body: CheckoutCreateBody): Promise<OrderD
       const kindMeta = handler
         ? await handler.beforeCreate(ctx, tx, {
             userId,
-            lines: draft.lines.map(pricingLineOf),
+            lines: draft.lines.filter((l) => !l.itemKey.startsWith('gift-')).map(pricingLineOf),
             goodsTotal: draft.itemsAmount,
             selections: kindSelections(body),
             // The handler needs to know its own adjustment reached the order,
@@ -916,5 +947,7 @@ export async function rebuyLines(
   const order = await repo.findOrderForUser(ctx.db, { id: input.orderId, userId: input.userId });
   if (!order) throw new DomainError('ORDER_NOT_FOUND');
   const items = await repo.listItems(ctx.db, [order.id]);
-  return items.map((item) => ({ skuId: item.skuId, quantity: item.quantity }));
+  return items
+    .filter((item) => !item.itemKey.startsWith('gift-'))
+    .map((item) => ({ skuId: item.skuId, quantity: item.quantity }));
 }

@@ -784,7 +784,7 @@ export async function listPresaleOrders(
       orderStatus: orders.status,
       userId: orders.userId,
       nickname: users.nickname,
-      quantity: orders.totalQuantity,
+      quantity: sql<number>`(${orders.totalQuantity} - coalesce((select sum(${orderItems.quantity}) from ${orderItems} where ${orderItems.orderId} = ${orders.id} and ${orderItems.itemKey} like 'gift-%'),0))::int`,
       payableAmount: orders.payableAmount,
       activityTitle: presaleActivities.title,
     })
@@ -826,7 +826,7 @@ export async function orderLines(
   return db
     .select({ skuId: orderItems.skuId, quantity: orderItems.quantity })
     .from(orderItems)
-    .where(eq(orderItems.orderId, orderId))
+    .where(and(eq(orderItems.orderId, orderId), sql`${orderItems.itemKey} not like 'gift-%'`))
     .orderBy(asc(orderItems.id));
 }
 

@@ -344,6 +344,9 @@ export const checkoutCreateBody = checkoutInput
      * charging a price nobody agreed to (say, an operator edited the SKU
      * between confirm and create).
      */
+    expectedGifts: z
+      .array(z.object({ skuId: id, quantity: z.number().int().positive() }))
+      .optional(),
     expectedPayableAmount: money.optional(),
   })
   .and(checkoutKind)

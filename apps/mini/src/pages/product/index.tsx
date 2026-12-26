@@ -459,6 +459,17 @@ function Detail({
             <Text className="product__share-text">分享</Text>
           </Pressable>
         </View>
+        {product.giftHints
+          ?.filter((h) => !h.skuId || !skuId || h.skuId === skuId)
+          .map((h, i) => (
+            <View key={i} className="product__gift">
+              <Text className="product__presale-badge">赠品</Text>{' '}
+              {h.skuId && !skuId
+                ? (product.skus.find((s) => s.id === h.skuId)?.specText ?? '') + ' '
+                : ''}
+              {h.text}
+            </View>
+          ))}
         {product.subtitle ? <Text className="product__subtitle">{product.subtitle}</Text> : null}
       </View>
 

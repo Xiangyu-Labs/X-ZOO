@@ -163,6 +163,7 @@ export async function purchasedQuantity(
     .where(
       and(
         eq(orders.userId, args.userId),
+        sql`${orderItems.itemKey} not like 'gift-%'`,
         ne(orders.status, 'cancelled'),
         inArray(orderItems.productId, [...new Set(args.productIds)]),
       ),

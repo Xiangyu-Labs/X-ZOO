@@ -17,6 +17,13 @@ export default defineMenu({
   order: 300,
   children: [
     {
+      key: 'coupon.points',
+      label: '积分商城',
+      path: '/admin/coupon/points',
+      permission: 'coupon:grant:write',
+      order: 30,
+    },
+    {
       key: 'coupon.templates',
       label: '优惠券列表',
       path: '/admin/coupon/templates',
